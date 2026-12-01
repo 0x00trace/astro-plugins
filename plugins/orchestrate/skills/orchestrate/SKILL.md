@@ -15,7 +15,7 @@ This skill holds the general procedure. The repository's instructions (`AGENTS.m
 
 ## Start
 
-1. Read the repository's instructions and the documents they list, and the memories [[orchestrate-worktree-subagents]], [[merge-from-main-checkout]] and [[remove-merged-worktrees-without-asking]] (`mcp__global-memory__global_memory_read`). Note the repository's rules for models and effort, if it has them.
+1. Read the repository's instructions and the documents they list. Note the repository's rules for models and effort, if it has them.
 2. Run `git fetch origin`, `gh issue list --state open`, `gh pr list --state open` and `git worktree list`. Check with ListAgents for other sessions in the repository.
 3. If $ARGUMENTS names issues, take those. Otherwise propose the open issues that no session claims (no `in progress` label, no open pull request and no unreleased claim comment), and ask the user which to start with. Ask before taking over an issue that another session has claimed.
 4. Before you run issues at the same time, check which files each one changes. Run two at the same time only when their files differ, or tell each subagent which shared files to avoid.
@@ -49,7 +49,7 @@ Raise the level when a task fails. When a subagent reports a task as unresolved,
   - run the formatter, the linters, the build and the tests that the repository names, and any run that shows the effect of the change, before and after where it applies. A defect counts as reproduced only when at least 3 runs show it. A fix counts as working only when enough runs show the defect gone that a defect at the measured rate would show in one of them with 95 % probability: ln 0.05 / ln (1 − rate) runs, and at least 3. Use a fast, repeatable reproduction (a replay, a unit test) while looking for the cause, and full runs to confirm. Look at the output that the change affects, such as pictures, and not only at logs
   - commit and open a pull request with `Closes #N` or `Part of #N`, and not merge it
   - end with a report: the pull request, worktree, branch, commands with results, the effect of the change as the repository measures it, and open questions
-- For work in Codex, run `codex exec` as [[orchestrate-worktree-subagents]] says, not the Codex plugin.
+- For work in Codex, run `codex exec`, not the Codex plugin.
 - While subagents run, pass news to them with SendMessage: for example when the default branch moves or another session changes a shared file. Answer messages from other sessions.
 
 ## Verify a pull request
@@ -78,7 +78,7 @@ Run this in a separate script that uses only the main checkout: `git -C <main ch
 4. `gh pr merge N --squash`. Add `--delete-branch` only for the last part of a stack.
 5. `git fetch origin` and `git -C <main checkout> merge --ff-only origin/<default branch>`, when the main checkout is on the default branch and has no changes.
 6. For a stack, after each part: rebase the next part in the worktree onto the default branch, check that its tree equals the tree that you verified, push with `--force-with-lease`, set its base to the default branch, and wait for `CLEAN`.
-7. Clean up as [[remove-merged-worktrees-without-asking]] says. Delete the remote branch if it remains, and remove the claim label of a closed issue.
+7. Remove the worktree and the local branch of the merged pull request. Delete the remote branch if it remains, and remove the claim label of a closed issue.
 8. Tell other sessions and running subagents which shared files the merge changed.
 
 ## Report
@@ -90,4 +90,4 @@ After each merge, and at the end, report:
 - the commit that the default branch is at
 - what remains open, and the problems on the way
 
-Ask at the end of a turn, not with a tool call that waits, when the user may be away ([[goal-sessions-run-unattended]]).
+Ask at the end of a turn, not with a tool call that waits, when the user may be away.

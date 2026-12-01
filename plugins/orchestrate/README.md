@@ -29,7 +29,6 @@ The repository's instructions (`AGENTS.md`, `CLAUDE.md` and the documents they l
 ## Requirements
 
 - `git` and `gh`, logged in to an account that can push to the repository and merge its pull requests.
-- The [global-memory](../global-memory) plugin, for the memories the skill reads at the start: `orchestrate-worktree-subagents`, `merge-from-main-checkout` and `remove-merged-worktrees-without-asking`.
 - The Codex CLI, only for tasks handed to Codex.
 
 ## Tests
