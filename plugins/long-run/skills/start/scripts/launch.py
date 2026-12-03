@@ -375,11 +375,29 @@ def enabled_plugins() -> list[dict]:
 
 
 def has_tool_hooks(plugin: dict) -> bool:
-    """Whether a plugin has a PreToolUse hook, which can refuse a tool call as a permission rule does."""
-    root = Path(str(plugin.get("installPath") or ""))
-    if not str(plugin.get("installPath") or ""):
+    """Whether a plugin has a PreToolUse hook, which can refuse a tool call as a permission
+    rule does: in hooks/*.json, in its manifest, or in a file its manifest's "hooks" names.
+    A named hook file that can't be read counts as one, so the plugin stays on."""
+    if not plugin.get("installPath"):
         return False
-    for path in [root / ".claude-plugin" / "plugin.json", *sorted((root / "hooks").glob("*.json"))]:
+    root = Path(str(plugin["installPath"]))
+    try:
+        declared = json.loads((root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")).get("hooks")
+    except (OSError, json.JSONDecodeError, AttributeError):
+        declared = None
+    named = []
+    for item in declared if isinstance(declared, list) else [declared]:
+        if isinstance(item, dict) and "PreToolUse" in json.dumps(item):
+            return True
+        if isinstance(item, str):
+            named.append(root / item)
+    for path in named:
+        try:
+            if "PreToolUse" in path.read_text(encoding="utf-8"):
+                return True
+        except OSError:
+            return True
+    for path in sorted((root / "hooks").glob("*.json")):
         try:
             if "PreToolUse" in path.read_text(encoding="utf-8"):
                 return True
@@ -547,8 +565,21 @@ def _run_antigravity(args: argparse.Namespace, plan_text: str) -> int:
             start_new_session=True,
             env=agy_env(),
         )
-    pid_path.write_text(f"{proc.pid}\n", encoding="utf-8")
+    try:
+        pid_path.write_text(f"{proc.pid}\n", encoding="utf-8")
+    except OSError as error:
+        # The run has started: say so, so that a retry doesn't start a second copy.
+        print(f"The run started as pid {proc.pid}, but {pid_path} can't be written: {error}.")
     conv_id, status, perm_mode, detail = wait_for_agy_goal(log_path, proc)
+    if status == "no-goal":
+        # Without /goal the plan would run as an ordinary prompt: stop it.
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        print(f"Stopped the run (pid {proc.pid}), since /goal didn't expand: {detail}.")
+        return 3
     if status == "set":
         print(f"Started background run {conv_id} (pid {proc.pid}, log {log_path}).")
         print("The run's /goal took the condition.")

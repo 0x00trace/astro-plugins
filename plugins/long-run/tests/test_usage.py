@@ -240,6 +240,10 @@ class SessionTest(unittest.TestCase):
         _, subs = usage.read_session(renamed)
         self.assertEqual(len(subs), 3)
 
+    def test_a_prefix_leaves_out_transcripts_set_aside(self):
+        self.folder.write("projects/-p/abc.orphaned-1700000000-x.jsonl", [turn("o1", read=1)])
+        self.assertEqual(usage.find_claude_transcript("ab", self.folder.root), self.main)
+
     def test_a_prefix_must_name_one_session_across_both_stores(self):
         claude = Path("/c/projects/-p/abc1.jsonl")
         agy = Path("/g/brain/abc2/.system_generated/logs/transcript_full.jsonl")

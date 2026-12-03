@@ -530,7 +530,8 @@ def find_claude_transcript(session: str, root: Path | None = None) -> Path | Non
     exact = sorted(projects.glob(f"*/{session}.jsonl"))
     if exact:
         return exact[0]
-    matches = sorted(projects.glob(f"*/{session}*.jsonl")) if session else []
+    # Claude Code sets a transcript aside as <id>.orphaned-<time>-<suffix>.jsonl; it is no session of its own.
+    matches = [p for p in sorted(projects.glob(f"*/{session}*.jsonl")) if ".orphaned-" not in p.name] if session else []
     if len(matches) > 1:
         raise ValueError(f"{len(matches)} sessions have ids that start with {session}; give more of the id")
     return matches[0] if matches else None

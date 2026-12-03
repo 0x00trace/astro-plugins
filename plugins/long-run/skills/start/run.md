@@ -12,11 +12,11 @@ If the journal is empty, add a first line with the time and this session's id, `
 
 ## Each step
 
-1. If the plan has a limit, check it before each worker. For hours, compare the clock with the time in the journal's first line. For tokens, run `python3 "{usage}" --totals`, which prints this session's exact input and output totals. For steps, count the journal lines that start with "Step". A worker that is already running can pass a limit before it reports.
+1. If the plan has a limit, check it before each worker. For hours, compare the clock with the time in the journal's first line. For tokens, run `python3 "{usage}" --totals`, which prints this session's exact input and output totals. For steps, count the journal lines that start with "- Step". A worker that is already running can pass a limit before it reports.
 2. Pick the next step from the plan and the journal. A step is one task with one result: fix one failing test, measure one thing, write one part. Make it small enough that a worker finishes it before its context compacts, which is about 40 turns in a lean run and 15 in one started without `--lean`: review a large change one component at a time, and diagnose one blocker per step.
 3. Hand it to a `long-run:worker` subagent, with the model and effort from the table below. The worker hasn't seen this conversation, so its prompt holds everything it needs: the task, the files and commands, what counts as done, what to report, and the plan's "Ask the user before" list, with the instruction to stop and report instead of doing any of it. Start a new worker for each step and for each round of fixes. A worker that already finished a task carries that task in its context, so each turn of a second task costs more.
 4. Don't read logs, diffs or whole files in this thread. When you need something from them, ask a worker, or read a few lines.
-5. Add one line to the journal, starting with "Step <number>:": the step, the model and effort, the result, and the file that holds the details.
+5. Add one line to the journal, starting with "- Step <number>:": the step, the model and effort, the result, and the file that holds the details.
 6. Stop what the step started and no longer needs: worktrees, background processes and servers.
 7. Every 5 steps, run `python3 "{usage}"`. When one worker used far more than the others, or a worker compacted more than once, make that kind of task smaller from then on.
 8. When a limit from the plan is reached, or only the user can remove what blocks the work, write that as the last journal line, say why in your reply and end your turn. The goal's condition then holds, so the session stops. If you have the PauseGoal tool, you may pause the goal with it instead.

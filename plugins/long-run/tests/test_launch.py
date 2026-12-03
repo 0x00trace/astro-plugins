@@ -246,6 +246,19 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(options[-1], '{"enabledPlugins":{"d@x":false}}')
         self.assertIn("b@x", notes[0])
 
+    def test_has_tool_hooks_named_in_the_manifest(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / ".claude-plugin").mkdir()
+            (Path(root) / "config").mkdir()
+            (Path(root) / "config" / "review.json").write_text('{"hooks": {"PreToolUse": []}}')
+            manifest = Path(root) / ".claude-plugin" / "plugin.json"
+            manifest.write_text('{"name": "x", "hooks": "./config/review.json"}')
+            self.assertTrue(launch.has_tool_hooks({"installPath": root}))
+            manifest.write_text('{"name": "x", "hooks": ["./missing.json"]}')
+            self.assertTrue(launch.has_tool_hooks({"installPath": root}))
+            manifest.write_text('{"name": "x", "hooks": {"Stop": []}}')
+            self.assertFalse(launch.has_tool_hooks({"installPath": root}))
+
     def test_has_tool_hooks(self):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / "hooks").mkdir()
@@ -354,6 +367,7 @@ class AntigravityLaunchTest(unittest.TestCase):
 
     def run_agy_main(self, args, caller, log_lines=(), returncode=None):
         spawned = []
+        self.procs = []
 
         def fake_popen(command, **kwargs):
             spawned.append((command, kwargs))
@@ -363,6 +377,7 @@ class AntigravityLaunchTest(unittest.TestCase):
             stdout_file.flush()
             proc = mock.Mock(pid=4242, returncode=returncode)
             proc.poll.return_value = returncode
+            self.procs.append(proc)
             return proc
 
         out = io.StringIO()
@@ -415,6 +430,7 @@ class AntigravityLaunchTest(unittest.TestCase):
         code, out, _ = self.run_agy_main(["--without-launch-options"], None, [init_line])
         self.assertEqual(code, 3)
         self.assertIn("disableSlashCommands", out)
+        self.procs[0].terminate.assert_called_once()
 
     def test_reports_an_error_that_follows_init_in_the_same_read(self):
         init_line = json.dumps({
