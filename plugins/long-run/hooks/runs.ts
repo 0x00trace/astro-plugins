@@ -87,19 +87,27 @@ export function stateOf(session: Session | undefined): { state: RunState; detail
 }
 
 // A worker whose transcript has been still this long is taken as gone, whatever its record says.
-const STILL = 3 * 60 * 60 * 1000
+export const STILL = 3 * 60 * 60 * 1000
 
-/** A running worker from its `.meta.json` record, or undefined once it finished or was stopped. */
-export function workerFrom(meta: string, metaMtime: number, logMtime: number, now: number): Worker | undefined {
-  let record: Record<string, unknown>
+function recordOf(meta: string): Record<string, unknown> | undefined {
   try {
     const parsed: unknown = JSON.parse(meta)
-    if (typeof parsed !== 'object' || parsed === null) return undefined
-    record = parsed as Record<string, unknown>
+    return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : undefined
   } catch {
     return undefined
   }
-  if (record.finished === true || record.stoppedByUser === true) return undefined
+}
+
+/** Whether a worker's `.meta.json` record says it finished or was stopped, which never changes after. */
+export function isDone(meta: string): boolean {
+  const record = recordOf(meta)
+  return record !== undefined && (record.finished === true || record.stoppedByUser === true)
+}
+
+/** A running worker from its `.meta.json` record, or undefined once it finished or was stopped. */
+export function workerFrom(meta: string, metaMtime: number, logMtime: number, now: number): Worker | undefined {
+  const record = recordOf(meta)
+  if (record === undefined || isDone(meta)) return undefined
   const activeAt = Math.max(metaMtime, logMtime)
   if (now - activeAt > STILL) return undefined
   const text = (value: unknown) => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined)

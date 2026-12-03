@@ -45,6 +45,12 @@ const PANE = {
 type World = {
   // What `claude agents --json` lists.
   sessions: object[]
+  // Whether `claude agents` fails, and how often it ran.
+  agentsFail: boolean
+  agentsCalls: number
+  // Files whose read fails.
+  unreadable: Set<string>
+  files: Record<string, { text: string; mtimeMs: number }>
   own?: string
   toasts: string[]
   notes: string[]
@@ -52,7 +58,6 @@ type World = {
 }
 
 function world(on: On, sessions: object[], own = 'own-session'): World {
-  const w: World = { sessions, own, toasts: [], notes: [], opened: [] }
   const files: Record<string, { text: string; mtimeMs: number }> = {
     '/p/.long-run/fix-parser-1a2b3c4d.md': { text: PLAN, mtimeMs: NOW - 2 * MIN },
     '/p/.long-run/old-run-9f9f9f9f.md': { text: '# Goal\n\nold\n\n## Journal\n\n- Step 1: done it\n', mtimeMs: NOW - 3 * 24 * 60 * MIN },
@@ -68,7 +73,9 @@ function world(on: On, sessions: object[], own = 'own-session'): World {
       text: JSON.stringify({ agentType: 'long-run:worker', description: 'Step 2: fix the lexer', finished: true }),
       mtimeMs: NOW - 20 * MIN,
     },
+    '/proc/4242/cmdline': { text: 'agy\0--output-format\0stream-json\0', mtimeMs: NOW },
   }
+  const w: World = { sessions, own, toasts: [], notes: [], opened: [], agentsFail: false, agentsCalls: 0, unreadable: new Set(), files }
   mock.clock(on, { now: NOW })
   mock.store(on)
   on('env.get', (_, e) => ({ value: ({ HOME: '/home/u' } as Record<string, string>)[e.name] }))
@@ -89,11 +96,16 @@ function world(on: On, sessions: object[], own = 'own-session'): World {
   })
   on('process.run', (_, e) => {
     const ran = { stderr: '', isStdoutTruncated: false, isStderrTruncated: false }
-    if (e.argv[0] === 'claude') return { value: { ...ran, exitCode: 0, stdout: JSON.stringify(w.sessions) } }
+    if (e.argv[0] === 'claude') {
+      w.agentsCalls += 1
+      if (w.agentsFail) return { value: { ...ran, exitCode: 1, stdout: '' } }
+      return { value: { ...ran, exitCode: 0, stdout: JSON.stringify(w.sessions) } }
+    }
     return { value: { ...ran, exitCode: 1, stdout: '' } }
   })
   on('fs.exists', (_, e) => ({ value: e.path === '/proc/self' || e.path === '/proc/4242' }))
   on('fs.read', (_, e) => {
+    if (w.unreadable.has(e.path)) throw new Error('EACCES')
     const found = files[e.path]
     if (found === undefined) throw new Error('ENOENT')
     return { value: found.text }
@@ -159,6 +171,7 @@ test('the pane lists each run with its state, its worker and its last step, on e
     expect(await ui.find({ type: 'Text', text: /Step 2: fix the lexer ·/ })).toBeUndefined()
     expect((await ui.find({ type: 'Text', text: /^Step 2/ }))?.text).toBe('Step 2: fix the lexer — Opus high — 1 left')
     expect((await ui.find({ type: 'Button', text: /agy-run/ }))?.text).toBe('agy-run-12345678 working')
+    expect((await ui.find({ type: 'Text', text: /^for 1h 00m/ }))?.text).toBe('for 1h 00m · 0 steps · plan updated 5m ago')
     expect((await ui.find({ type: 'Button', text: /old-run/ }))?.text).toBe('old-run-9f9f9f9f not running')
     await ui.unmount()
   }
@@ -182,7 +195,7 @@ test('a run that another folder started shows too, with its folder', async ($, o
   expect((await ui.find({ type: 'Button', text: /other-run/ }))?.text).toBe('other-run-11111111 working')
   expect((await ui.find({ type: 'Text', text: /^in q/ }))?.text).toBe('in q · for 20m · 1 step · plan updated 7m ago')
   expect((await ui.find({ type: 'Text', text: /^in r/ }))?.text).toBe('in r · 0 steps · no plan')
-  await ui.press({ key: 'run:other-run-11111111' })
+  await ui.press({ key: 'run:/q/.long-run/other-run-11111111.md' })
   expect((await ui.find({ type: 'Text', text: /^ship it/ }))?.text).toBe('ship it')
   expect((await ui.find({ type: 'Text', text: /claude attach/ }))?.text).toBe('Open it: claude attach 7a7a7a7a · its tokens: /long-run:usage 7a7a7a7a')
   await ui.unmount()
@@ -222,7 +235,7 @@ test('pressing a run shows its goal, its journal and how to open it', async ($, 
   world(on, [WORKING])
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await ui.press({ key: 'run:fix-parser-1a2b3c4d' })
+  await ui.press({ key: 'run:/p/.long-run/fix-parser-1a2b3c4d.md' })
 
   expect((await ui.find({ type: 'Text', text: /^\`npm test/ }))?.text).toBe('`npm test` passes in the parser')
   expect((await ui.find({ type: 'Text', text: /claude attach/ }))?.text).toBe(
@@ -270,6 +283,99 @@ test("a run's own session tells nobody", async ($, on) => {
   w.sessions = [{ ...WORKING, state: 'stopped', pid: undefined }]
   await $.command.run(OPEN)
   expect(w.toasts).toEqual([])
+})
+
+test('a run started in a subfolder, or whose plan is gone, still shows', async ($, on) => {
+  const w = world(on, [WORKING, { ...ELSEWHERE, cwd: '/p/child', name: 'long-run-nested-33333333' }, { ...ELSEWHERE, id: 'noplan', name: 'long-run-gone-44444444', cwd: '/p' }])
+  w.files['/p/child/.long-run/nested-33333333.md'] = { text: '# Goal\n\nnested\n\n## Journal\n', mtimeMs: NOW - MIN }
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Button', text: /nested/ }))?.text).toBe('nested-33333333 working')
+  expect((await ui.find({ type: 'Text', text: /^in child/ }))?.text).toBe('in child · for 20m · 0 steps · plan updated 1m ago')
+  expect((await ui.find({ type: 'Button', text: /gone/ }))?.text).toBe('gone-44444444 working')
+  await ui.unmount()
+})
+
+test('a failed check of claude agents keeps the states and tells nothing', async ($, on) => {
+  const w = world(on, [WORKING])
+  await start($)
+  w.agentsFail = true
+  await $.command.run(OPEN)
+  w.agentsFail = false
+  await $.command.run(OPEN)
+  expect(w.toasts).toEqual([])
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Button', text: /fix-parser/ }))?.text).toBe('fix-parser-1a2b3c4d working')
+  await ui.unmount()
+})
+
+test('a run that stops is told even when the list leaves it out', async ($, on) => {
+  const failed = [1, 2, 3, 4, 5].map(i => ({ ...ELSEWHERE, id: `f${i}`, cwd: '/r', name: `long-run-failed-${i}`, state: 'failed', startedAt: NOW - i * MIN }))
+  const w = world(on, [...failed, ELSEWHERE])
+  await start($)
+  w.sessions = [...failed, { ...ELSEWHERE, state: 'stopped', pid: undefined }]
+  await $.command.run(OPEN)
+  expect(w.toasts).toEqual(['other-run-11111111 stopped: Step 1: built it'])
+})
+
+test('a run that changed while the scope hid it is not told when the scope widens', async ($, on) => {
+  const w = world(on, [WORKING])
+  await $.session.start({ cwd: '/p', surface: 'terminal', isInteractive: true })
+  await $.command.run({ ...OPEN, args: 'here' })
+  w.sessions = [WORKING, ELSEWHERE]
+  await $.command.run(OPEN)
+  await $.command.run({ ...OPEN, args: 'all' })
+  expect(w.toasts).toEqual([])
+})
+
+test('a run first seen waiting for the user opens the pane', async ($, on) => {
+  const w = world(on, [])
+  await $.session.start({ cwd: '/p', surface: 'terminal', isInteractive: true })
+  await $.command.run(OPEN)
+  w.opened.length = 0
+  w.sessions = [{ ...WORKING, state: 'blocked' }]
+  await $.command.run(OPEN)
+  expect(w.opened).toEqual(['long-run', 'long-run'])
+})
+
+test('a live worker shows behind many finished ones', async ($, on) => {
+  const w = world(on, [WORKING])
+  for (let i = 0; i < 10; i++) {
+    w.files[`${SUBAGENTS}/agent-z${i}.meta.json`] = { text: JSON.stringify({ description: `done ${i}`, finished: true }), mtimeMs: NOW - i * 1000 }
+  }
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /Step 3/ }))?.text).toBe('▸ Step 3: fix the parser · opus · 4m · active 30s ago')
+  await ui.unmount()
+})
+
+test('a plan that could not be read is read again', async ($, on) => {
+  const w = world(on, [WORKING])
+  w.unreadable.add('/p/.long-run/fix-parser-1a2b3c4d.md')
+  await start($)
+  w.unreadable.clear()
+  await $.command.run(OPEN)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /^for 1h 30m/ }))?.text).toBe('for 1h 30m · 2 steps · plan updated 2m ago')
+  await ui.unmount()
+})
+
+test('a process id that another program now holds is not the Antigravity run', async ($, on) => {
+  const w = world(on, [])
+  w.files['/proc/4242/cmdline'] = { text: 'python3\0server.py\0', mtimeMs: NOW }
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Button', text: /agy-run/ }))?.text).toBe('agy-run-12345678 not running')
+  await ui.unmount()
+})
+
+test('a headless session checks only when asked', async ($, on) => {
+  const w = world(on, [WORKING])
+  await $.session.start({ cwd: '/p', surface: null, isInteractive: false })
+  expect(w.agentsCalls).toBe(0)
+  expect(w.opened).toEqual([])
+  await $.command.run(OPEN)
+  expect(w.agentsCalls).toBe(1)
 })
 
 test('the plan gives the goal without its ending clause, and counts the steps', () => {

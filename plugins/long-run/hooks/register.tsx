@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 import type { Run, Scope, Snapshot, View, Worker } from '../types'
-import { COLOR, LABEL, LIVE, age, order, parsePlan, parseSessions, projectFolder, sessionFor, stateOf, workerFrom } from './runs'
+import { COLOR, LABEL, LIVE, STILL, age, isDone, order, parsePlan, parseSessions, projectFolder, sessionFor, stateOf, workerFrom } from './runs'
 import type { Plan, Session } from './runs'
 
 const PANE = 'long-run'
@@ -26,6 +26,12 @@ let configDir = ''
 let ownSession = ''
 // The scope in force, as the store keeps it, for the checks that run outside a drawing.
 let scopeNow: Scope = 'all'
+// Whether a person can see this session; a headless one checks only when asked.
+let isInteractive = false
+// What `claude agents` last listed, kept for a check where it fails.
+let lastSessions: Session[] | undefined
+// Worker records that say they finished, which are not read again.
+const doneRecords = new Set<string>()
 // Plans read so far, kept until the file changes.
 const plans = new Map<string, { mtimeMs: number; size: number; plan: Plan }>()
 // Each run's state at the last check, by its plan's path, to tell the person when it changes.
@@ -46,7 +52,9 @@ async function sessions($: EngineInterface): Promise<Session[] | undefined> {
 async function planOf($: EngineInterface, path: string, mtimeMs: number, size: number): Promise<Plan> {
   const kept = plans.get(path)
   if (kept !== undefined && kept.mtimeMs === mtimeMs && kept.size === size) return kept.plan
-  const text = await $.fs.read(path).catch(() => '')
+  // A read that fails is tried again at the next check.
+  const text = await $.fs.read(path).catch(() => undefined)
+  if (text === undefined) return parsePlan('')
   const plan = parsePlan(text)
   plans.set(path, { mtimeMs, size, plan })
   return plan
@@ -57,70 +65,77 @@ async function workersOf($: EngineInterface, session: Session, now: number): Pro
   if (session.sessionId === undefined || configDir === '') return []
   const dir = `${configDir}/projects/${projectFolder(session.cwd ?? cwd)}/${session.sessionId}/subagents`
   const entries = await $.fs.list(dir).catch(() => [])
+  const logs = new Map(entries.filter(entry => entry.name.endsWith('.jsonl')).map(entry => [entry.name, entry.mtimeMs]))
+  // Every record not known to be done whose worker moved lately; there is no cap that could hide a live one.
   const records = entries
     .filter(entry => entry.kind === 'file' && entry.name.endsWith('.meta.json'))
-    .sort((a, b) => b.mtimeMs - a.mtimeMs)
-    .slice(0, 8)
+    .map(entry => ({ entry, path: `${dir}/${entry.name}`, logMtime: logs.get(entry.name.replace(/\.meta\.json$/, '.jsonl')) ?? 0 }))
+    .filter(one => !doneRecords.has(one.path) && now - Math.max(one.entry.mtimeMs, one.logMtime) <= STILL)
   const found = await Promise.all(
-    records.map(async record => {
-      const meta = await $.fs.read(`${dir}/${record.name}`).catch(() => '')
-      const log = entries.find(entry => entry.name === record.name.replace(/\.meta\.json$/, '.jsonl'))
-      return workerFrom(meta, record.mtimeMs, log?.mtimeMs ?? 0, now)
+    records.map(async one => {
+      const meta = await $.fs.read(one.path).catch(() => undefined)
+      if (meta === undefined) return undefined
+      if (isDone(meta)) doneRecords.add(one.path)
+      return workerFrom(meta, one.entry.mtimeMs, one.logMtime, now)
     }),
   )
-  return found.filter((worker): worker is Worker => worker !== undefined)
+  return found.filter((worker): worker is Worker => worker !== undefined).sort((a, b) => b.activeAt - a.activeAt)
 }
+
+// Whether the process is still the run's agy: a process id the system gave out again belongs to another program.
+const isAgy = (command: string) => command.split(/[\0\s]+/).some(part => /(^|\/)agy$/.test(part))
 
 async function isAlive($: EngineInterface, pid: number): Promise<boolean> {
-  if (await $.fs.exists('/proc/self').catch(() => false)) return $.fs.exists(`/proc/${pid}`).catch(() => false)
-  const ran = await $.process.run(['kill', '-0', String(pid)]).catch(() => undefined)
-  return ran?.exitCode === 0
+  if (await $.fs.exists('/proc/self').catch(() => false)) {
+    if (!(await $.fs.exists(`/proc/${pid}`).catch(() => false))) return false
+    const command = await $.fs.read(`/proc/${pid}/cmdline`).catch(() => '')
+    return command === '' || isAgy(command)
+  }
+  const ran = await $.process.run(['ps', '-p', String(pid), '-o', 'command=']).catch(() => undefined)
+  return ran !== undefined && ran.exitCode === 0 && isAgy(ran.stdout.trim())
 }
 
-// A run to look at: its plan, and the sessions that may be its own.
-type Candidate = { name: string; project: string; path: string; mtimeMs: number; size: number; hasPid: boolean; sessions: Session[] }
+// A run to look at: its plan, and the Antigravity process file beside it.
+type Candidate = { name: string; project: string; path: string; mtimeMs: number; size: number; pidFile?: { mtimeMs: number } }
 
-function isUnder(path: string | undefined, folder: string) {
-  return path !== undefined && (path === folder || path.startsWith(`${folder}/`))
-}
+type Scan = { runs: Run[]; isKnown: boolean; checkedAt: number }
 
-async function scan($: EngineInterface): Promise<Snapshot> {
+async function scan($: EngineInterface): Promise<Scan> {
   const now = await $.clock.now()
   const dir = `${cwd}/.long-run`
   const files = (await $.fs.list(dir).catch(() => [])).filter(file => file.kind === 'file')
-  const names = new Set(files.map(file => file.name))
-  const listed = await sessions($)
-  if (listed !== undefined && ownSession !== '') {
-    const own = listed.find(one => one.sessionId === ownSession)
-    isRunSession = own?.kind === 'background' && (own.name ?? '').startsWith('long-run-')
+  const fresh = await sessions($)
+  if (fresh !== undefined) {
+    lastSessions = fresh
+    if (ownSession !== '') {
+      const own = fresh.find(one => one.sessionId === ownSession)
+      isRunSession = own?.kind === 'background' && (own.name ?? '').startsWith('long-run-')
+    }
   }
-  const runSessions = (listed ?? []).filter(one => one.kind === 'background' && (one.name ?? '').startsWith('long-run-'))
+  const runSessions = (fresh ?? lastSessions ?? []).filter(
+    one => one.kind === 'background' && (one.name ?? '').startsWith('long-run-') && one.cwd !== undefined,
+  )
 
-  // This folder's plans, whether or not their run is going.
-  const mine = runSessions.filter(one => one.cwd === undefined || isUnder(one.cwd, cwd))
-  const candidates: Candidate[] = files
-    .filter(file => file.name.endsWith('.md'))
-    .map(file => {
-      const name = file.name.slice(0, -3)
-      return { name, project: cwd, path: `${dir}/${file.name}`, mtimeMs: file.mtimeMs, size: file.size, hasPid: names.has(`${name}.pid`), sessions: mine }
-    })
-
-  // Runs that other folders started, as `claude agents` lists them.
-  const elsewhere = new Map<string, { name: string; project: string }>()
+  // Every run, by its plan's path: this folder's plans, whether or not they run, and every
+  // folder's runs that `claude agents` lists, whether or not their plan is still there.
+  const candidates = new Map<string, Candidate>()
+  for (const file of files.filter(one => one.name.endsWith('.md'))) {
+    const name = file.name.slice(0, -3)
+    const pidFile = files.find(one => one.name === `${name}.pid`)
+    const path = `${dir}/${file.name}`
+    candidates.set(path, { name, project: cwd, path, mtimeMs: file.mtimeMs, size: file.size, ...(pidFile === undefined ? {} : { pidFile }) })
+  }
   for (const one of runSessions) {
-    if (one.cwd === undefined || isUnder(one.cwd, cwd)) continue
+    const project = one.cwd ?? cwd
     const name = (one.name ?? '').slice('long-run-'.length)
-    elsewhere.set(`${one.cwd}/.long-run/${name}.md`, { name, project: one.cwd })
-  }
-  for (const [path, { name, project }] of elsewhere) {
+    const path = `${project}/.long-run/${name}.md`
+    if (candidates.has(path)) continue
     const stat = await $.fs.stat(path).catch(() => undefined)
-    const sessionsThere = runSessions.filter(one => one.cwd === project)
-    const started = sessionFor(name, sessionsThere)?.startedAt ?? now
-    candidates.push({ name, project, path, mtimeMs: stat?.mtimeMs ?? started, size: stat?.size ?? -1, hasPid: false, sessions: sessionsThere })
+    candidates.set(path, { name, project, path, mtimeMs: stat?.mtimeMs ?? one.startedAt ?? now, size: stat?.size ?? -1 })
   }
 
   const runs = await Promise.all(
-    candidates.map(async (found): Promise<Run> => {
+    [...candidates.values()].map(async (found): Promise<Run> => {
       const plan = found.size < 0 ? parsePlan('') : await planOf($, found.path, found.mtimeMs, found.size)
       const run: Run = {
         name: found.name,
@@ -135,7 +150,7 @@ async function scan($: EngineInterface): Promise<Snapshot> {
         workers: [],
         ...(found.size < 0 ? { isPlanMissing: true as const } : {}),
       }
-      const session = sessionFor(found.name, found.sessions)
+      const session = sessionFor(found.name, runSessions.filter(one => one.cwd === found.project))
       if (session !== undefined) {
         const { state, detail } = stateOf(session)
         const workers = LIVE.has(state) ? await workersOf($, session, now) : []
@@ -148,25 +163,30 @@ async function scan($: EngineInterface): Promise<Snapshot> {
           ...(session.startedAt === undefined ? {} : { startedAt: session.startedAt }),
         }
       }
-      if (found.hasPid) {
+      if (found.pidFile !== undefined) {
         const pid = Number.parseInt((await $.fs.read(`${dir}/${found.name}.pid`).catch(() => '')).trim(), 10)
         if (Number.isInteger(pid) && pid > 0) {
           const alive = await isAlive($, pid)
-          return { ...run, runtime: 'antigravity', pid, state: alive ? 'working' : 'ended' }
+          // launch.py writes the file as it starts the process.
+          return { ...run, runtime: 'antigravity', pid, state: alive ? 'working' : 'ended', startedAt: found.pidFile.mtimeMs }
         }
         return { ...run, runtime: 'antigravity' }
       }
       return run
     }),
   )
-  // What either scope shows, so a switch needs no new check.
-  const all = order(runs)
-  const here = order(runs.filter(run => run.project === cwd))
+  return { runs, isKnown: fresh !== undefined, checkedAt: now }
+}
+
+// What either scope shows, so a switch needs no new check.
+function snapshotOf(found: Scan): Snapshot {
+  const all = order(found.runs)
+  const here = order(found.runs.filter(run => run.project === cwd))
   const kept = [...all.shown, ...here.shown.filter(run => !all.shown.includes(run))]
-  const checked: Snapshot = { runs: kept, older: { all: all.older, here: here.older }, checkedAt: now }
-  return listed === undefined
-    ? { ...checked, note: `\`claude agents --json\` failed, so Claude Code runs may show as not running.` }
-    : checked
+  const checked: Snapshot = { runs: kept, older: { all: all.older, here: here.older }, checkedAt: found.checkedAt }
+  return found.isKnown
+    ? checked
+    : { ...checked, note: `\`claude agents --json\` failed, so Claude Code runs show what it last listed.` }
 }
 
 function inScope(runs: readonly Run[], which: Scope) {
@@ -188,22 +208,24 @@ function lastEntry(run: Run) {
 }
 
 // Tells the person when a run starts, needs them or stops. The first check after a start or a
-// reload only records what it finds, and opens the pane when a run is going.
-function announce($: EngineInterface, found: readonly Run[]) {
-  const runs = inScope(found, scopeNow)
+// reload only records what it finds, and opens the pane when a run is going. Every run's state is
+// recorded, the ones the scope hides too; a check where `claude agents` failed changes nothing.
+function announce($: EngineInterface, found: Scan) {
+  if (!found.isKnown) return
+  const shows = (run: Run) => scopeNow === 'all' || run.project === cwd
   if (!isPrimed) {
-    for (const run of runs) seen.set(run.plan, run.state)
+    for (const run of found.runs) seen.set(run.plan, run.state)
     isPrimed = true
-    if (!isRunSession && runs.some(run => LIVE.has(run.state))) void openPane($).catch(() => undefined)
+    if (!isRunSession && found.runs.some(run => shows(run) && LIVE.has(run.state))) void openPane($).catch(() => undefined)
     return
   }
-  for (const run of runs) {
+  for (const run of found.runs) {
     const before = seen.get(run.plan)
     seen.set(run.plan, run.state)
-    if (before === run.state || isRunSession) continue
+    if (before === run.state || isRunSession || !shows(run)) continue
     const wasLive = before !== undefined && LIVE.has(before)
+    if (LIVE.has(run.state) && !wasLive) void openPane($).catch(() => undefined)
     if (run.state === 'working' && !wasLive) {
-      void openPane($).catch(() => undefined)
       $.ui.toast(`${run.name} started.`)
     } else if (run.state === 'blocked') {
       const how = run.id === undefined ? '' : ` Open it with claude attach ${run.id}.`
@@ -228,8 +250,9 @@ function refresh($: EngineInterface): Promise<void> {
 }
 
 async function check($: EngineInterface) {
-  const found = await scan($)
-  announce($, found.runs)
+  const scanned = await scan($)
+  announce($, scanned)
+  const found = snapshotOf(scanned)
   if (isRunSession) {
     // This session is a run itself: the session that started it watches it.
     timer?.cancel()
@@ -271,6 +294,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     cwd = e.cwd
+    isInteractive = e.isInteractive
     const [config, home, env] = await Promise.all([
       $.env.get('CLAUDE_CONFIG_DIR'),
       $.env.get('HOME'),
@@ -286,8 +310,11 @@ export const register: Register = on => {
       description: 'Show the long runs, their workers and their journals in a pane: of every folder, or with "here" of this one',
       argumentHint: 'all | here',
     })
-    timer = $.clock.every(EVERY_MS, () => void refresh($).catch(() => undefined))
-    void refresh($).catch(() => undefined)
+    // A headless session (`claude -p`, the SDK) has nobody to show the pane to: it checks only for /long-run.
+    if (isInteractive) {
+      timer = $.clock.every(EVERY_MS, () => void refresh($).catch(() => undefined))
+      void refresh($).catch(() => undefined)
+    }
     return started
   })
 
@@ -404,7 +431,7 @@ export const register: Register = on => {
           const last = lastEntry(one)
           return (
             <Box flexDirection="column">
-              <Button key={`run:${one.name}`} plain {...(i === 0 ? { autoFocus: true as const } : {})} onPress={go({ kind: 'run', plan: one.plan })}>
+              <Button key={`run:${one.plan}`} plain {...(i === 0 ? { autoFocus: true as const } : {})} onPress={go({ kind: 'run', plan: one.plan })}>
                 {one.name} <Text color={COLOR[one.state]}>{LABEL[one.state]}</Text>
               </Button>
               <Text dimColor wrap="truncate-end">
