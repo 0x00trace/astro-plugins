@@ -212,6 +212,16 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(usage.main(["--session", "missing"]), 2)
         self.assertIn("No transcript found for missing", err.getvalue())
 
+    def test_session_defaults_to_the_one_running_the_script(self):
+        out = io.StringIO()
+        env = {"CLAUDE_CONFIG_DIR": str(self.folder.root), "CLAUDE_CODE_SESSION_ID": "abc"}
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
+            self.assertEqual(usage.main(["--totals"]), 0)
+        self.assertTrue(out.getvalue().startswith("input "))
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": ""}), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                usage.main([])
+
 
 class FormatTest(unittest.TestCase):
     def test_tokens(self):

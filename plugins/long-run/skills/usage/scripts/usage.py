@@ -8,6 +8,7 @@ Python 3.11 or later, standard library only.
 
     usage.py --session SESSION_ID
     usage.py --transcript PATH/TO/SESSION.jsonl
+    usage.py            (the session that runs it, from $CLAUDE_CODE_SESSION_ID)
 """
 
 from __future__ import annotations
@@ -285,12 +286,20 @@ def report(main: Thread, subagents: list[Thread], session: str = "", top: int = 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Report where a Claude Code session's tokens went.")
-    which = parser.add_mutually_exclusive_group(required=True)
-    which.add_argument("--session", help="session id; the transcript is found under ~/.claude/projects")
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument(
+        "--session",
+        help="session id; the transcript is found under ~/.claude/projects. "
+        "Without --session or --transcript, the session that runs this script, from $CLAUDE_CODE_SESSION_ID",
+    )
     which.add_argument("--transcript", type=Path, help="path to the session's .jsonl transcript")
     parser.add_argument("--top", type=int, default=8, help="how many subagents to list (default 8)")
     parser.add_argument("--totals", action="store_true", help="print only the exact input and output totals")
     args = parser.parse_args(argv)
+    if not args.transcript and not args.session:
+        args.session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+        if not args.session:
+            parser.error("give --session or --transcript: $CLAUDE_CODE_SESSION_ID isn't set")
     transcript = args.transcript or find_transcript(args.session)
     if transcript is None or not transcript.is_file():
         print(f"No transcript found for {args.session or args.transcript}.", file=sys.stderr)
