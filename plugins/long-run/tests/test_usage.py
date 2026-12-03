@@ -1,0 +1,186 @@
+"""Tests for skills/usage/scripts/usage.py. Each test writes transcripts in a temporary
+folder laid out as Claude Code writes them, and reads them with the script."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "usage" / "scripts" / "usage.py"
+SPEC = importlib.util.spec_from_file_location("long_run_usage", SCRIPT)
+usage = sys.modules["long_run_usage"] = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(usage)
+
+
+def turn(message_id, read=0, write=0, fresh=0, out=0, model="claude-opus-5-5", tools=(), stamp=None):
+    entry = {
+        "type": "assistant",
+        "message": {
+            "id": message_id,
+            "model": model,
+            "usage": {
+                "input_tokens": fresh,
+                "cache_creation_input_tokens": write,
+                "cache_read_input_tokens": read,
+                "output_tokens": out,
+            },
+            "content": [{"type": "tool_use", "id": tid, "name": name} for tid, name in tools],
+        },
+    }
+    if stamp:
+        entry["timestamp"] = stamp
+    return entry
+
+
+def result(tool_id, content):
+    return {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tool_id, "content": content}]}}
+
+
+def prompt(text, **extra):
+    return {"type": "user", "message": {"content": text}, **extra}
+
+
+COMPACT = {"type": "system", "subtype": "compact_boundary", "compactMetadata": {"preTokens": 100000}}
+
+
+class Folder:
+    def __init__(self, test):
+        tmp = tempfile.TemporaryDirectory()
+        test.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def write(self, rel, entries, extra_lines=()):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = [json.dumps(e) for e in entries] + list(extra_lines)
+        path.write_text("\n".join(lines) + "\n")
+        return path
+
+
+class ReadThreadTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = Folder(self)
+
+    def test_counts_each_message_once_with_the_usage_of_its_last_line(self):
+        path = self.folder.write("s.jsonl", [turn("m1", read=10, out=1), turn("m1", read=10, out=5), turn("m2", read=30)])
+        thread = usage.read_thread(path)
+        self.assertEqual(thread.turns, 2)
+        self.assertEqual(thread.output, 5)
+        self.assertEqual(thread.contexts, [10, 30])
+
+    def test_input_adds_fresh_cache_write_and_cache_read_tokens(self):
+        thread = usage.read_thread(self.folder.write("s.jsonl", [turn("m1", read=100, write=20, fresh=3)]))
+        self.assertEqual(thread.taken_in, 123)
+        self.assertEqual(thread.peak_context, 123)
+
+    def test_skips_synthetic_messages(self):
+        path = self.folder.write("s.jsonl", [turn("m1", read=50), turn("m2", read=999, model="<synthetic>")])
+        thread = usage.read_thread(path)
+        self.assertEqual((thread.turns, thread.taken_in), (1, 50))
+        self.assertEqual(thread.model, "claude-opus-5-5")
+
+    def test_average_and_peak_context(self):
+        path = self.folder.write("s.jsonl", [turn("a", read=100), turn("b", read=200), turn("c", read=600)])
+        thread = usage.read_thread(path)
+        self.assertEqual((thread.avg_context, thread.peak_context), (300, 600))
+
+    def test_counts_compactions(self):
+        path = self.folder.write("s.jsonl", [turn("a", read=1), COMPACT, prompt("summary", isCompactSummary=True), COMPACT])
+        self.assertEqual(usage.read_thread(path).compactions, 2)
+
+    def test_tool_output_by_tool_name_and_big_share(self):
+        path = self.folder.write("s.jsonl", [
+            turn("a", tools=[("t1", "Bash"), ("t2", "REPL")]),
+            result("t1", "x" * 12_000),
+            result("t2", [{"type": "text", "text": "y" * 300}, {"type": "image", "source": {}}]),
+            result("t9", "z" * 5),
+        ])
+        thread = usage.read_thread(path)
+        self.assertEqual(thread.tool_chars, {"Bash": 12_000, "REPL": 300, "unknown": 5})
+        self.assertEqual(thread.big_chars, 12_000)
+
+    def test_label_is_the_first_prompt_on_one_line(self):
+        path = self.folder.write("s.jsonl", [prompt("Fix   the\nbuild"), prompt("later")])
+        self.assertEqual(usage.read_thread(path).label, "Fix the build")
+
+    def test_ignores_lines_that_are_not_json(self):
+        path = self.folder.write("s.jsonl", [turn("a", read=7)], extra_lines=["not json", "[1, 2]", ""])
+        self.assertEqual(usage.read_thread(path).taken_in, 7)
+
+    def test_first_and_last_time(self):
+        path = self.folder.write("s.jsonl", [turn("a", stamp="2026-12-01T10:00:00.000Z"), turn("b", stamp="2026-12-01T12:30:00.000Z")])
+        thread = usage.read_thread(path)
+        self.assertEqual((thread.first, thread.last), ("2026-12-01T10:00:00.000Z", "2026-12-01T12:30:00.000Z"))
+
+
+class SessionTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = Folder(self)
+        self.main = self.folder.write("projects/-p/abc.jsonl", [
+            prompt("hello"),
+            turn("m1", read=40_000, stamp="2026-12-01T10:00:00Z"),
+            turn("m2", read=60_000, stamp="2026-12-01T13:00:00Z"),
+        ])
+        self.folder.write("projects/-p/abc/subagents/agent-1.jsonl", [prompt("Your task is to read"), turn("s1", read=150_000, model="claude-haiku-5-5"), COMPACT, turn("s2", read=50_000, model="claude-haiku-5-5")])
+        (self.folder.root / "projects/-p/abc/subagents/agent-1.meta.json").write_text(json.dumps({"agentType": "long-run:worker", "description": "Read big file"}))
+        self.folder.write("projects/-p/abc/subagents/agent-2.jsonl", [prompt("Second task"), turn("s3", read=10_000)])
+
+    def test_reads_main_thread_and_subagents(self):
+        main, subs = usage.read_session(self.main)
+        self.assertEqual(main.label, "main thread")
+        self.assertEqual(main.taken_in, 100_000)
+        self.assertEqual(len(subs), 2)
+        worker = next(s for s in subs if s.agent_type)
+        self.assertEqual((worker.agent_type, worker.label, worker.compactions), ("long-run:worker", "Read big file", 1))
+        other = next(s for s in subs if not s.agent_type)
+        self.assertEqual(other.label, "Second task")
+
+    def test_report(self):
+        main, subs = usage.read_session(self.main)
+        text = usage.report(main, subs, session="abc")
+        self.assertIn("Session abc: 2026-12-01 10:00 to 2026-12-01 13:00 UTC, 3.0 h", text)
+        self.assertIn("2 subagents", text)
+        self.assertIn("main thread 0%, subagents 33%", text)
+        lines = text.splitlines()
+        first_sub = lines.index("Subagents with the most input (of 2):") + 1
+        self.assertIn("long-run:worker: Read big file", lines[first_sub])
+        self.assertIn("haiku-5-5", lines[first_sub])
+
+    def test_report_without_subagents(self):
+        main = usage.read_thread(self.main)
+        text = usage.report(main, [], session="abc")
+        self.assertNotIn("subagent", text)
+
+    def test_finds_a_session_under_the_config_folder(self):
+        self.assertEqual(usage.find_transcript("abc", self.folder.root), self.main)
+        self.assertIsNone(usage.find_transcript("nope", self.folder.root))
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.folder.root)}):
+            self.assertEqual(usage.find_transcript("abc"), self.main)
+
+    def test_command_line(self):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.folder.root)}), contextlib.redirect_stdout(out):
+            self.assertEqual(usage.main(["--session", "abc"]), 0)
+        self.assertIn("total", out.getvalue())
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.folder.root)}), contextlib.redirect_stderr(err):
+            self.assertEqual(usage.main(["--session", "missing"]), 2)
+        self.assertIn("No transcript found for missing", err.getvalue())
+
+
+class FormatTest(unittest.TestCase):
+    def test_tokens(self):
+        self.assertEqual([usage.tokens(n) for n in (950, 12_400, 3_450_000, 1_470_000_000)], ["950", "12k", "3.5M", "1.47B"])
+
+    def test_one_line_cuts_long_text(self):
+        self.assertEqual(usage.one_line("a " * 50, width=10), "a a a a...")
+
+
+if __name__ == "__main__":
+    unittest.main()
