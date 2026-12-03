@@ -235,6 +235,20 @@ class SessionTest(unittest.TestCase):
         main, _ = usage.read_session(renamed)
         self.assertEqual(main.taken_in, 5)
 
+    def test_a_renamed_transcript_finds_its_subagents(self):
+        renamed = self.folder.write("projects/-p/copy.jsonl", [dict(turn("r1", read=5), sessionId="abc")])
+        _, subs = usage.read_session(renamed)
+        self.assertEqual(len(subs), 3)
+
+    def test_a_prefix_must_name_one_session_across_both_stores(self):
+        claude = Path("/c/projects/-p/abc1.jsonl")
+        agy = Path("/g/brain/abc2/.system_generated/logs/transcript_full.jsonl")
+        with mock.patch.object(usage, "find_claude_transcript", return_value=claude), \
+                mock.patch.object(usage, "find_antigravity_transcript", return_value=agy):
+            with self.assertRaises(ValueError):
+                usage.find_transcript("abc")
+            self.assertEqual(usage.find_transcript("abc1"), claude)
+
     def test_report(self):
         main, subs = usage.read_session(self.main)
         text = usage.report(main, subs, session="abc")

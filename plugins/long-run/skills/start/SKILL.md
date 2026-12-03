@@ -17,7 +17,7 @@ This skill sets up a long run and starts it in a background Claude Code or Antig
 3. Check that the run can compact and run `/goal`. Tell the user, and don't start the run, if:
    - **In Claude Code**:
      - `claude --version` is older than 2.1.307
-     - `printenv DISABLE_COMPACT DISABLE_AUTO_COMPACT` prints a value, or `autoCompactEnabled` is `false` in `settings.json` in `$CLAUDE_CONFIG_DIR` (`~/.claude` when it's unset), in `.claude/settings.json` or `.claude/settings.local.json`, or in a `--settings` file or JSON in this session's command line: nothing compacts then. Don't print the command line, since inline `--settings` or `--mcp-config` JSON can hold secrets: `tr '\0' '\n' < /proc/$CLAUDE_PID/cmdline | grep -o '"autoCompactEnabled" *: *false'` finds the setting in inline JSON, and `tr '\0' '\n' < /proc/$CLAUDE_PID/cmdline | grep -A1 -x -e --settings | grep -v -x -e --settings -e -- -e '{.*'` lists the `--settings` files to search the same way
+     - `printenv DISABLE_COMPACT DISABLE_AUTO_COMPACT` prints a value, or `autoCompactEnabled` is `false` in `settings.json` in `$CLAUDE_CONFIG_DIR` (`~/.claude` when it's unset), in `.claude/settings.json` or `.claude/settings.local.json`, or in a `--settings` file or JSON in this session's command line, which `python3 "${CLAUDE_SKILL_DIR}/scripts/launch.py" --check-compaction` reports without printing the command line (inline JSON there can hold secrets): nothing compacts then
      - `printenv CLAUDE_CODE_AUTO_COMPACT_WINDOW` prints a value other than 100000 or 100k, which may set the window instead
    - **In Antigravity**:
      - `agy --version` is older than 1.5.19 (`AGY_CLI_AUTO_COMPACT_OVERRIDE` needs 1.5.15, and `agy conversations list` 1.5.19)
@@ -29,7 +29,7 @@ This skill sets up a long run and starts it in a background Claude Code or Antig
      python3 "${CLAUDE_SKILL_DIR}/scripts/launch.py" .long-run/<name>.md --model <your model ID> --effort ${CLAUDE_EFFORT} --lean --runtime claude
      ```
 
-     Leave out `--effort` if `${CLAUDE_EFFORT}` is empty. `--lean` cuts what every turn of the run and its workers reads before any work from 33k tokens to about 14k: no MCP servers, no plugin but long-run, and only the built-in tools Bash, Read, Edit, Write, Glob, Grep, Agent and TaskStop. If the work needs a plugin's skills or agents, such as gdh for a Godot game, add `--keep-plugin <plugin id>` for each one (`claude plugin list` shows the ids). If it needs MCP servers, add `--keep-mcp`, and `--keep-plugin` for a plugin that provides one.
+     Leave out `--effort` if `${CLAUDE_EFFORT}` is empty. `--lean` cuts what every turn of the run and its workers reads before any work from 33k tokens to about 15k: no MCP servers, only the built-in tools Bash, Read, Edit, Write, Glob, Grep, Agent, TaskStop and EnterWorktree, and no plugin but long-run, Claude Code's built-in plugins, the plugin of a main `--agent`, and plugins with a PreToolUse hook, which can refuse tool calls as a permission rule does. If the work needs a plugin's skills or agents, such as gdh for a Godot game, add `--keep-plugin <plugin id>` for each one (`claude plugin list` shows the ids). If it needs MCP servers, add `--keep-mcp`, and `--keep-plugin` for a plugin that provides one.
    - In Antigravity (using `scripts/launch.py` in the same folder as this `SKILL.md`):
 
      ```

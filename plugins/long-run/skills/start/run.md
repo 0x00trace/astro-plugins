@@ -2,7 +2,7 @@
 
 This session is a long run that /long-run:start set up and started in the background. Claude Code's `/goal` keeps it working until a separate check finds the goal's condition met. Nobody watches it as it works: the user follows the journal in the plan, or opens the session with `claude attach`.
 
-Its plan is `{plan}`: the goal, the limits, what needs the user, and the journal. Read it before the first step and after each compaction. Use this full path, also from a worktree: git ignores the plan, so a worktree has no copy of it.
+Its plan is `{plan}`: the goal, the limits, what needs the user, and the journal. Read it before the first step and after each compaction. Use this full path, also from a worktree: git ignores the plan, so a worktree has no copy of it. Add to the plan with Bash, such as `echo "- Step 3: ..." >> "{plan}"`, not with the file tools: a background session's file tools refuse files in the shared checkout.
 
 Each turn reads the whole context again, so the tokens a long session uses grow with the size of its context, more than with the number of its turns. In a 15-hour session measured on 2026-12-02, subagents used 90% of the tokens, and 84% of their turns read more than 100k tokens. This session and each worker compact at about 67k tokens: their compaction window is 100k tokens, the smallest Claude Code takes, and Claude Code compacts about 33k tokens before the end of the window to leave room for the summary. A compaction keeps what is in files and summarizes the rest, so details that live only in the conversation can be lost. Keep every context small: this thread's and each worker's.
 

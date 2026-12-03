@@ -51,7 +51,7 @@ Each turn reads the whole context again, so a long session's tokens grow with th
 
 | Behavior | Claude Code | Antigravity |
 | --- | --- | --- |
-| Background launch | `claude --bg --autocompact 100000` with `--append-system-prompt`; with `--lean`, also `--strict-mcp-config`, a short `--tools` list and every plugin but long-run off, so each turn starts at about 14k tokens instead of 33k | Detached `agy -p --output-format stream-json` with `AGY_CLI_AUTO_COMPACT_OVERRIDE=100000` |
+| Background launch | `claude --bg --autocompact 100000` with `--append-system-prompt`; with `--lean`, also `--strict-mcp-config`, a short `--tools` list and the plugins the run doesn't need off, so each turn starts at about 15k tokens instead of 33k | Detached `agy -p --output-format stream-json` with `AGY_CLI_AUTO_COMPACT_OVERRIDE=100000` |
 | Forwarded options | `--plugin-dir`, `--settings`, `--permission-mode`, `--disallowedTools`, etc. | `--mode`, `--sandbox`, `--dangerously-skip-permissions`, `--settings`, `--add-dir`, `--project`, `--agent` |
 | Follow or open | `claude agents`, `claude attach <id>`, `.long-run/<name>.md` | `agy conversations list`, `.long-run/<name>.md`, `.long-run/<name>.log`, `kill <pid>`, `agy -r <id>` |
 | Permissions | Prompts pause until answered in `claude attach` | Headless `agy -p` cannot pause; tools needing interactive approval are soft-denied unless allowed by settings or flags |
@@ -78,7 +78,7 @@ All three answered correctly. The setting applies to subagents as well as to the
 
 - Python 3.11 or later for the scripts, which use only the standard library.
 - **Claude Code** 2.1.307 or later (`--autocompact` and `autoCompactWindow` need 2.1.304 and 2.1.296, and earlier versions wrote placeholder usage for streamed subagent replies).
-- **Antigravity CLI (`agy`)** 1.5.15 or later (`AGY_CLI_AUTO_COMPACT_OVERRIDE` across eligible models needs 1.5.15).
+- **Antigravity CLI (`agy`)** 1.5.19 or later (`AGY_CLI_AUTO_COMPACT_OVERRIDE` across eligible models needs 1.5.15, and `agy conversations list` 1.5.19).
 - The launch reads the starting session's options from `/proc`. Where it can't, as on macOS, the skill asks you before it starts the run without them.
 
 ## Tests

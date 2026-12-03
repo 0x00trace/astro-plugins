@@ -63,6 +63,29 @@ class KeptOptionsTest(unittest.TestCase):
         ]
         self.assertEqual(launch.kept_options(argv), argv[1:])
 
+    def test_keeps_the_callers_system_prompt(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "rules.md").write_text("Ask before pushing.")
+            caller = ["claude", "--system-prompt-file", "base.md", "--append-system-prompt", "Never commit.",
+                      "--append-system-prompt-file", "rules.md"]
+            command = launch.build(Path("fix.md"), PLAN, caller, None, None, Path(root))
+        self.assertIn("--system-prompt-file", command)
+        self.assertIn(str(Path(root) / "base.md"), command)
+        appended = command[command.index("--append-system-prompt") + 1]
+        self.assertTrue(appended.startswith("Never commit.\n\nAsk before pushing.\n\n# Long run"))
+        self.assertEqual(command.count("--append-system-prompt"), 1)
+
+    def test_compaction_off(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "s.json").write_text('{"autoCompactEnabled": false}')
+            self.assertEqual(launch.compaction_off(["claude", "--settings", ' {"autoCompactEnabled": false}']), "inline --settings JSON")
+            self.assertEqual(launch.compaction_off(["claude", "--settings=s.json"], Path(root)), str(Path(root) / "s.json"))
+            self.assertIsNone(launch.compaction_off(["claude", "--settings", '{"autoCompactEnabled": true}']))
+            self.assertIsNone(launch.compaction_off(["claude"]))
+
+    def test_leaves_json_with_leading_space_as_it_is(self):
+        self.assertEqual(launch.absolute(' {"a": 1}', Path("/start")), ' {"a": 1}')
+
     def test_keeps_restricted_mode(self):
         argv = ["claude", "--restricted", "--tools", "Bash"]
         self.assertEqual(launch.kept_options(argv), argv[1:])
@@ -186,7 +209,7 @@ class BuildTest(unittest.TestCase):
         options, notes = launch.lean_options([], plugins)
         self.assertEqual(
             options,
-            ["--strict-mcp-config", "--tools", "Bash,Read,Edit,Write,Glob,Grep,Agent,TaskStop",
+            ["--strict-mcp-config", "--tools", "Bash,Read,Edit,Write,Glob,Grep,Agent,TaskStop,EnterWorktree",
              "--settings", '{"enabledPlugins":{"gdh@gdh":false,"codex@openai-codex":false}}'],
         )
         self.assertEqual(notes, [])
@@ -195,7 +218,7 @@ class BuildTest(unittest.TestCase):
         options, _ = launch.lean_options([], ["gdh@gdh", "codex@openai-codex"], ["gdh@gdh"], keep_mcp=True)
         self.assertEqual(
             options,
-            ["--tools", "Bash,Read,Edit,Write,Glob,Grep,Agent,TaskStop,Skill,ToolSearch",
+            ["--tools", "Bash,Read,Edit,Write,Glob,Grep,Agent,TaskStop,EnterWorktree,Skill,ToolSearch",
              "--settings", '{"enabledPlugins":{"codex@openai-codex":false}}'],
         )
 
@@ -211,10 +234,25 @@ class BuildTest(unittest.TestCase):
         self.assertIn("--restricted", notes[0])
 
     def test_dry_run_lean(self):
-        with mock.patch.object(launch, "enabled_plugins", return_value=["gdh@gdh", "long-run@x"]):
-            code, out, calls = self.run_main(["--dry-run", "--lean"], (["claude"], Path("/start")))
+        with mock.patch.object(launch, "enabled_plugins", return_value=[{"id": "gdh@gdh"}, {"id": "long-run@x"}]):
+            code, out, calls = self.run_main(["--dry-run", "--lean"], (["claude", "--mcp-config", "m.json"], Path("/start")))
         self.assertEqual((code, calls), (0, []))
         self.assertIn("--settings, --strict-mcp-config, --tools", out)
+        self.assertNotIn("--mcp-config", out)
+
+    def test_lean_options_keep_builtin_guarded_and_agent_plugins(self):
+        plugins = ["a@x", "b@x", "c@x", "d@x", "privacy@builtin", "long-run@x"]
+        options, notes = launch.lean_options(["--agent", "c:reviewer"], plugins, ["a@x"], guarded=["b@x"])
+        self.assertEqual(options[-1], '{"enabledPlugins":{"d@x":false}}')
+        self.assertIn("b@x", notes[0])
+
+    def test_has_tool_hooks(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "hooks").mkdir()
+            (Path(root) / "hooks" / "hooks.json").write_text('{"hooks": {"PreToolUse": []}}')
+            self.assertTrue(launch.has_tool_hooks({"installPath": root}))
+            self.assertFalse(launch.has_tool_hooks({"installPath": root + "/none"}))
+            self.assertFalse(launch.has_tool_hooks({}))
 
     def test_starts_and_waits_for_the_goal(self):
         started = "backgrounded · 947ebcf3 · long-run-fix\n"

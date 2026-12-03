@@ -443,12 +443,17 @@ def read_session(transcript: Path) -> tuple[Thread, list[Thread]]:
     """The main thread and the subagents, for either Claude Code or Antigravity transcripts."""
     if is_antigravity_transcript(transcript):
         return read_antigravity_session(transcript)
-    main = read_claude_thread(transcript, session=recorded_session(transcript))
+    session = recorded_session(transcript)
+    main = read_claude_thread(transcript, session=session)
     main.label = "main thread"
     seen = set(main.ids)
     subagents = []
     # Workflow agents are in subagents/workflows/<run>/, beside files such as journal.jsonl.
-    for path in sorted((transcript.with_suffix("") / "subagents").rglob("agent-*.jsonl")):
+    folder = transcript.with_suffix("")
+    if not (folder / "subagents").is_dir():
+        # A renamed transcript keeps its subagents beside it, under the session's recorded id.
+        folder = transcript.with_name(session)
+    for path in sorted((folder / "subagents").rglob("agent-*.jsonl")):
         thread = read_claude_thread(path, skip=seen)
         seen |= thread.ids
         meta = path.with_name(path.stem + ".meta.json")
@@ -541,14 +546,14 @@ def find_transcript(session: str, root: Path | None = None) -> Path | None:
         if found is not None or not (root / "brain").is_dir():
             return found
         return find_antigravity_transcript(session, [root])
-    in_claude = bool(os.environ.get("CLAUDE_CODE_SESSION_ID"))
-    in_agy = not in_claude and bool(os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or os.environ.get("ANTIGRAVITY_AGENT"))
-    order = (find_antigravity_transcript, find_claude_transcript) if in_agy else (find_claude_transcript, find_antigravity_transcript)
-    for finder in order:
-        found = finder(session)
-        if found is not None:
-            return found
-    return None
+    found = [path for path in (find_claude_transcript(session), find_antigravity_transcript(session)) if path is not None]
+    if len(found) > 1:
+        # One store each: an exact id wins, and a prefix must name one session across both.
+        exact = [path for path in found if session in (path.stem, path.parents[2].name)]
+        if len(exact) == 1:
+            return exact[0]
+        raise ValueError(f"a Claude Code session and an Antigravity conversation have ids that start with {session}; give more of the id")
+    return found[0] if found else None
 
 
 def tokens(n: int) -> str:

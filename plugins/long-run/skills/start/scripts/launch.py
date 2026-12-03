@@ -43,6 +43,8 @@ ONE_VALUE = {
     "--agent",
     "--model",
     "--effort",
+    "--system-prompt",
+    "--system-prompt-file",
 }
 SEVERAL_VALUES = {
     "--add-dir",
@@ -55,7 +57,9 @@ SEVERAL_VALUES = {
 }
 NO_VALUE = {"--strict-mcp-config", "--restricted", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"}
 # Options whose values can be paths, which the run resolves from another folder.
-PATH_VALUES = {"--settings", "--plugin-dir", "--mcp-config", "--add-dir"}
+PATH_VALUES = {"--settings", "--plugin-dir", "--mcp-config", "--add-dir", "--system-prompt-file"}
+# Options whose text the run adds ahead of its own instructions, since it appends those itself.
+APPENDED = {"--append-system-prompt", "--append-system-prompt-file"}
 
 # Antigravity CLI launch options a background run repeats.
 AGY_ONE_VALUE = {
@@ -72,8 +76,9 @@ AGY_PATH_VALUES = {"--add-dir", "--settings"}
 # A long agy flag written with one dash, such as -mode=plan or -sandbox.
 AGY_SINGLE_DASH = re.compile(r"-[a-z][a-z-]+(=.*)?", re.DOTALL)
 # The built-in tools of a lean run. Claude Code's default tools and every plugin and MCP server add
-# to what each turn reads: 33k tokens before any work, against 14k for a lean run (measured 2026-12-03).
-LEAN_TOOLS = ("Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent", "TaskStop")
+# to what each turn reads: 33k tokens before any work, against 15k for a lean run (measured 2026-12-03).
+# A background session must enter a worktree before its file tools edit the checkout, hence EnterWorktree.
+LEAN_TOOLS = ("Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent", "TaskStop", "EnterWorktree")
 AGY_STRIP_ENV = {
     "ANTIGRAVITY_AGENT",
     "ANTIGRAVITY_CONVERSATION_ID",
@@ -119,7 +124,7 @@ def goal(plan: str) -> str:
 
 def absolute(value: str, base: Path | None) -> str:
     """A relative path made absolute from base; JSON, URLs and absolute paths as they are."""
-    if base is None or not value or value[0] in "{[/~" or "://" in value:
+    if base is None or not value or value.lstrip()[:1] in ("{", "[") or value[0] in "/~" or "://" in value:
         return value
     return str(base / value)
 
@@ -176,6 +181,57 @@ def kept_options(argv: list[str], drop: set[str] = frozenset(), base: Path | Non
     Everything else is left out: the prompt, --resume, --name, --autocompact and
     other options that belong to one launch. Nothing after a bare -- counts."""
     return _filter_options(argv, ONE_VALUE, SEVERAL_VALUES, NO_VALUE, PATH_VALUES, drop, base)
+
+
+def option_values(options: list[str], name: str) -> list[str]:
+    """The values of one option in a list of options, in --name value or --name=value form."""
+    values = []
+    for i, part in enumerate(options):
+        key, has_value, value = part.partition("=")
+        if key == name:
+            values.append(value if has_value else (options[i + 1] if i + 1 < len(options) else ""))
+    return values
+
+
+def caller_appended(argv: list[str], base: Path | None = None) -> str:
+    """The text the caller's --append-system-prompt and --append-system-prompt-file add.
+    The run appends its own instructions, so it keeps this text ahead of them."""
+    parts = []
+    i = 1
+    while i < len(argv):
+        if argv[i] == "--":
+            break
+        name, has_value, value = argv[i].partition("=")
+        i += 1
+        if name not in APPENDED:
+            continue
+        if not has_value:
+            if i >= len(argv):
+                break
+            value = argv[i]
+            i += 1
+        if name.endswith("-file"):
+            try:
+                value = Path(absolute(value, base)).expanduser().read_text(encoding="utf-8")
+            except OSError as error:
+                raise ValueError(f"can't read {name} {value}: {error}") from error
+        parts.append(value)
+    return "\n\n".join(parts)
+
+
+def compaction_off(argv: list[str], base: Path | None = None) -> str | None:
+    """Where the --settings of a claude command line turn compaction off: "inline
+    --settings JSON", a settings file's path, or None. It prints none of the values,
+    which can hold secrets."""
+    for value in option_values(kept_options(argv, set(), base), "--settings"):
+        inline = value.lstrip().startswith("{")
+        try:
+            data = json.loads(value if inline else Path(value).expanduser().read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(data, dict) and data.get("autoCompactEnabled") is False:
+            return "inline --settings JSON" if inline else value
+    return None
 
 
 def kept_agy_options(argv: list[str], drop: set[str] = frozenset(), base: Path | None = None) -> list[str]:
@@ -310,21 +366,41 @@ def agy_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
-def enabled_plugins() -> list[str]:
-    """The ids of the plugins Claude Code has enabled, from claude plugin list --json."""
+def enabled_plugins() -> list[dict]:
+    """The plugins Claude Code has enabled, as claude plugin list --json lists them."""
     done = subprocess.run(["claude", "plugin", "list", "--json"], check=False, capture_output=True, text=True)
     if done.returncode != 0:
         raise ValueError(f"claude plugin list failed: {' '.join((done.stdout + done.stderr).split())[:200]}")
-    return [str(p["id"]) for p in json.loads(done.stdout) if isinstance(p, dict) and p.get("enabled") and p.get("id")]
+    return [p for p in json.loads(done.stdout) if isinstance(p, dict) and p.get("enabled") and p.get("id")]
+
+
+def has_tool_hooks(plugin: dict) -> bool:
+    """Whether a plugin has a PreToolUse hook, which can refuse a tool call as a permission rule does."""
+    root = Path(str(plugin.get("installPath") or ""))
+    if not str(plugin.get("installPath") or ""):
+        return False
+    for path in [root / ".claude-plugin" / "plugin.json", *sorted((root / "hooks").glob("*.json"))]:
+        try:
+            if "PreToolUse" in path.read_text(encoding="utf-8"):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def lean_options(
-    kept: list[str], plugins: list[str], keep: list[str] = (), keep_mcp: bool = False
+    kept: list[str],
+    plugins: list[str],
+    keep: list[str] = (),
+    keep_mcp: bool = False,
+    guarded: list[str] = (),
 ) -> tuple[list[str], list[str]]:
-    """Options that make each turn of a run read less: no MCP servers, no plugin but
-    long-run and the ones in keep, and LEAN_TOOLS in place of the default tools.
-    An option the caller's kept options already set stays as the caller set it.
-    Returns the options and a note for each one left to the caller."""
+    """Options that make each turn of a run read less: no MCP servers, and LEAN_TOOLS in
+    place of the default tools. Plugins are turned off except long-run, Claude Code's
+    built-in ones, the ones in keep, the guarded ones (with a PreToolUse hook, which can
+    refuse tool calls) and the one that provides the main --agent. An option the
+    caller's kept options already set stays as the caller set it. Returns the options
+    and a note for each choice the user should know of."""
     names = {part.partition("=")[0] for part in kept if part.startswith("--")}
     options: list[str] = []
     notes: list[str] = []
@@ -335,7 +411,16 @@ def lean_options(
     else:
         tools = LEAN_TOOLS + (("Skill",) if keep else ()) + (("ToolSearch",) if keep_mcp else ())
         options += ["--tools", ",".join(tools)]
-    off = {p: False for p in plugins if not p.startswith("long-run@") and p not in keep}
+    providers = {agent.partition(":")[0] for agent in option_values(kept, "--agent") if ":" in agent}
+    on = set(keep) | set(guarded)
+    off = {
+        p: False
+        for p in plugins
+        if not p.startswith("long-run@") and not p.endswith("@builtin") and p not in on and p.partition("@")[0] not in providers
+    }
+    held = [p for p in plugins if p in guarded and p not in keep]
+    if held:
+        notes.append(f"kept {', '.join(held)} on, since a PreToolUse hook in it can refuse tool calls")
     if "--settings" in names:
         notes.append("plugins stay on, since this session's --settings can't be merged with another")
     elif off:
@@ -351,11 +436,15 @@ def build(
     effort: str | None,
     base: Path | None = None,
     extra: list[str] = (),
+    drop_also: set[str] = frozenset(),
 ) -> list[str]:
-    drop = {name for name, value in (("--model", model), ("--effort", effort)) if value}
+    drop = {name for name, value in (("--model", model), ("--effort", effort)) if value} | set(drop_also)
     # The absolute path still finds the plan, which git ignores, if the run moves into a worktree.
     plan = plan.resolve()
     instructions = RUN.read_text(encoding="utf-8").replace("{plan}", str(plan)).replace("{usage}", str(USAGE))
+    appended = caller_appended(caller, base)
+    if appended:
+        instructions = f"{appended}\n\n{instructions}"
     command = ["claude", "--bg", "--name", f"long-run-{plan.stem}", "--autocompact", "100000"]
     command += kept_options(caller, drop, base) + list(extra)
     if model:
@@ -394,10 +483,17 @@ def _run_claude(args: argparse.Namespace, plan_text: str) -> int:
     argv_, base = caller or ([], None)
     extra: list[str] = []
     notes: list[str] = []
+    drop_also: set[str] = set()
     if args.lean:
         kept = kept_options(argv_, set(), base)
-        extra, notes = lean_options(kept, enabled_plugins(), args.keep_plugin, args.keep_mcp)
-    command = build(args.plan, plan_text, argv_, args.model, args.effort, base, extra)
+        entries = enabled_plugins()
+        ids = [str(p["id"]) for p in entries]
+        guarded = [str(p["id"]) for p in entries if has_tool_hooks(p)]
+        extra, notes = lean_options(kept, ids, args.keep_plugin, args.keep_mcp, guarded)
+        if not args.keep_mcp:
+            # --strict-mcp-config still loads the servers that --mcp-config names.
+            drop_also = {"--mcp-config"}
+    command = build(args.plan, plan_text, argv_, args.model, args.effort, base, extra, drop_also)
     # Option values can hold secrets, such as inline JSON for --settings: show only the names.
     names = sorted({part.partition("=")[0] for part in command[6:-3] if part.startswith("--")})
     print(f"Run: long-run-{args.plan.stem}, with claude --bg, --autocompact 100000 and {', '.join(names) or 'no other options'}.")
@@ -472,7 +568,12 @@ def _run_antigravity(args: argparse.Namespace, plan_text: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("plan", type=Path, help="the plan file, such as .long-run/fix-tests-1a2b3c4d.md")
+    parser.add_argument("plan", type=Path, nargs="?", help="the plan file, such as .long-run/fix-tests-1a2b3c4d.md")
+    parser.add_argument(
+        "--check-compaction",
+        action="store_true",
+        help="only report whether this Claude Code session's --settings turn compaction off, printing no option values",
+    )
     parser.add_argument("--model", help="the model the run uses; the calling session's by default")
     parser.add_argument("--effort", help="the effort level the run uses")
     parser.add_argument(
@@ -506,6 +607,16 @@ def main(argv: list[str] | None = None) -> int:
         help="start the run without this session's launch options when they can't be read; only with the user's consent",
     )
     args = parser.parse_args(argv)
+    if args.check_compaction:
+        caller = own_command_line(os.environ.get("CLAUDE_PID"))
+        if caller is None:
+            print("Can't read this session's command line.", file=sys.stderr)
+            return 2
+        where = compaction_off(*caller)
+        print(f"Compaction is off: autoCompactEnabled is false in {where}." if where else "No --settings of this session turn compaction off.")
+        return 1 if where else 0
+    if args.plan is None:
+        parser.error("give the plan file")
     try:
         plan_text = args.plan.read_text(encoding="utf-8")
         runtime = detect_runtime(args.runtime)
