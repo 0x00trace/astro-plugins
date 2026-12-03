@@ -58,6 +58,7 @@ function world(on: On, sessions: object[], own = 'own-session'): World {
     '/p/.long-run/old-run-9f9f9f9f.md': { text: '# Goal\n\nold\n\n## Journal\n\n- Step 1: done it\n', mtimeMs: NOW - 3 * 24 * 60 * MIN },
     '/p/.long-run/agy-run-12345678.md': { text: '# Goal\n\nport it\n\n## Journal\n', mtimeMs: NOW - 5 * MIN },
     '/p/.long-run/agy-run-12345678.pid': { text: '4242\n', mtimeMs: NOW - 60 * MIN },
+    '/q/.long-run/other-run-11111111.md': { text: '# Goal\n\nship it\n\n## Journal\n\n- Step 1: built it\n', mtimeMs: NOW - 7 * MIN },
     [`${SUBAGENTS}/agent-b.meta.json`]: {
       text: JSON.stringify({ agentType: 'long-run:worker', description: 'Step 3: fix the parser', model: 'opus' }),
       mtimeMs: NOW - 4 * MIN,
@@ -69,6 +70,7 @@ function world(on: On, sessions: object[], own = 'own-session'): World {
     },
   }
   mock.clock(on, { now: NOW })
+  mock.store(on)
   on('env.get', (_, e) => ({ value: ({ HOME: '/home/u' } as Record<string, string>)[e.name] }))
   on('process.hookEnv', () => ({ value: { CLAUDE_CODE_SESSION_ID: w.own ?? '' } }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
@@ -95,6 +97,11 @@ function world(on: On, sessions: object[], own = 'own-session'): World {
     const found = files[e.path]
     if (found === undefined) throw new Error('ENOENT')
     return { value: found.text }
+  })
+  on('fs.stat', (_, e) => {
+    const found = files[e.path]
+    if (found === undefined) throw new Error(`stat ${e.path} failed: ENOENT`)
+    return { value: { kind: 'file' as const, size: found.text.length, mtimeMs: found.mtimeMs, isLink: false, version: 1 } }
   })
   on('fs.list', (_, e) => {
     const folder = `${e.path}/`
@@ -155,6 +162,60 @@ test('the pane lists each run with its state, its worker and its last step, on e
     expect((await ui.find({ type: 'Button', text: /old-run/ }))?.text).toBe('old-run-9f9f9f9f not running')
     await ui.unmount()
   }
+})
+
+const ELSEWHERE = {
+  ...WORKING,
+  id: '7a7a7a7a',
+  sessionId: '7a7a7a7a-0000',
+  cwd: '/q',
+  name: 'long-run-other-run-11111111',
+  startedAt: NOW - 20 * MIN,
+}
+
+test('a run that another folder started shows too, with its folder', async ($, on) => {
+  const w = world(on, [WORKING, ELSEWHERE, { ...ELSEWHERE, id: 'gone', cwd: '/r', name: 'long-run-no-plan-22222222', state: 'stopped' }])
+  await start($)
+  expect(w.toasts).toEqual([])
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /^3 working/ }))?.text).toBe('3 working')
+  expect((await ui.find({ type: 'Button', text: /other-run/ }))?.text).toBe('other-run-11111111 working')
+  expect((await ui.find({ type: 'Text', text: /^in q/ }))?.text).toBe('in q · for 20m · 1 step · plan updated 7m ago')
+  expect((await ui.find({ type: 'Text', text: /^in r/ }))?.text).toBe('in r · 0 steps · no plan')
+  await ui.press({ key: 'run:other-run-11111111' })
+  expect((await ui.find({ type: 'Text', text: /^ship it/ }))?.text).toBe('ship it')
+  expect((await ui.find({ type: 'Text', text: /claude attach/ }))?.text).toBe('Open it: claude attach 7a7a7a7a · its tokens: /long-run:usage 7a7a7a7a')
+  await ui.unmount()
+})
+
+test('the toggle lists this folder only, and the choice outlives the session', async ($, on) => {
+  world(on, [WORKING, ELSEWHERE])
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Button', key: 'scope' }))?.text).toBe('All folders')
+  await ui.press({ key: 'scope' })
+  expect((await ui.find({ type: 'Button', key: 'scope' }))?.text).toBe('This folder')
+  expect(await ui.find({ type: 'Button', text: /other-run/ })).toBeUndefined()
+  expect((await ui.find({ type: 'Text', text: /working$/ }))?.text).toBe('2 working')
+  await ui.unmount()
+
+  // A later session reads the choice back; /long-run all switches again.
+  await $.session.start({ cwd: '/p', surface: 'terminal', isInteractive: true })
+  const again = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await again.find({ type: 'Button', key: 'scope' }))?.text).toBe('This folder')
+  await $.command.run({ ...OPEN, args: 'all' })
+  expect((await again.find({ type: 'Button', key: 'scope' }))?.text).toBe('All folders')
+  expect(await again.find({ type: 'Button', text: /other-run/ })).toBeDefined()
+  await again.unmount()
+})
+
+test('a run in another folder is not told while the pane shows this folder only', async ($, on) => {
+  const w = world(on, [WORKING, ELSEWHERE])
+  await $.session.start({ cwd: '/p', surface: 'terminal', isInteractive: true })
+  await $.command.run({ ...OPEN, args: 'here' })
+  w.sessions = [WORKING, { ...ELSEWHERE, state: 'stopped', pid: undefined }]
+  await $.command.run(OPEN)
+  expect(w.toasts).toEqual([])
 })
 
 test('pressing a run shows its goal, its journal and how to open it', async ($, on) => {
@@ -244,7 +305,7 @@ test('a worker counts while its record is unfinished and its transcript moved wi
 test('ages read at a glance, and old ended runs are cut', () => {
   expect([age(45_000), age(12 * MIN), age(185 * MIN), age(50 * 60 * MIN)]).toEqual(['45s', '12m', '3h 05m', '2d 2h'])
   const run = (name: string, state: Run['state'], updatedAt: number): Run => ({
-    name, state, updatedAt, runtime: 'claude', plan: '', goal: '', steps: 0, journal: [], workers: [],
+    name, state, updatedAt, project: '/p', runtime: 'claude', plan: '', goal: '', steps: 0, journal: [], workers: [],
   })
   const runs = [run('a', 'ended', 5), run('b', 'working', 1), run('c', 'blocked', 2), run('d', 'done', 9)]
   const { shown, older } = order(runs, 1)

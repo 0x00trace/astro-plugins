@@ -21,6 +21,8 @@ export type RunState = 'working' | 'blocked' | 'failed' | 'done' | 'stopped' | '
 export type Run = {
   /** The plan's file name without ".md", such as "fix-tests-1a2b3c4d". */
   name: string
+  /** The folder the run works in, which holds its plan in `.long-run/`. */
+  project: string
   runtime: 'claude' | 'antigravity'
   state: RunState
   /** What the session says beyond its state: what it needs, or why it stopped. */
@@ -31,8 +33,10 @@ export type Run = {
   pid?: number
   /** When the session started. */
   startedAt?: number
-  /** When the plan last changed. */
+  /** When the plan last changed, or the session started when the plan is missing. */
   updatedAt: number
+  /** Set when the run's folder holds no plan for it. */
+  isPlanMissing?: true
   /** The plan's absolute path. */
   plan: string
   /** The goal's condition, without the part that ends the run at a limit. */
@@ -46,18 +50,21 @@ export type Run = {
 
 /** What the last check of the project's runs found. */
 export type Snapshot = {
-  /** The runs to show: every live one, then the latest others. */
+  /** The runs to show: every live one, from any folder, then the latest others. */
   runs: Run[]
-  /** How many ended runs are left out. */
-  older: number
+  /** How many ended runs each scope leaves out. */
+  older: { all: number; here: number }
   /** When the check ran. */
   checkedAt: number
   /** Why the check may be wrong, such as `claude agents` failing. */
   note?: string
 }
 
-/** What the pane shows: every run, or one run in full. */
-export type View = { kind: 'list' } | { kind: 'run'; name: string }
+/** Which runs the pane lists: those of every folder, or of the session's folder only. */
+export type Scope = 'all' | 'here'
+
+/** What the pane shows: every run, or one run in full, by its plan's path. */
+export type View = { kind: 'list' } | { kind: 'run'; plan: string }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -66,6 +73,8 @@ declare module 'claude-code' {
       snapshot: Shaped<Snapshot>
       /** What the pane shows now. */
       view: Shaped<View>
+      /** Which runs the pane lists; kept across sessions in the store. */
+      scope: Shaped<Scope>
     }
   }
 }

@@ -1,6 +1,6 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
-import type { Run, Snapshot, View, Worker } from '../types'
+import type { Run, Scope, Snapshot, View, Worker } from '../types'
 import { COLOR, LABEL, LIVE, age, order, parsePlan, parseSessions, projectFolder, sessionFor, stateOf, workerFrom } from './runs'
 import type { Plan, Session } from './runs'
 
@@ -13,19 +13,22 @@ const REWRITE_MS = 30_000
 const JOURNAL_KEPT = 12
 
 const LIST: View = { kind: 'list' }
-const EMPTY: Snapshot = { runs: [], older: 0, checkedAt: 0 }
+const EMPTY: Snapshot = { runs: [], older: { all: 0, here: 0 }, checkedAt: 0 }
 
 // Change a tag when its type changes: a value an earlier version stored outlives a reload.
-const snapshot = atom({ plugin: 'long-run', key: 'snapshot' } as const, EMPTY, { shape: 'snapshot-1' })
-const view = atom({ plugin: 'long-run', key: 'view' } as const, LIST, { shape: 'view-1' })
+const snapshot = atom({ plugin: 'long-run', key: 'snapshot' } as const, EMPTY, { shape: 'snapshot-3' })
+const view = atom({ plugin: 'long-run', key: 'view' } as const, LIST, { shape: 'view-2' })
+const scope = atom({ plugin: 'long-run', key: 'scope' } as const, 'all' as Scope, { shape: 'scope-1' })
 
 // The session's folder and Claude Code's configuration folder, as session.start found them.
 let cwd = ''
 let configDir = ''
 let ownSession = ''
+// The scope in force, as the store keeps it, for the checks that run outside a drawing.
+let scopeNow: Scope = 'all'
 // Plans read so far, kept until the file changes.
 const plans = new Map<string, { mtimeMs: number; size: number; plan: Plan }>()
-// Each run's state at the last check, to tell the person when it changes.
+// Each run's state at the last check, by its plan's path, to tell the person when it changes.
 const seen = new Map<string, Run['state']>()
 let isPrimed = false
 let scanning: Promise<void> | undefined
@@ -35,7 +38,7 @@ let written = { key: '', at: 0 }
 
 async function sessions($: EngineInterface): Promise<Session[] | undefined> {
   const ran = await $.process
-    .run(['claude', 'agents', '--json', '--all', '--cwd', cwd], { timeoutMs: 15_000 })
+    .run(['claude', 'agents', '--json', '--all'], { timeoutMs: 15_000 })
     .catch(() => undefined)
   return ran !== undefined && ran.exitCode === 0 ? parseSessions(ran.stdout) : undefined
 }
@@ -74,35 +77,65 @@ async function isAlive($: EngineInterface, pid: number): Promise<boolean> {
   return ran?.exitCode === 0
 }
 
+// A run to look at: its plan, and the sessions that may be its own.
+type Candidate = { name: string; project: string; path: string; mtimeMs: number; size: number; hasPid: boolean; sessions: Session[] }
+
+function isUnder(path: string | undefined, folder: string) {
+  return path !== undefined && (path === folder || path.startsWith(`${folder}/`))
+}
+
 async function scan($: EngineInterface): Promise<Snapshot> {
   const now = await $.clock.now()
   const dir = `${cwd}/.long-run`
   const files = (await $.fs.list(dir).catch(() => [])).filter(file => file.kind === 'file')
-  const planFiles = files.filter(file => file.name.endsWith('.md'))
-  if (planFiles.length === 0) return { ...EMPTY, checkedAt: now }
+  const names = new Set(files.map(file => file.name))
   const listed = await sessions($)
   if (listed !== undefined && ownSession !== '') {
     const own = listed.find(one => one.sessionId === ownSession)
     isRunSession = own?.kind === 'background' && (own.name ?? '').startsWith('long-run-')
   }
-  const names = new Set(files.map(file => file.name))
-  const runs = await Promise.all(
-    planFiles.map(async (file): Promise<Run> => {
+  const runSessions = (listed ?? []).filter(one => one.kind === 'background' && (one.name ?? '').startsWith('long-run-'))
+
+  // This folder's plans, whether or not their run is going.
+  const mine = runSessions.filter(one => one.cwd === undefined || isUnder(one.cwd, cwd))
+  const candidates: Candidate[] = files
+    .filter(file => file.name.endsWith('.md'))
+    .map(file => {
       const name = file.name.slice(0, -3)
-      const path = `${dir}/${file.name}`
-      const plan = await planOf($, path, file.mtimeMs, file.size)
+      return { name, project: cwd, path: `${dir}/${file.name}`, mtimeMs: file.mtimeMs, size: file.size, hasPid: names.has(`${name}.pid`), sessions: mine }
+    })
+
+  // Runs that other folders started, as `claude agents` lists them.
+  const elsewhere = new Map<string, { name: string; project: string }>()
+  for (const one of runSessions) {
+    if (one.cwd === undefined || isUnder(one.cwd, cwd)) continue
+    const name = (one.name ?? '').slice('long-run-'.length)
+    elsewhere.set(`${one.cwd}/.long-run/${name}.md`, { name, project: one.cwd })
+  }
+  for (const [path, { name, project }] of elsewhere) {
+    const stat = await $.fs.stat(path).catch(() => undefined)
+    const sessionsThere = runSessions.filter(one => one.cwd === project)
+    const started = sessionFor(name, sessionsThere)?.startedAt ?? now
+    candidates.push({ name, project, path, mtimeMs: stat?.mtimeMs ?? started, size: stat?.size ?? -1, hasPid: false, sessions: sessionsThere })
+  }
+
+  const runs = await Promise.all(
+    candidates.map(async (found): Promise<Run> => {
+      const plan = found.size < 0 ? parsePlan('') : await planOf($, found.path, found.mtimeMs, found.size)
       const run: Run = {
-        name,
+        name: found.name,
+        project: found.project,
         runtime: 'claude',
         state: 'ended',
-        updatedAt: file.mtimeMs,
-        plan: path,
+        updatedAt: found.mtimeMs,
+        plan: found.path,
         goal: plan.goal,
         steps: plan.steps,
         journal: plan.journal.slice(-JOURNAL_KEPT),
         workers: [],
+        ...(found.size < 0 ? { isPlanMissing: true as const } : {}),
       }
-      const session = sessionFor(name, listed ?? [])
+      const session = sessionFor(found.name, found.sessions)
       if (session !== undefined) {
         const { state, detail } = stateOf(session)
         const workers = LIVE.has(state) ? await workersOf($, session, now) : []
@@ -115,8 +148,8 @@ async function scan($: EngineInterface): Promise<Snapshot> {
           ...(session.startedAt === undefined ? {} : { startedAt: session.startedAt }),
         }
       }
-      if (names.has(`${name}.pid`)) {
-        const pid = Number.parseInt((await $.fs.read(`${dir}/${name}.pid`).catch(() => '')).trim(), 10)
+      if (found.hasPid) {
+        const pid = Number.parseInt((await $.fs.read(`${dir}/${found.name}.pid`).catch(() => '')).trim(), 10)
         if (Number.isInteger(pid) && pid > 0) {
           const alive = await isAlive($, pid)
           return { ...run, runtime: 'antigravity', pid, state: alive ? 'working' : 'ended' }
@@ -126,11 +159,24 @@ async function scan($: EngineInterface): Promise<Snapshot> {
       return run
     }),
   )
-  const { shown, older } = order(runs)
-  const checked: Snapshot = { runs: shown, older, checkedAt: now }
+  // What either scope shows, so a switch needs no new check.
+  const all = order(runs)
+  const here = order(runs.filter(run => run.project === cwd))
+  const kept = [...all.shown, ...here.shown.filter(run => !all.shown.includes(run))]
+  const checked: Snapshot = { runs: kept, older: { all: all.older, here: here.older }, checkedAt: now }
   return listed === undefined
     ? { ...checked, note: `\`claude agents --json\` failed, so Claude Code runs may show as not running.` }
     : checked
+}
+
+function inScope(runs: readonly Run[], which: Scope) {
+  return which === 'all' ? [...runs] : runs.filter(run => run.project === cwd)
+}
+
+async function setScope($: EngineInterface, which: Scope) {
+  scopeNow = which
+  await update($, scope, () => which)
+  await $.store.set('scope', which).catch(() => undefined)
 }
 
 async function openPane($: EngineInterface) {
@@ -143,16 +189,17 @@ function lastEntry(run: Run) {
 
 // Tells the person when a run starts, needs them or stops. The first check after a start or a
 // reload only records what it finds, and opens the pane when a run is going.
-function announce($: EngineInterface, runs: readonly Run[]) {
+function announce($: EngineInterface, found: readonly Run[]) {
+  const runs = inScope(found, scopeNow)
   if (!isPrimed) {
-    for (const run of runs) seen.set(run.name, run.state)
+    for (const run of runs) seen.set(run.plan, run.state)
     isPrimed = true
     if (!isRunSession && runs.some(run => LIVE.has(run.state))) void openPane($).catch(() => undefined)
     return
   }
   for (const run of runs) {
-    const before = seen.get(run.name)
-    seen.set(run.name, run.state)
+    const before = seen.get(run.plan)
+    seen.set(run.plan, run.state)
     if (before === run.state || isRunSession) continue
     const wasLive = before !== undefined && LIVE.has(before)
     if (run.state === 'working' && !wasLive) {
@@ -199,12 +246,18 @@ function since(snap: Snapshot, at: number | undefined) {
   return at === undefined ? undefined : age(snap.checkedAt - at)
 }
 
+// The folder's last name, for a run another folder started.
+function elsewhereLabel(run: Run) {
+  return run.project === cwd ? undefined : `in ${run.project.split('/').filter(Boolean).pop() ?? run.project}`
+}
+
 function facts(snap: Snapshot, run: Run) {
   const running = LIVE.has(run.state) ? since(snap, run.startedAt) : undefined
   return [
+    elsewhereLabel(run),
     running === undefined ? undefined : `for ${running}`,
     run.steps === 1 ? '1 step' : `${run.steps} steps`,
-    `plan updated ${since(snap, run.updatedAt)} ago`,
+    run.isPlanMissing ? 'no plan' : `plan updated ${since(snap, run.updatedAt)} ago`,
   ]
     .filter(Boolean)
     .join(' · ')
@@ -225,16 +278,22 @@ export const register: Register = on => {
     ])
     configDir = config ?? (home === undefined ? '' : `${home}/.claude`)
     ownSession = env.CLAUDE_CODE_SESSION_ID ?? ''
+    const stored = await $.store.get('scope').catch(() => undefined)
+    scopeNow = stored === 'here' ? 'here' : 'all'
+    await update($, scope, () => scopeNow)
     await $.command.register({
       name: COMMAND,
-      description: "Show this project's long runs, their workers and their journals in a pane",
+      description: 'Show the long runs, their workers and their journals in a pane: of every folder, or with "here" of this one',
+      argumentHint: 'all | here',
     })
     timer = $.clock.every(EVERY_MS, () => void refresh($).catch(() => undefined))
     void refresh($).catch(() => undefined)
     return started
   })
 
-  on('command.run', { command: COMMAND }, async $ => {
+  on('command.run', { command: COMMAND }, async ($, e) => {
+    const asked = e.args.trim().toLowerCase()
+    if (asked === 'all' || asked === 'here') await setScope($, asked)
     await update($, view, () => LIST)
     await refresh($)
     const opened = await openPane($)
@@ -245,11 +304,13 @@ export const register: Register = on => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const snap = await read($, snapshot)
     const shown = await read($, view)
+    const which = await read($, scope)
     const go = (to: View) => () => void update($, view, () => to)
-    const live = snap.runs.filter(run => LIVE.has(run.state))
+    const listed = order(inScope(snap.runs, which)).shown
+    const live = listed.filter(run => LIVE.has(run.state))
     const blocked = live.filter(run => run.state === 'blocked').length
 
-    const run = shown.kind === 'run' ? snap.runs.find(one => one.name === shown.name) : undefined
+    const run = shown.kind === 'run' ? snap.runs.find(one => one.plan === shown.plan) : undefined
     if (run !== undefined) {
       return (
         <Box flexDirection="column" gap={1}>
@@ -307,8 +368,8 @@ export const register: Register = on => {
     if (e.props.placement === 'widget') {
       return (
         <Box flexDirection="column">
-          {snap.runs.length === 0 && <Text dimColor>No long runs.</Text>}
-          {snap.runs.map(one => (
+          {listed.length === 0 && <Text dimColor>No long runs.</Text>}
+          {listed.map(one => (
             <Text wrap="truncate-end">
               {one.name} <Text color={COLOR[one.state]}>{LABEL[one.state]}</Text>
             </Text>
@@ -322,19 +383,28 @@ export const register: Register = on => {
       blocked > 0 ? `${blocked} ${blocked === 1 ? 'needs' : 'need'} you` : undefined,
       snap.checkedAt === 0 ? 'checking…' : undefined,
     ].filter(Boolean)
+    const older = snap.older[which]
+    const toggle = () => void setScope($, which === 'all' ? 'here' : 'all')
 
     return (
       <Box flexDirection="column" gap={1}>
-        <Text dimColor>{summary.length === 0 ? 'No run is going.' : summary.join(' · ')}</Text>
+        <Box flexDirection="row" gap={1}>
+          <Button key="scope" hotkey="s" onPress={toggle}>
+            {which === 'all' ? 'All folders' : 'This folder'}
+          </Button>
+          <Text dimColor>{summary.length === 0 ? 'No run is going.' : summary.join(' · ')}</Text>
+        </Box>
         {snap.note !== undefined && <Text color="warning">{snap.note}</Text>}
-        {snap.runs.length === 0 && snap.checkedAt !== 0 && (
-          <Text dimColor>No long runs in this project. Start one with /long-run:start.</Text>
+        {listed.length === 0 && snap.checkedAt !== 0 && (
+          <Text dimColor>
+            {which === 'all' ? 'No long runs here, and none going elsewhere.' : 'No long runs in this folder.'} Start one with /long-run:start.
+          </Text>
         )}
-        {snap.runs.map((one, i) => {
+        {listed.map((one, i) => {
           const last = lastEntry(one)
           return (
             <Box flexDirection="column">
-              <Button key={`run:${one.name}`} plain {...(i === 0 ? { autoFocus: true as const } : {})} onPress={go({ kind: 'run', name: one.name })}>
+              <Button key={`run:${one.name}`} plain {...(i === 0 ? { autoFocus: true as const } : {})} onPress={go({ kind: 'run', plan: one.plan })}>
                 {one.name} <Text color={COLOR[one.state]}>{LABEL[one.state]}</Text>
               </Button>
               <Text dimColor wrap="truncate-end">
@@ -358,7 +428,7 @@ export const register: Register = on => {
             </Box>
           )
         })}
-        {snap.older > 0 && <Text dimColor>{snap.older} older {snap.older === 1 ? 'run' : 'runs'} in .long-run/ not shown.</Text>}
+        {older > 0 && <Text dimColor>{older} older {older === 1 ? 'run' : 'runs'} not shown.</Text>}
       </Box>
     )
   })
