@@ -69,6 +69,9 @@ AGY_ONE_VALUE = {
 }
 AGY_NO_VALUE = {"--dangerously-skip-permissions", "--sandbox"}
 AGY_PATH_VALUES = {"--add-dir", "--settings"}
+# The built-in tools of a lean run. Claude Code's default tools and every plugin and MCP server add
+# to what each turn reads: 33k tokens before any work, against 14k for a lean run (measured 2026-12-03).
+LEAN_TOOLS = ("Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent", "TaskStop")
 AGY_STRIP_ENV = {
     "ANTIGRAVITY_AGENT",
     "ANTIGRAVITY_CONVERSATION_ID",
@@ -296,15 +299,54 @@ def agy_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+def enabled_plugins() -> list[str]:
+    """The ids of the plugins Claude Code has enabled, from claude plugin list --json."""
+    done = subprocess.run(["claude", "plugin", "list", "--json"], check=False, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise ValueError(f"claude plugin list failed: {' '.join((done.stdout + done.stderr).split())[:200]}")
+    return [str(p["id"]) for p in json.loads(done.stdout) if isinstance(p, dict) and p.get("enabled") and p.get("id")]
+
+
+def lean_options(
+    kept: list[str], plugins: list[str], keep: list[str] = (), keep_mcp: bool = False
+) -> tuple[list[str], list[str]]:
+    """Options that make each turn of a run read less: no MCP servers, no plugin but
+    long-run and the ones in keep, and LEAN_TOOLS in place of the default tools.
+    An option the caller's kept options already set stays as the caller set it.
+    Returns the options and a note for each one left to the caller."""
+    names = {part.partition("=")[0] for part in kept if part.startswith("--")}
+    options: list[str] = []
+    notes: list[str] = []
+    if not keep_mcp and "--strict-mcp-config" not in names:
+        options.append("--strict-mcp-config")
+    if "--tools" in names:
+        notes.append("--tools stays as this session set it")
+    else:
+        tools = LEAN_TOOLS + (("Skill",) if keep else ()) + (("ToolSearch",) if keep_mcp else ())
+        options += ["--tools", ",".join(tools)]
+    off = {p: False for p in plugins if not p.startswith("long-run@") and p not in keep}
+    if "--settings" in names:
+        notes.append("plugins stay on, since this session's --settings can't be merged with another")
+    elif off:
+        options += ["--settings", json.dumps({"enabledPlugins": off}, separators=(",", ":"))]
+    return options, notes
+
+
 def build(
-    plan: Path, plan_text: str, caller: list[str], model: str | None, effort: str | None, base: Path | None = None
+    plan: Path,
+    plan_text: str,
+    caller: list[str],
+    model: str | None,
+    effort: str | None,
+    base: Path | None = None,
+    extra: list[str] = (),
 ) -> list[str]:
     drop = {name for name, value in (("--model", model), ("--effort", effort)) if value}
     # The absolute path still finds the plan, which git ignores, if the run moves into a worktree.
     plan = plan.resolve()
     instructions = RUN.read_text(encoding="utf-8").replace("{plan}", str(plan)).replace("{usage}", str(USAGE))
     command = ["claude", "--bg", "--name", f"long-run-{plan.stem}", "--autocompact", "100000"]
-    command += kept_options(caller, drop, base)
+    command += kept_options(caller, drop, base) + list(extra)
     if model:
         command += ["--model", model]
     if effort:
@@ -339,10 +381,17 @@ def _run_claude(args: argparse.Namespace, plan_text: str) -> int:
             "--without-launch-options only if they agree"
         )
     argv_, base = caller or ([], None)
-    command = build(args.plan, plan_text, argv_, args.model, args.effort, base)
+    extra: list[str] = []
+    notes: list[str] = []
+    if args.lean:
+        kept = kept_options(argv_, set(), base)
+        extra, notes = lean_options(kept, enabled_plugins(), args.keep_plugin, args.keep_mcp)
+    command = build(args.plan, plan_text, argv_, args.model, args.effort, base, extra)
     # Option values can hold secrets, such as inline JSON for --settings: show only the names.
     names = sorted({part.partition("=")[0] for part in command[6:-3] if part.startswith("--")})
     print(f"Run: long-run-{args.plan.stem}, with claude --bg, --autocompact 100000 and {', '.join(names) or 'no other options'}.")
+    for note in notes:
+        print(f"Lean: {note}.")
     if args.dry_run:
         return 0
     done = subprocess.run(command, capture_output=True, text=True)
@@ -423,6 +472,22 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--dry-run", action="store_true", help="print the options instead of starting the run")
     parser.add_argument(
+        "--lean",
+        action="store_true",
+        help="Claude Code only: make each turn read less, with no MCP servers, no plugin but long-run, "
+        f"and only the built-in tools {', '.join(LEAN_TOOLS)}",
+    )
+    parser.add_argument(
+        "--keep-plugin",
+        action="append",
+        default=[],
+        metavar="ID",
+        help="with --lean, keep this plugin on too, such as gdh@gdh, and add the Skill tool (repeatable)",
+    )
+    parser.add_argument(
+        "--keep-mcp", action="store_true", help="with --lean, keep the MCP servers and add the ToolSearch tool"
+    )
+    parser.add_argument(
         "--without-launch-options",
         action="store_true",
         help="start the run without this session's launch options when they can't be read; only with the user's consent",
@@ -432,6 +497,8 @@ def main(argv: list[str] | None = None) -> int:
         plan_text = args.plan.read_text(encoding="utf-8")
         runtime = detect_runtime(args.runtime)
         if runtime == "antigravity":
+            if args.lean:
+                print("--lean applies to Claude Code only, so the run starts without it.")
             return _run_antigravity(args, plan_text)
         return _run_claude(args, plan_text)
     except (OSError, ValueError) as error:

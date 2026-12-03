@@ -173,6 +173,36 @@ class BuildTest(unittest.TestCase):
         self.assertIn("--permission-mode, --settings", out)
         self.assertNotIn("secret", out)
 
+    def test_lean_options(self):
+        plugins = ["gdh@gdh", "long-run@astro-plugins", "codex@openai-codex"]
+        options, notes = launch.lean_options([], plugins)
+        self.assertEqual(
+            options,
+            ["--strict-mcp-config", "--tools", "Bash,Read,Edit,Write,Glob,Grep,Agent,TaskStop",
+             "--settings", '{"enabledPlugins":{"gdh@gdh":false,"codex@openai-codex":false}}'],
+        )
+        self.assertEqual(notes, [])
+
+    def test_lean_options_keep_plugins_and_mcp(self):
+        options, _ = launch.lean_options([], ["gdh@gdh", "codex@openai-codex"], ["gdh@gdh"], keep_mcp=True)
+        self.assertEqual(
+            options,
+            ["--tools", "Bash,Read,Edit,Write,Glob,Grep,Agent,TaskStop,Skill,ToolSearch",
+             "--settings", '{"enabledPlugins":{"codex@openai-codex":false}}'],
+        )
+
+    def test_lean_options_leave_the_callers_choices(self):
+        kept = ["--strict-mcp-config", "--tools", "Bash", "--settings", "/s.json"]
+        options, notes = launch.lean_options(kept, ["gdh@gdh"])
+        self.assertEqual(options, [])
+        self.assertEqual(len(notes), 2)
+
+    def test_dry_run_lean(self):
+        with mock.patch.object(launch, "enabled_plugins", return_value=["gdh@gdh", "long-run@x"]):
+            code, out, calls = self.run_main(["--dry-run", "--lean"], (["claude"], Path("/start")))
+        self.assertEqual((code, calls), (0, []))
+        self.assertIn("--settings, --strict-mcp-config, --tools", out)
+
     def test_starts_and_waits_for_the_goal(self):
         started = "backgrounded · 947ebcf3 · long-run-fix\n"
         screen = "\x1b[1B❯ /goal tests pass\n\x1b[38;2;1;1;1m  ⎿  \x1b[39mGoal\x1b[11Gset:\x1b[16Gtests pass"

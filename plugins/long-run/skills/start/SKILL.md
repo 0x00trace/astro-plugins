@@ -26,10 +26,10 @@ This skill sets up a long run and starts it in a background Claude Code or Antig
    - In Claude Code:
 
      ```
-     python3 "${CLAUDE_SKILL_DIR}/scripts/launch.py" .long-run/<name>.md --model <your model ID> --effort ${CLAUDE_EFFORT}
+     python3 "${CLAUDE_SKILL_DIR}/scripts/launch.py" .long-run/<name>.md --model <your model ID> --effort ${CLAUDE_EFFORT} --lean
      ```
 
-     Leave out `--effort` if `${CLAUDE_EFFORT}` is empty.
+     Leave out `--effort` if `${CLAUDE_EFFORT}` is empty. `--lean` cuts what every turn of the run and its workers reads before any work from 33k tokens to about 14k: no MCP servers, no plugin but long-run, and only the built-in tools Bash, Read, Edit, Write, Glob, Grep, Agent and TaskStop. If the work needs a plugin's skills or agents, such as gdh for a Godot game, add `--keep-plugin <plugin id>` for each one (`claude plugin list` shows the ids). If it needs MCP servers, add `--keep-mcp`.
    - In Antigravity (using `scripts/launch.py` in the same folder as this `SKILL.md`):
 
      ```
