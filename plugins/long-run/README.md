@@ -19,7 +19,7 @@ Each turn reads the whole context again, so a long session's tokens grow with th
 
 | Part | What it does |
 | --- | --- |
-| `/long-run:start [goal]` | Agrees on the goal's condition and limits with you, writes them to `.long-run/plan.md` (kept out of git), adds `"autoCompactWindow": 100000` to `.claude/settings.local.json`, and asks you to set the goal with `/goal`. Claude Code reads the setting at its next start, so the skill asks you to restart with `claude -c` first when the setting is new. Then the session hands each step to a worker, keeps one journal line per step, and checks its token use every 5 steps. |
+| `/long-run:start [goal]` | Agrees on the goal's condition, limits and what needs you, writes them to `.long-run/<name>.md` (kept out of git), adds `"autoCompactWindow": 100000` to `.claude/settings.local.json`, and gives you the `/goal` line to type. The condition also ends the goal when a limit is reached or the work needs you. Claude Code reads the setting at its next start, so when the setting is new the skill first asks you to restart with `claude --resume <session id>`. Then the session hands each step to a worker, with what needs you, keeps one journal line per step, and checks its token use every 5 steps. |
 | `long-run:worker` | The subagent for each step. It compacts its context at 100k tokens, keeps long output in files and searches them, and ends with a report of at most 150 words. |
 | `/long-run:usage [session]` | Reports where a session's tokens went: the main thread and each subagent, with turns, tokens read, average and peak context, compactions, and the tool output that filled the context. Without an argument it reports the current session. |
 
@@ -36,6 +36,11 @@ Three sessions read the same 140k tokens in a subagent, one part per turn:
 | a general-purpose subagent, without the setting | 20, 46, 70, 94, 118, 142, 169 |
 
 All three answered correctly. The setting applies to subagents as well as to the main thread. A settings file created during a session takes effect only at the next start.
+
+## Limits of the report
+
+- It counts the calls recorded in the transcripts. `/goal`'s checks and other background calls leave no message there, so a session's real total is somewhat higher.
+- With `/advisor`, one message's input adds up several model calls, so its context is overstated.
 
 ## Requirements
 

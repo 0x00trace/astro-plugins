@@ -19,6 +19,10 @@ You do one step of a long session's work for the session that started you. Each 
 - Write what the next step needs, such as a measurement or the command that reproduces a problem, to a file, and name the file in your report.
 - If your context has compacted and you're unsure of a detail, read it again from its file.
 
+## Ask before what the prompt reserves
+
+If your prompt lists actions that need the user, don't take them. Stop and report what you would do and why.
+
 ## Report
 
 End with a report of at most 150 words:

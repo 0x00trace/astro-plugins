@@ -113,6 +113,14 @@ class ReadThreadTest(unittest.TestCase):
         path = self.folder.write("s.jsonl", [turn("a", read=7)], extra_lines=["not json", "[1, 2]", ""])
         self.assertEqual(usage.read_thread(path).taken_in, 7)
 
+    def test_skips_virtual_rows(self):
+        virtual_turn = dict(turn("v1", read=500, model="claude-opus-5-5"), isVirtual=True)
+        virtual_result = dict(result("t1", "x" * 20_000), isVirtual=True)
+        path = self.folder.write("s.jsonl", [turn("a", read=10, tools=[("t1", "REPL")]), virtual_turn, virtual_result, result("t1", "y" * 30)])
+        thread = usage.read_thread(path)
+        self.assertEqual((thread.turns, thread.taken_in), (1, 10))
+        self.assertEqual(thread.tool_chars, {"REPL": 30})
+
     def test_first_and_last_time(self):
         path = self.folder.write("s.jsonl", [turn("a", stamp="2026-12-01T10:00:00.000Z"), turn("b", stamp="2026-12-01T12:30:00.000Z")])
         thread = usage.read_thread(path)

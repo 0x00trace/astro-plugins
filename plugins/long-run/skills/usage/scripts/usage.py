@@ -94,8 +94,8 @@ def read_thread(path: Path) -> Thread:
                 entry = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if not isinstance(entry, dict):
-                continue
+            if not isinstance(entry, dict) or entry.get("isVirtual"):
+                continue  # REPL mode copies the calls made inside a script as virtual rows
             stamp = entry.get("timestamp")
             if isinstance(stamp, str):
                 thread.first = thread.first or stamp
@@ -237,6 +237,7 @@ def report(main: Thread, subagents: list[Thread], session: str = "", top: int = 
         lines.append(row(f"{len(subagents)} subagent" + ("s" if len(subagents) > 1 else ""), subs))
         lines.append(row("total", everything))
     lines.append("Input counts every token a turn read, from the cache or not; a turn reads its whole context.")
+    lines.append("Only calls recorded in the transcripts count: /goal's checks and other background calls are left out.")
     lines.append(
         f"Turns that read more than {tokens(WIDE_TURN)}: main thread {wide_share(main)}"
         + (f", subagents {wide_share(subs)}" if subagents else "")
