@@ -37,6 +37,7 @@ Each turn reads the whole context again, so a long session's tokens grow with th
 
 ```
 /long-run:start make the parser accept every file in samples/
+/long-run
 /long-run:usage
 ```
 
@@ -45,6 +46,7 @@ Each turn reads the whole context again, so a long session's tokens grow with th
 | `/long-run:start [goal]` | Agrees on the goal's condition, limits and what needs you, writes them to `.long-run/<name>.md` (kept out of git), and checks that compaction and `/goal` work. Then it starts a background session in the same folder with `/goal <condition>`, a compaction window of 100k tokens, and the launch options of the session that started it. It waits until `/goal` takes the condition. |
 | The run | Follows [run.md](skills/start/run.md) (Claude Code) or [run-antigravity.md](skills/start/run-antigravity.md) (Antigravity). It hands each step to a fresh worker subagent with what needs you, keeps one journal line per step in the plan, checks the plan's limits before each worker, and checks its token use every 5 steps. When a limit is reached or the work needs you, it records that in the plan and stops. |
 | `worker` (`long-run:worker` in Claude Code) | The subagent for each step. It compacts its context before 100k tokens (at about 67k in Claude Code), keeps notes and long output in files and searches them, and ends with a report of at most 150 words. |
+| `/long-run` (Claude Code) | Opens the **Long runs** pane beside the chat. It lists the project's runs from `.long-run/`: each run's state (working, needs you, stopped, done, failed, or not running), how long it has run, its step count, its last journal entry, and the workers it has going now with their model and last activity. Select a run (ctrl+x tab, then Enter) to see its newest journal entries, its goal, and the `claude attach` and `/long-run:usage` commands for it. The pane checks every 5 seconds with `claude agents --json`. It opens by itself when a session starts while a run is going, or when a run starts. A toast tells you when a run starts, needs you, or stops, and a desktop notification tells you when a run needs you or stops. A session that is itself a run stops checking. |
 | `/long-run:usage [session]` | Reports where a Claude Code or Antigravity session's tokens went: the main thread and each subagent, with turns, tokens read, average and peak context, compactions, and the tool output that filled the context. Without an argument it reports the current session. Give it a run's id (or prefix) to report the run. |
 
 ### Runtime details
@@ -53,7 +55,7 @@ Each turn reads the whole context again, so a long session's tokens grow with th
 | --- | --- | --- |
 | Background launch | `claude --bg --autocompact 100000` with `--append-system-prompt`; with `--lean`, also `--strict-mcp-config`, a short `--tools` list and the plugins the run doesn't need off, so each turn starts at about 15k tokens instead of 33k | Detached `agy -p --output-format stream-json` with `AGY_CLI_AUTO_COMPACT_OVERRIDE=100000` |
 | Forwarded options | `--plugin-dir`, `--settings`, `--permission-mode`, `--disallowedTools`, etc. | `--mode`, `--sandbox`, `--dangerously-skip-permissions`, `--settings`, `--add-dir`, `--project`, `--agent` |
-| Follow or open | `claude agents`, `claude attach <id>`, `.long-run/<name>.md` | `agy conversations list`, `.long-run/<name>.md`, `.long-run/<name>.log`, `kill <pid>`, `agy -r <id>` |
+| Follow or open | The `/long-run` pane, `claude agents`, `claude attach <id>`, `.long-run/<name>.md` | `agy conversations list`, `.long-run/<name>.md`, `.long-run/<name>.log`, `kill <pid>`, `agy -r <id>` |
 | Permissions | Prompts pause until answered in `claude attach` | Headless `agy -p` cannot pause; tools needing interactive approval are soft-denied unless allowed by settings or flags |
 | Worker subagent | `long-run:worker` (`autoCompactWindow: 100000`) | `worker` (`subagent: true`, `mainAgent: false`; inherits `AGY_CLI_AUTO_COMPACT_OVERRIDE=100000`) |
 
@@ -85,8 +87,11 @@ All three answered correctly. The setting applies to subagents as well as to the
 
 ```
 python3 -m unittest discover -s plugins/long-run/tests
+claude plugin test plugins/long-run
 claude plugin validate plugins/long-run
 agy plugin validate --strict plugins/long-run
 ```
 
-The tests cover the report and launch scripts for both runtimes. The skills, the run and the worker were checked in live sessions.
+The tests cover the report and launch scripts for both runtimes, and the pane: what it lists, its run view, and when it tells you a run changed. The skills, the run, the worker and the pane were checked in live sessions.
+
+The pane is a hooks module (`hooks/register.tsx`) that `.claude-plugin/hooks.json` names. That file is outside `hooks/` because Antigravity reads `hooks/hooks.json` as its own hooks file. Antigravity has no pane, so an Antigravity run shows in the pane of a Claude Code session in the same folder, as working while its process lives.

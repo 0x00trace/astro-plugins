@@ -1,0 +1,253 @@
+import type { On } from 'claude-code'
+import { expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+import { age, order, parsePlan, sessionFor, stateOf, workerFrom } from '../hooks/runs'
+import type { Run } from '../types'
+
+const NOW = Date.UTC(2026, 11, 3, 15, 0, 0)
+const MIN = 60_000
+const SID = '62d97060-b5aa-46d4-9807-5ed4e9ee2dbd'
+const SUBAGENTS = `/home/u/.claude/projects/-p/${SID}/subagents`
+
+const PLAN = `# Goal
+
+\`npm test\` passes in the parser, or .long-run/fix-parser-1a2b3c4d.md records that a limit was reached or that only the user can remove what blocks the work
+
+## Limits
+
+none
+
+## Ask the user before
+
+nothing beyond the repository's rules
+
+## Journal
+
+- 2026-12-03T09:00 started, session ${SID}
+- Step 1: read the failing tests — Haiku low — 3 fail in lexer.ts. Notes /tmp/s1.md
+- Step 2: fix the lexer — Opus high — 1 left
+`
+
+const PANE = {
+  plugin: 'long-run',
+  component: 'Pane',
+  requestId: 'long-run',
+  props: {
+    title: 'Long runs',
+    isFocused: false,
+    bodyColumns: 80,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 40 },
+    view: {},
+  },
+} as const
+
+type World = {
+  // What `claude agents --json` lists.
+  sessions: object[]
+  own?: string
+  toasts: string[]
+  notes: string[]
+  opened: string[]
+}
+
+function world(on: On, sessions: object[], own = 'own-session'): World {
+  const w: World = { sessions, own, toasts: [], notes: [], opened: [] }
+  const files: Record<string, { text: string; mtimeMs: number }> = {
+    '/p/.long-run/fix-parser-1a2b3c4d.md': { text: PLAN, mtimeMs: NOW - 2 * MIN },
+    '/p/.long-run/old-run-9f9f9f9f.md': { text: '# Goal\n\nold\n\n## Journal\n\n- Step 1: done it\n', mtimeMs: NOW - 3 * 24 * 60 * MIN },
+    '/p/.long-run/agy-run-12345678.md': { text: '# Goal\n\nport it\n\n## Journal\n', mtimeMs: NOW - 5 * MIN },
+    '/p/.long-run/agy-run-12345678.pid': { text: '4242\n', mtimeMs: NOW - 60 * MIN },
+    [`${SUBAGENTS}/agent-b.meta.json`]: {
+      text: JSON.stringify({ agentType: 'long-run:worker', description: 'Step 3: fix the parser', model: 'opus' }),
+      mtimeMs: NOW - 4 * MIN,
+    },
+    [`${SUBAGENTS}/agent-b.jsonl`]: { text: '', mtimeMs: NOW - 30_000 },
+    [`${SUBAGENTS}/agent-a.meta.json`]: {
+      text: JSON.stringify({ agentType: 'long-run:worker', description: 'Step 2: fix the lexer', finished: true }),
+      mtimeMs: NOW - 20 * MIN,
+    },
+  }
+  mock.clock(on, { now: NOW })
+  on('env.get', (_, e) => ({ value: ({ HOME: '/home/u' } as Record<string, string>)[e.name] }))
+  on('process.hookEnv', () => ({ value: { CLAUDE_CODE_SESSION_ID: w.own ?? '' } }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.open', (_, e) => {
+    w.opened.push(e.id)
+    return { value: { isPlaced: true } }
+  })
+  on('ui.toast', (_, e) => {
+    w.toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.notify', (_, e) => {
+    w.notes.push(e.text)
+    return { value: { isSent: true as const, channel: 'client' as const } }
+  })
+  on('process.run', (_, e) => {
+    const ran = { stderr: '', isStdoutTruncated: false, isStderrTruncated: false }
+    if (e.argv[0] === 'claude') return { value: { ...ran, exitCode: 0, stdout: JSON.stringify(w.sessions) } }
+    return { value: { ...ran, exitCode: 1, stdout: '' } }
+  })
+  on('fs.exists', (_, e) => ({ value: e.path === '/proc/self' || e.path === '/proc/4242' }))
+  on('fs.read', (_, e) => {
+    const found = files[e.path]
+    if (found === undefined) throw new Error('ENOENT')
+    return { value: found.text }
+  })
+  on('fs.list', (_, e) => {
+    const folder = `${e.path}/`
+    const inside = Object.entries(files).filter(([path]) => path.startsWith(folder) && !path.slice(folder.length).includes('/'))
+    return {
+      value: inside.map(([path, one]) => ({
+        name: path.slice(folder.length),
+        kind: 'file' as const,
+        size: one.text.length,
+        mtimeMs: one.mtimeMs,
+        isLink: false,
+      })),
+    }
+  })
+  return w
+}
+
+const WORKING = {
+  id: '62d97060',
+  sessionId: SID,
+  kind: 'background',
+  cwd: '/p',
+  pid: 99,
+  name: 'long-run-fix-parser-1a2b3c4d',
+  startedAt: NOW - 90 * MIN,
+  status: 'busy',
+  state: 'working',
+}
+const EARLIER = { ...WORKING, id: 'cfd9e739', sessionId: 'cfd9e739-x', pid: undefined, startedAt: NOW - 600 * MIN, state: 'stopped' }
+
+// The person typing /long-run.
+const OPEN = {
+  command: 'long-run',
+  args: '',
+  origin: { kind: 'composer' as const },
+  presentation: { isFullscreen: true, columns: 160 },
+}
+
+async function start($: Engine) {
+  await $.session.start({ cwd: '/p', surface: 'terminal', isInteractive: true })
+  await $.command.run(OPEN)
+}
+
+test('the pane lists each run with its state, its worker and its last step, on every surface', async ($, on) => {
+  const w = world(on, [EARLIER, WORKING])
+  await start($)
+  expect(w.opened).toContain('long-run')
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await ui.find({ type: 'Text', text: /^2 working/ }))?.text).toBe('2 working')
+    expect((await ui.find({ type: 'Button', text: /fix-parser/ }))?.text).toBe('fix-parser-1a2b3c4d working')
+    expect((await ui.find({ type: 'Text', text: /^for 1h 30m/ }))?.text).toBe('for 1h 30m · 2 steps · plan updated 2m ago')
+    expect((await ui.find({ type: 'Text', text: /Step 3/ }))?.text).toBe('▸ Step 3: fix the parser · opus · 4m · active 30s ago')
+    expect(await ui.find({ type: 'Text', text: /Step 2: fix the lexer ·/ })).toBeUndefined()
+    expect((await ui.find({ type: 'Text', text: /^Step 2/ }))?.text).toBe('Step 2: fix the lexer — Opus high — 1 left')
+    expect((await ui.find({ type: 'Button', text: /agy-run/ }))?.text).toBe('agy-run-12345678 working')
+    expect((await ui.find({ type: 'Button', text: /old-run/ }))?.text).toBe('old-run-9f9f9f9f not running')
+    await ui.unmount()
+  }
+})
+
+test('pressing a run shows its goal, its journal and how to open it', async ($, on) => {
+  world(on, [WORKING])
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'run:fix-parser-1a2b3c4d' })
+
+  expect((await ui.find({ type: 'Text', text: /^\`npm test/ }))?.text).toBe('`npm test` passes in the parser')
+  expect((await ui.find({ type: 'Text', text: /claude attach/ }))?.text).toBe(
+    'Open it: claude attach 62d97060 · its tokens: /long-run:usage 62d97060',
+  )
+  expect((await ui.find({ type: 'Text', text: /Step 1: read/ }))?.text).toBe(
+    '- Step 1: read the failing tests — Haiku low — 3 fail in lexer.ts. Notes /tmp/s1.md',
+  )
+  await ui.press({ key: 'back' })
+  expect(await ui.find({ type: 'Button', text: /fix-parser/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a run that stops or needs the user is told once; the first check only records', async ($, on) => {
+  const w = world(on, [WORKING])
+  await start($)
+  expect(w.toasts).toEqual([])
+
+  w.sessions = [{ ...WORKING, state: 'blocked', needs: 'approve a Bash command' }]
+  await $.command.run(OPEN)
+  expect(w.toasts).toEqual(['fix-parser-1a2b3c4d needs you: approve a Bash command. Open it with claude attach 62d97060.'])
+
+  w.sessions = [{ ...WORKING, state: 'stopped', pid: undefined }]
+  await $.command.run(OPEN)
+  await $.command.run(OPEN)
+  expect(w.toasts.slice(1)).toEqual(['fix-parser-1a2b3c4d stopped: Step 2: fix the lexer — Opus high — 1 left'])
+  expect(w.notes).toHaveLength(2)
+})
+
+test('a run that starts opens the pane', async ($, on) => {
+  const w = world(on, [])
+  await $.session.start({ cwd: '/p', surface: 'terminal', isInteractive: true })
+  await $.command.run(OPEN)
+  w.opened.length = 0
+  w.sessions = [WORKING]
+  await $.command.run(OPEN)
+  expect(w.toasts).toEqual(['fix-parser-1a2b3c4d started.'])
+  // Once for the start, once for the command.
+  expect(w.opened).toEqual(['long-run', 'long-run'])
+})
+
+test("a run's own session tells nobody", async ($, on) => {
+  const w = world(on, [WORKING], SID)
+  await start($)
+  w.sessions = [{ ...WORKING, state: 'stopped', pid: undefined }]
+  await $.command.run(OPEN)
+  expect(w.toasts).toEqual([])
+})
+
+test('the plan gives the goal without its ending clause, and counts the steps', () => {
+  const plan = parsePlan(PLAN)
+  expect(plan.goal).toBe('`npm test` passes in the parser')
+  expect(plan.steps).toBe(2)
+  expect(plan.journal).toHaveLength(3)
+  expect(parsePlan('no headings at all')).toEqual({ goal: '', journal: [], steps: 0 })
+})
+
+test('a live session of the run comes before a later one that stopped', () => {
+  const later = { ...EARLIER, startedAt: NOW }
+  expect(sessionFor('fix-parser-1a2b3c4d', [later, WORKING])?.id).toBe('62d97060')
+  expect(sessionFor('fix-parser-1a2b3c4d', [EARLIER])?.id).toBe('cfd9e739')
+  expect(sessionFor('other', [WORKING])).toBeUndefined()
+  expect(stateOf(undefined)).toEqual({ state: 'ended' })
+  expect(stateOf({ state: 'something-new', pid: 1 })).toEqual({ state: 'working' })
+  expect(stateOf({ state: 'stopped', reason: 'paused · reply to resume' })).toEqual({
+    state: 'stopped',
+    detail: 'paused · reply to resume',
+  })
+})
+
+test('a worker counts while its record is unfinished and its transcript moved within 3 hours', () => {
+  const meta = JSON.stringify({ description: 'Step 4', model: 'sonnet' })
+  expect(workerFrom(meta, NOW - MIN, NOW, NOW)).toEqual({ description: 'Step 4', model: 'sonnet', startedAt: NOW - MIN, activeAt: NOW })
+  expect(workerFrom(JSON.stringify({ description: 'x', finished: true }), NOW, NOW, NOW)).toBeUndefined()
+  expect(workerFrom(JSON.stringify({ description: 'x', stoppedByUser: true }), NOW, NOW, NOW)).toBeUndefined()
+  expect(workerFrom(meta, NOW - 200 * MIN, NOW - 190 * MIN, NOW)).toBeUndefined()
+  expect(workerFrom('not json', NOW, NOW, NOW)).toBeUndefined()
+})
+
+test('ages read at a glance, and old ended runs are cut', () => {
+  expect([age(45_000), age(12 * MIN), age(185 * MIN), age(50 * 60 * MIN)]).toEqual(['45s', '12m', '3h 05m', '2d 2h'])
+  const run = (name: string, state: Run['state'], updatedAt: number): Run => ({
+    name, state, updatedAt, runtime: 'claude', plan: '', goal: '', steps: 0, journal: [], workers: [],
+  })
+  const runs = [run('a', 'ended', 5), run('b', 'working', 1), run('c', 'blocked', 2), run('d', 'done', 9)]
+  const { shown, older } = order(runs, 1)
+  expect(shown.map(one => one.name)).toEqual(['c', 'b', 'd'])
+  expect(older).toBe(1)
+})
