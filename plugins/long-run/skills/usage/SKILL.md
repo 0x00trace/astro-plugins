@@ -12,7 +12,7 @@ Run the report. For this session:
 python3 "${CLAUDE_SKILL_DIR}/scripts/usage.py" --session ${CLAUDE_SESSION_ID}
 ```
 
-If $ARGUMENTS names another session, pass its id with `--session`, or a path to its `.jsonl` transcript with `--transcript`.
+If $ARGUMENTS names another session, pass its id with `--session`: the whole id, or the start of it, such as the short id that `claude agents` shows for a background session. Or pass a path to its `.jsonl` transcript with `--transcript`.
 
 Put the whole report in your reply, in a code block, since the user may not see the command's output. Then say in a few lines what it points to:
 

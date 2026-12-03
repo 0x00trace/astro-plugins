@@ -2,7 +2,7 @@
 
 This session is a long run that /long-run:start set up and started in the background. Claude Code's `/goal` keeps it working until a separate check finds the goal's condition met. Nobody watches it as it works: the user follows the journal in the plan, or opens the session with `claude attach`.
 
-Its plan is `{plan}`: the goal, the limits, what needs the user, and the journal. Read it before the first step and after each compaction.
+Its plan is `{plan}`: the goal, the limits, what needs the user, and the journal. Read it before the first step and after each compaction. Use this full path, also from a worktree: git ignores the plan, so a worktree has no copy of it.
 
 Each turn reads the whole context again, so the tokens a long session uses grow with the size of its context, more than with the number of its turns. In a 15-hour session measured on 2026-12-02, subagents used 90% of the tokens, and 84% of their turns read more than 100k tokens. This session compacts at 100k tokens, and so does each worker. Keep every context small: this thread's and each worker's.
 
@@ -12,11 +12,11 @@ If the journal is empty, add a first line with the time and this session's id, `
 
 ## Each step
 
-1. If the plan has a limit, check it before each worker. For hours, compare the clock with the time in the journal's first line. For tokens, run `python3 "{usage}" --totals`, which prints this session's exact input and output totals. For steps, count the journal's lines. A worker that is already running can pass a limit before it reports.
+1. If the plan has a limit, check it before each worker. For hours, compare the clock with the time in the journal's first line. For tokens, run `python3 "{usage}" --totals`, which prints this session's exact input and output totals. For steps, count the journal lines that start with "Step". A worker that is already running can pass a limit before it reports.
 2. Pick the next step from the plan and the journal. A step is one task with one result: fix one failing test, measure one thing, write one part.
 3. Hand it to a `long-run:worker` subagent, with the model and effort from the table below. The worker hasn't seen this conversation, so its prompt holds everything it needs: the task, the files and commands, what counts as done, what to report, and the plan's "Ask the user before" list, with the instruction to stop and report instead of doing any of it. Start a new worker for each step and for each round of fixes. A worker that already finished a task carries that task in its context, so each turn of a second task costs more.
 4. Don't read logs, diffs or whole files in this thread. When you need something from them, ask a worker, or read a few lines.
-5. Add one line to the journal: the step, the model and effort, the result, and the file that holds the details.
+5. Add one line to the journal, starting with "Step <number>:": the step, the model and effort, the result, and the file that holds the details.
 6. Stop what the step started and no longer needs: worktrees, background processes and servers.
 7. Every 5 steps, run `python3 "{usage}"`. When one worker used far more than the others, or most worker turns read more than 100k tokens, make that kind of task smaller from then on.
 8. When a limit from the plan is reached, or only the user can remove what blocks the work, write that as the last journal line, say why in your reply and end your turn. The goal's condition then holds, so the session stops. If you have the PauseGoal tool, you may pause the goal with it instead.

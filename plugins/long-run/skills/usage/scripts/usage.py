@@ -106,8 +106,12 @@ def read_thread(path: Path, session: str | None = None, skip: set | None = None)
                 continue
             if not isinstance(entry, dict) or entry.get("isVirtual"):
                 continue  # REPL mode copies the calls made inside a script as virtual rows
+            owner = entry.get("requestSessionId")
+            copied = bool(session and owner and owner != session)
             stamp = entry.get("timestamp")
-            if isinstance(stamp, str):
+            if copied:
+                thread.first = None  # a fork's own time starts after the history it copied
+            elif isinstance(stamp, str):
                 thread.first = thread.first or stamp
                 thread.last = stamp
             kind = entry.get("type")
@@ -131,8 +135,6 @@ def read_thread(path: Path, session: str | None = None, skip: set | None = None)
                         if size > BIG_OUTPUT:
                             thread.big_chars += size
             elif kind == "assistant":
-                owner = entry.get("requestSessionId")
-                copied = bool(session and owner and owner != session)
                 for block in blocks:
                     if isinstance(block, dict) and block.get("type") == "tool_use":
                         tool_names[block.get("id")] = str(block.get("name") or "unknown")
@@ -187,8 +189,15 @@ def config_dir() -> Path:
 
 
 def find_transcript(session: str, root: Path | None = None) -> Path | None:
+    """The transcript of the session with this id, or with an id that starts with it,
+    such as the short id that claude --bg prints. ValueError when several do."""
     projects = (root or config_dir()) / "projects"
-    matches = sorted(projects.glob(f"*/{session}.jsonl"))
+    exact = sorted(projects.glob(f"*/{session}.jsonl"))
+    if exact:
+        return exact[0]
+    matches = sorted(projects.glob(f"*/{session}*.jsonl")) if session else []
+    if len(matches) > 1:
+        raise ValueError(f"{len(matches)} sessions have ids that start with {session}; give more of the id")
     return matches[0] if matches else None
 
 
@@ -300,7 +309,11 @@ def main(argv: list[str] | None = None) -> int:
         args.session = os.environ.get("CLAUDE_CODE_SESSION_ID")
         if not args.session:
             parser.error("give --session or --transcript: $CLAUDE_CODE_SESSION_ID isn't set")
-    transcript = args.transcript or find_transcript(args.session)
+    try:
+        transcript = args.transcript or find_transcript(args.session)
+    except ValueError as error:
+        print(f"{error}.", file=sys.stderr)
+        return 2
     if transcript is None or not transcript.is_file():
         print(f"No transcript found for {args.session or args.transcript}.", file=sys.stderr)
         return 2

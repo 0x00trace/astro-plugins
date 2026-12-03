@@ -138,6 +138,13 @@ class ReadThreadTest(unittest.TestCase):
         thread = usage.read_thread(path, skip={"shared"})
         self.assertEqual((thread.taken_in, thread.ids), (7, {"own"}))
 
+    def test_a_forks_time_starts_after_the_history_it_copied(self):
+        copied = dict(turn("p1", read=1, stamp="2026-11-01T10:00:00Z"), requestSessionId="parent")
+        own = turn("c1", read=1, stamp="2026-12-02T09:00:00Z")
+        path = self.folder.write("child.jsonl", [prompt("old", timestamp="2026-11-01T09:59:00Z"), copied, own])
+        thread = usage.read_thread(path, session="child")
+        self.assertEqual((thread.first, thread.last), ("2026-12-02T09:00:00Z", "2026-12-02T09:00:00Z"))
+
     def test_first_and_last_time(self):
         path = self.folder.write("s.jsonl", [turn("a", stamp="2026-12-01T10:00:00.000Z"), turn("b", stamp="2026-12-01T12:30:00.000Z")])
         thread = usage.read_thread(path)
@@ -211,6 +218,13 @@ class SessionTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.folder.root)}), contextlib.redirect_stderr(err):
             self.assertEqual(usage.main(["--session", "missing"]), 2)
         self.assertIn("No transcript found for missing", err.getvalue())
+
+    def test_finds_a_session_by_the_start_of_its_id(self):
+        self.assertEqual(usage.find_transcript("ab", self.folder.root), self.main)
+        self.folder.write("projects/-q/abz.jsonl", [turn("z", read=1)])
+        with self.assertRaises(ValueError):
+            usage.find_transcript("ab", self.folder.root)
+        self.assertEqual(usage.find_transcript("abc", self.folder.root), self.main)
 
     def test_session_defaults_to_the_one_running_the_script(self):
         out = io.StringIO()
