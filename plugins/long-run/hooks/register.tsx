@@ -30,12 +30,17 @@ let scopeNow: Scope = 'all'
 let isInteractive = false
 // What `claude agents` last listed, kept for a check where it fails.
 let lastSessions: Session[] | undefined
-// Worker records that say they finished, which are not read again.
-const doneRecords = new Set<string>()
+// Worker records that said they finished, by path, with the time they were written: a worker
+// resumed under the same id rewrites its record, and is read again.
+const doneRecords = new Map<string, number>()
+// Antigravity process files whose process had ended, with their time: not checked again until rewritten.
+const endedPids = new Map<string, number>()
+// When `claude agents` last answered, to tell a run that started and ended between two checks.
+let lastKnownAt: number | undefined
 // Plans read so far, kept until the file changes.
 const plans = new Map<string, { mtimeMs: number; size: number; plan: Plan }>()
 // Each run's state at the last check, by its plan's path, to tell the person when it changes.
-const seen = new Map<string, { state: Run['state']; name: string; project: string }>()
+const seen = new Map<string, { state: Run['state']; name: string; project: string; runtime: Run['runtime'] }>()
 // Each session's transcript folder, found once; a miss is looked for again after a minute.
 const sessionDirs = new Map<string, string>()
 const sessionDirMisses = new Map<string, number>()
@@ -71,11 +76,11 @@ async function sessionDir($: EngineInterface, session: Session, now: number): Pr
   if (id === undefined || configDir === '') return undefined
   const kept = sessionDirs.get(id)
   if (kept !== undefined) return kept
-  if (now - (sessionDirMisses.get(id) ?? -Infinity) < 60_000) return undefined
   const projects = `${configDir}/projects`
   const guess = `${projects}/${projectFolder(session.cwd ?? cwd)}/${id}`
   let found = (await $.fs.exists(guess).catch(() => false)) ? guess : undefined
-  if (found === undefined) {
+  // The search through every project folder waits a minute after a miss; the guess above doesn't.
+  if (found === undefined && now - (sessionDirMisses.get(id) ?? -Infinity) >= 60_000) {
     for (const folder of (await $.fs.list(projects).catch(() => [])).filter(entry => entry.kind === 'dir')) {
       const path = `${projects}/${folder.name}/${id}`
       if (await $.fs.exists(path).catch(() => false)) {
@@ -99,12 +104,12 @@ async function workersOf($: EngineInterface, session: Session, now: number): Pro
   const records = entries
     .filter(entry => entry.kind === 'file' && entry.name.endsWith('.meta.json'))
     .map(entry => ({ entry, path: `${dir}/${entry.name}`, logMtime: logs.get(entry.name.replace(/\.meta\.json$/, '.jsonl')) ?? 0 }))
-    .filter(one => !doneRecords.has(one.path) && now - Math.max(one.entry.mtimeMs, one.logMtime) <= STILL)
+    .filter(one => doneRecords.get(one.path) !== one.entry.mtimeMs && now - Math.max(one.entry.mtimeMs, one.logMtime) <= STILL)
   const found = await Promise.all(
     records.map(async one => {
       const meta = await $.fs.read(one.path).catch(() => undefined)
       if (meta === undefined) return undefined
-      if (isDone(meta)) doneRecords.add(one.path)
+      if (isDone(meta)) doneRecords.set(one.path, one.entry.mtimeMs)
       return workerFrom(meta, one.entry.mtimeMs, one.logMtime, now)
     }),
   )
@@ -114,21 +119,27 @@ async function workersOf($: EngineInterface, session: Session, now: number): Pro
 // Whether a command line is this run's agy: launch.py passes agy the plan's absolute path, so a
 // process id the system gave out again, to agy or anything else, doesn't pass. An exited process
 // whose parent hasn't reaped it has an empty command line, and doesn't pass either.
-function isRunOf(command: string, name: string) {
-  return /(^|[\/\0\s])agy([\0\s]|$)/.test(command) && command.includes(`/.long-run/${name}.md`)
+function isRunOf(command: string, plans: readonly string[]) {
+  return /(^|[\/\0\s])agy([\0\s]|$)/.test(command) && plans.some(plan => command.includes(plan))
 }
 
-async function isAlive($: EngineInterface, pid: number, name: string): Promise<boolean> {
+async function isAlive($: EngineInterface, pid: number, plan: string): Promise<boolean> {
+  // launch.py resolves the plan's path, links and all.
+  const real = (await $.fs.stat(plan, { resolve: true }).catch(() => undefined))?.realPath
+  const plans = real === undefined || real === plan ? [plan] : [plan, real]
   if (await $.fs.exists('/proc/self').catch(() => false)) {
     const command = await $.fs.read(`/proc/${pid}/cmdline`).catch(() => '')
-    return isRunOf(command, name)
+    return isRunOf(command, plans)
   }
   const ran = await $.process.run(['ps', '-p', String(pid), '-o', 'command=']).catch(() => undefined)
-  return ran !== undefined && ran.exitCode === 0 && isRunOf(ran.stdout, name)
+  return ran !== undefined && ran.exitCode === 0 && isRunOf(ran.stdout, plans)
 }
 
 // A run to look at: its plan, and the Antigravity process file beside it.
 type Candidate = { name: string; project: string; path: string; mtimeMs: number; size: number; pidFile?: { mtimeMs: number } }
+
+// A plan's name as launch.py makes it: one file name, never a path out of .long-run/.
+const isPlanName = (name: string) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) && !name.includes('..')
 
 type Scan = { runs: Run[]; isKnown: boolean; checkedAt: number }
 
@@ -163,6 +174,7 @@ async function scan($: EngineInterface): Promise<Scan> {
   for (const one of runSessions) {
     const project = one.cwd ?? cwd
     const name = (one.name ?? '').slice('long-run-'.length)
+    if (!isPlanName(name)) continue
     const path = `${project}/.long-run/${name}.md`
     if (candidates.has(path)) continue
     const stat = await $.fs.stat(path).catch(() => undefined)
@@ -200,9 +212,12 @@ async function scan($: EngineInterface): Promise<Scan> {
       }
       if (found.pidFile === undefined && listed === undefined) return { ...run, state: 'unknown' }
       if (found.pidFile !== undefined) {
-        const pid = Number.parseInt((await $.fs.read(`${dir}/${found.name}.pid`).catch(() => '')).trim(), 10)
+        const pidPath = `${dir}/${found.name}.pid`
+        if (endedPids.get(pidPath) === found.pidFile.mtimeMs) return { ...run, runtime: 'antigravity' }
+        const pid = Number.parseInt((await $.fs.read(pidPath).catch(() => '')).trim(), 10)
         if (Number.isInteger(pid) && pid > 0) {
-          const alive = await isAlive($, pid, found.name)
+          const alive = await isAlive($, pid, found.path)
+          if (!alive) endedPids.set(pidPath, found.pidFile.mtimeMs)
           // launch.py writes the file as it starts the process.
           return { ...run, runtime: 'antigravity', pid, state: alive ? 'working' : 'ended', startedAt: found.pidFile.mtimeMs }
         }
@@ -258,8 +273,9 @@ function announce($: EngineInterface, found: Scan) {
   const counts = (run: Run) => found.isKnown || run.runtime === 'antigravity'
   if (!isPrimed) {
     if (!found.isKnown) return
-    for (const run of found.runs) seen.set(run.plan, { state: run.state, name: run.name, project: run.project })
+    for (const run of found.runs) seen.set(run.plan, { state: run.state, name: run.name, project: run.project, runtime: run.runtime })
     isPrimed = true
+    lastKnownAt = found.checkedAt
     if (!isRunSession && found.runs.some(run => shows(run) && LIVE.has(run.state))) void openPane($).catch(() => undefined)
     return
   }
@@ -268,9 +284,11 @@ function announce($: EngineInterface, found: Scan) {
     present.add(run.plan)
     if (!counts(run)) continue
     const before = seen.get(run.plan)?.state
-    seen.set(run.plan, { state: run.state, name: run.name, project: run.project })
+    seen.set(run.plan, { state: run.state, name: run.name, project: run.project, runtime: run.runtime })
     if (before === run.state || isRunSession || !shows(run)) continue
     const wasLive = before !== undefined && LIVE.has(before)
+    // A run first seen already over, that started after the last check, ran entirely between two.
+    const ranBetween = before === undefined && lastKnownAt !== undefined && (run.startedAt ?? 0) > lastKnownAt
     if (LIVE.has(run.state) && !wasLive) void openPane($).catch(() => undefined)
     if (run.state === 'working' && !wasLive) {
       $.ui.toast(`${run.name} started.`)
@@ -279,16 +297,19 @@ function announce($: EngineInterface, found: Scan) {
       const text = `${run.name} needs you${run.detail === undefined ? '' : `: ${run.detail}`}.${how}`
       $.ui.toast(text, { timeoutMs: 15_000 })
       void $.ui.notify(text, { title: 'long-run' }).catch(() => undefined)
-    } else if (wasLive && !LIVE.has(run.state)) {
+    } else if ((wasLive || ranBetween) && !LIVE.has(run.state)) {
       toldStop($, run.name, run.state, lastEntry(run))
     }
   }
-  // A run that `claude agents` no longer lists, such as one `claude rm` removed, has ended.
+  // A Claude Code run that `claude agents` no longer lists, such as one `claude rm` removed, has
+  // ended. An Antigravity run is found only in the session's folder, so after /cd it is out of sight,
+  // not over.
   if (!found.isKnown) return
+  lastKnownAt = found.checkedAt
   for (const [plan, was] of seen) {
     if (present.has(plan)) continue
     seen.delete(plan)
-    if (LIVE.has(was.state) && !isRunSession && shows(was)) toldStop($, was.name, 'ended', undefined)
+    if (was.runtime === 'claude' && LIVE.has(was.state) && !isRunSession && shows(was)) toldStop($, was.name, 'ended', undefined)
   }
 }
 

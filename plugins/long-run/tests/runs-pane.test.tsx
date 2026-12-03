@@ -56,6 +56,7 @@ type World = {
   files: Record<string, { text: string; mtimeMs: number }>
   // The session's project folder, as /cd may change it.
   root: string
+  clock: ReturnType<typeof mock.clock>
   own?: string
   toasts: string[]
   notes: string[]
@@ -80,9 +81,9 @@ function world(on: On, sessions: object[], own = 'own-session'): World {
     },
     '/proc/4242/cmdline': { text: AGY_CMDLINE, mtimeMs: NOW },
   }
-  const w: World = { sessions, own, toasts: [], notes: [], opened: [], agentsFail: false, agentsCalls: 0, unreadable: new Set(), files, root: '/p' }
+  const clock = mock.clock(on, { now: NOW })
+  const w: World = { sessions, own, toasts: [], notes: [], opened: [], agentsFail: false, agentsCalls: 0, unreadable: new Set(), files, root: '/p', clock }
   on('session.root', () => ({ value: w.root }))
-  mock.clock(on, { now: NOW })
   mock.store(on)
   on('env.get', (_, e) => ({ value: ({ HOME: '/home/u' } as Record<string, string>)[e.name] }))
   on('process.hookEnv', () => ({ value: { CLAUDE_CODE_SESSION_ID: w.own ?? '' } }))
@@ -386,6 +387,33 @@ test('a process id that another program, or another agy, now holds is not the An
     expect((await ui.find({ type: 'Button', text: /agy-run/ }))?.text).toBe('agy-run-12345678 not running')
     await ui.unmount()
   }
+})
+
+test('a session name that is not a plan name reads nothing', async ($, on) => {
+  const w = world(on, [{ ...ELSEWHERE, name: 'long-run-../../etc/notes' }])
+  w.files['/etc/notes.md'] = { text: '# Goal\n\nsecret\n', mtimeMs: NOW }
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Button', text: /notes/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a run that started and failed between two checks is told', async ($, on) => {
+  const w = world(on, [WORKING])
+  await start($)
+  // Started 2 s after the last check, and already failed at the next one, 5 s after it.
+  w.sessions = [WORKING, { ...ELSEWHERE, state: 'failed', startedAt: NOW + 2_000 }]
+  await w.clock.advance(5_000)
+  await $.command.run(OPEN)
+  expect(w.toasts).toEqual(['other-run-11111111 failed: Step 1: built it'])
+})
+
+test('an Antigravity run out of sight after /cd is not told as ended', async ($, on) => {
+  const w = world(on, [WORKING])
+  await start($)
+  w.root = '/q'
+  await $.command.run(OPEN)
+  expect(w.toasts).toEqual([])
 })
 
 test('the folder follows /cd', async ($, on) => {
