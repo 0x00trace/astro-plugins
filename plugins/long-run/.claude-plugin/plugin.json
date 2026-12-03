@@ -1,6 +1,6 @@
 {
   "name": "long-run",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Keeps the tokens down in a session that works toward one goal for hours or days, beside Claude Code's /goal. /long-run:start writes the plan, keeps the session's context under 100k tokens and asks you to set the goal; each step goes to a worker subagent that does the same and keeps notes and long output in files. /long-run:usage reports where a session's tokens went.",
   "author": {
     "name": "astrosteveo"
