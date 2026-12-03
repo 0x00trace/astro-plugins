@@ -26,7 +26,7 @@ If your prompt lists actions that need the user, don't take them. Stop and repor
 
 ## Report
 
-End with a report of at most 150 words:
+End with a short report. It goes into the context of the session that started you, so keep it to what that session needs:
 
 - what you did and the result, with the commands that show it and their results
 - the files and branches you changed or created
