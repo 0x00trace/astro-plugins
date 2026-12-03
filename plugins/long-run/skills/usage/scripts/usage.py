@@ -80,9 +80,11 @@ def one_line(text: str, width: int = 70) -> str:
     return line if len(line) <= width else line[: width - 3] + "..."
 
 
-def read_thread(path: Path) -> Thread:
+def read_thread(path: Path, session: str | None = None) -> Thread:
     """Read one transcript. A message that appears on several lines counts once,
-    with the usage of its last line. Synthetic messages hold no real usage."""
+    with the usage of its last line. Synthetic messages hold no real usage. With
+    session, a row whose requestSessionId names another session is left out: a
+    forked session copies its parent's messages with the parent's id there."""
     thread = Thread()
     usages: dict[str, dict] = {}
     models: dict[str, str] = {}
@@ -126,6 +128,9 @@ def read_thread(path: Path) -> Thread:
                 model = message.get("model")
                 if model == "<synthetic>" or not isinstance(usage, dict):
                     continue
+                owner = entry.get("requestSessionId")
+                if session and owner and owner != session:
+                    continue
                 key = str(message.get("id") or f"line {number}")
                 usages[key] = usage  # dicts keep the order of first insertion
                 models[key] = str(model or "")
@@ -143,10 +148,11 @@ def read_thread(path: Path) -> Thread:
 
 def read_session(transcript: Path) -> tuple[Thread, list[Thread]]:
     """The main thread and the subagents, from <session>.jsonl and <session>/subagents/."""
-    main = read_thread(transcript)
+    main = read_thread(transcript, session=transcript.stem)
     main.label = "main thread"
     subagents = []
-    for path in sorted((transcript.with_suffix("") / "subagents").glob("*.jsonl")):
+    # Workflow agents are in subagents/workflows/<run>/, beside files such as journal.jsonl.
+    for path in sorted((transcript.with_suffix("") / "subagents").rglob("agent-*.jsonl")):
         thread = read_thread(path)
         meta = path.with_name(path.stem + ".meta.json")
         if meta.is_file():

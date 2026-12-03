@@ -121,6 +121,13 @@ class ReadThreadTest(unittest.TestCase):
         self.assertEqual((thread.turns, thread.taken_in), (1, 10))
         self.assertEqual(thread.tool_chars, {"REPL": 30})
 
+    def test_leaves_out_rows_a_fork_copied_from_its_parent(self):
+        copied = dict(turn("p1", read=777), requestSessionId="parent", sessionId="child")
+        own = dict(turn("c1", read=5), requestSessionId="child", sessionId="child")
+        path = self.folder.write("child.jsonl", [copied, own, turn("c2", read=1)])
+        self.assertEqual(usage.read_thread(path, session="child").taken_in, 6)
+        self.assertEqual(usage.read_thread(path).taken_in, 783)
+
     def test_first_and_last_time(self):
         path = self.folder.write("s.jsonl", [turn("a", stamp="2026-12-01T10:00:00.000Z"), turn("b", stamp="2026-12-01T12:30:00.000Z")])
         thread = usage.read_thread(path)
@@ -138,12 +145,15 @@ class SessionTest(unittest.TestCase):
         self.folder.write("projects/-p/abc/subagents/agent-1.jsonl", [prompt("Your task is to read"), turn("s1", read=150_000, model="claude-haiku-5-5"), COMPACT, turn("s2", read=50_000, model="claude-haiku-5-5")])
         (self.folder.root / "projects/-p/abc/subagents/agent-1.meta.json").write_text(json.dumps({"agentType": "long-run:worker", "description": "Read big file"}))
         self.folder.write("projects/-p/abc/subagents/agent-2.jsonl", [prompt("Second task"), turn("s3", read=10_000)])
+        self.folder.write("projects/-p/abc/subagents/workflows/run1/agent-3.jsonl", [prompt("Workflow task"), turn("w1", read=1_000)])
+        self.folder.write("projects/-p/abc/subagents/workflows/run1/journal.jsonl", [turn("j1", read=99_999)])
 
     def test_reads_main_thread_and_subagents(self):
         main, subs = usage.read_session(self.main)
         self.assertEqual(main.label, "main thread")
         self.assertEqual(main.taken_in, 100_000)
-        self.assertEqual(len(subs), 2)
+        self.assertEqual(len(subs), 3)
+        self.assertIn("Workflow task", [s.label for s in subs])
         worker = next(s for s in subs if s.agent_type)
         self.assertEqual((worker.agent_type, worker.label, worker.compactions), ("long-run:worker", "Read big file", 1))
         other = next(s for s in subs if not s.agent_type)
@@ -153,10 +163,10 @@ class SessionTest(unittest.TestCase):
         main, subs = usage.read_session(self.main)
         text = usage.report(main, subs, session="abc")
         self.assertIn("Session abc: 2026-12-01 10:00 to 2026-12-01 13:00 UTC, 3.0 h", text)
-        self.assertIn("2 subagents", text)
-        self.assertIn("main thread 0%, subagents 33%", text)
+        self.assertIn("3 subagents", text)
+        self.assertIn("main thread 0%, subagents 25%", text)
         lines = text.splitlines()
-        first_sub = lines.index("Subagents with the most input (of 2):") + 1
+        first_sub = lines.index("Subagents with the most input (of 3):") + 1
         self.assertIn("long-run:worker: Read big file", lines[first_sub])
         self.assertIn("haiku-5-5", lines[first_sub])
 
