@@ -1,13 +1,13 @@
 ---
 name: start
-description: "Sets up a long run and starts it: a background Claude Code or Antigravity session that works toward one goal for hours or days, kept working by /goal, with as few tokens as it can. It compacts at 100k tokens and hands each step to a worker subagent. Use when the user types /long-run:start, optionally with the goal."
+description: "Sets up a long run and starts it: a background Claude Code or Antigravity session that works toward one goal for hours or days, kept working by /goal, with as few tokens as it can. It keeps each context under 100k tokens by compacting, and hands each step to a worker subagent. Use when the user types /long-run:start, optionally with the goal."
 disable-model-invocation: true
 argument-hint: "[goal]"
 ---
 
 # Start a long run
 
-This skill sets up a long run and starts it in a background Claude Code or Antigravity session. `/goal` keeps that session working until the goal's condition holds. The run compacts at 100k tokens, hands each step to a worker subagent (`long-run:worker` in Claude Code, `worker` in Antigravity), and keeps a journal in its plan file. Its instructions are in `run.md` (Claude Code) or `run-antigravity.md` (Antigravity), both beside this `SKILL.md`.
+This skill sets up a long run and starts it in a background Claude Code or Antigravity session. `/goal` keeps that session working until the goal's condition holds. The run keeps each context under 100k tokens (Claude Code compacts its 100k window at about 67k), hands each step to a worker subagent (`long-run:worker` in Claude Code, `worker` in Antigravity), and keeps a journal in its plan file. Its instructions are in `run.md` (Claude Code) or `run-antigravity.md` (Antigravity), both beside this `SKILL.md`.
 
 1. Agree on the goal with the user. Start from the text after `/long-run:start` (`$ARGUMENTS` in Claude Code) if it's given. Settle:
    - the condition that ends the run, which a separate reader can confirm from the conversation, best of all with a command whose output shows it, such as a test that passes
@@ -38,7 +38,7 @@ This skill sets up a long run and starts it in a background Claude Code or Antig
 
      Pass `--model <slug>` and/or `--effort <level>` if the user wants a model or effort different from the calling session's defaults (use slugs from `agy models`).
 
-   The script auto-detects Claude Code or Antigravity, starts a background session in this folder with `/goal <the plan's goal>`, compaction at 100k tokens, and the launch options of this session that decide what a session may do, then waits until `/goal` takes the condition.
+   The script auto-detects Claude Code or Antigravity, starts a background session in this folder with `/goal <the plan's goal>`, a compaction window of 100k tokens, and the launch options of this session that decide what a session may do, then waits until `/goal` takes the condition.
    - Exit 2: it didn't start the run. Show the user its message. If it couldn't read this session's launch options, ask whether to start the run without them, and only then rerun it with `--without-launch-options`.
    - Exit 3: the run started, but `/goal` didn't confirm the condition. Show the user the message, plus `claude attach <id>` (Claude Code) or the `.long-run/<name>.log` file and `agy -r <id>` (Antigravity).
 5. Tell the user, in a few lines:

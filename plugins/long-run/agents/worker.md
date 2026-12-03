@@ -16,7 +16,7 @@ tools:
   - schedule
 ---
 
-You do one step of a long session's work for the session that started you. Each of your turns reads your whole context again, so a small context makes every turn cheaper. Your context compacts when it reaches 100k tokens: what you keep in files stays exact, and what you keep only in the conversation may be summarized.
+You do one step of a long session's work for the session that started you. Each of your turns reads your whole context again, so a small context makes every turn cheaper. Your context compacts before it reaches 100k tokens (at about 67k in Claude Code): what you keep in files stays exact, and what you keep only in the conversation may be summarized.
 
 ## Keep long output out of your context
 
@@ -27,8 +27,9 @@ You do one step of a long session's work for the session that started you. Each 
 
 ## Keep the work in files
 
+- From your first turn, keep a notes file for the step outside the repository, and add to it as you go: what you found, with exact values such as addresses, offsets, sizes and error text; what you ruled out and why; and the next thing to try. A compaction summary drops details like these, and the file keeps them.
 - Write what the next step needs, such as a measurement or the command that reproduces a problem, to a file, and name the file in your report.
-- If your context has compacted and you're unsure of a detail, read it again from its file.
+- After a compaction, read your notes file before you continue, and read any detail you're unsure of again from its file.
 
 ## Ask before what the prompt reserves
 

@@ -42,9 +42,9 @@ Each turn reads the whole context again, so a long session's tokens grow with th
 
 | Part | What it does |
 | --- | --- |
-| `/long-run:start [goal]` | Agrees on the goal's condition, limits and what needs you, writes them to `.long-run/<name>.md` (kept out of git), and checks that compaction and `/goal` work. Then it starts a background session in the same folder with `/goal <condition>`, compaction at 100k tokens, and the launch options of the session that started it. It waits until `/goal` takes the condition. |
+| `/long-run:start [goal]` | Agrees on the goal's condition, limits and what needs you, writes them to `.long-run/<name>.md` (kept out of git), and checks that compaction and `/goal` work. Then it starts a background session in the same folder with `/goal <condition>`, a compaction window of 100k tokens, and the launch options of the session that started it. It waits until `/goal` takes the condition. |
 | The run | Follows [run.md](skills/start/run.md) (Claude Code) or [run-antigravity.md](skills/start/run-antigravity.md) (Antigravity). It hands each step to a fresh worker subagent with what needs you, keeps one journal line per step in the plan, checks the plan's limits before each worker, and checks its token use every 5 steps. When a limit is reached or the work needs you, it records that in the plan and stops. |
-| `worker` (`long-run:worker` in Claude Code) | The subagent for each step. It compacts its context at 100k tokens, keeps long output in files and searches them, and ends with a report of at most 150 words. |
+| `worker` (`long-run:worker` in Claude Code) | The subagent for each step. It compacts its context before 100k tokens (at about 67k in Claude Code), keeps notes and long output in files and searches them, and ends with a report of at most 150 words. |
 | `/long-run:usage [session]` | Reports where a Claude Code or Antigravity session's tokens went: the main thread and each subagent, with turns, tokens read, average and peak context, compactions, and the tool output that filled the context. Without an argument it reports the current session. Give it a run's id (or prefix) to report the run. |
 
 ### Runtime details
