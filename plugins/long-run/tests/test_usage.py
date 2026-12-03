@@ -1,11 +1,12 @@
 """Tests for skills/usage/scripts/usage.py. Each test writes transcripts in a temporary
-folder laid out as Claude Code writes them, and reads them with the script."""
+folder laid out as Claude Code or Antigravity writes them, and reads them with the script."""
 
 import contextlib
 import importlib.util
 import io
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -47,6 +48,59 @@ def prompt(text, **extra):
 
 
 COMPACT = {"type": "system", "subtype": "compact_boundary", "compactMetadata": {"preTokens": 100000}}
+
+
+def agy_user(step, text, stamp="2026-12-02T10:00:00Z"):
+    return {
+        "step_index": step,
+        "source": "USER_EXPLICIT",
+        "type": "USER_INPUT",
+        "status": "DONE",
+        "created_at": stamp,
+        "content": f"<USER_REQUEST>\n{text}\n</USER_REQUEST>",
+    }
+
+
+def agy_turn(step, fresh=0, cache=0, out=0, model="gemini-4-neon-high", tools=(), stamp="2026-12-02T10:01:00Z"):
+    entry = {
+        "step_index": step,
+        "source": "MODEL",
+        "type": "PLANNER_RESPONSE",
+        "status": "DONE",
+        "created_at": stamp,
+        "model": model,
+        "input_tokens": fresh,
+        "cache_read_tokens": cache,
+        "output_tokens": out,
+    }
+    if tools:
+        entry["tool_calls"] = [{"name": name, "args": args} for name, args in tools]
+    return entry
+
+
+def agy_generic(step, content, stamp="2026-12-02T10:01:05Z"):
+    return {
+        "step_index": step,
+        "source": "MODEL",
+        "type": "GENERIC",
+        "status": "DONE",
+        "created_at": stamp,
+        "content": content,
+    }
+
+
+def agy_checkpoint(step, fresh=2000, cache=98000, out=1500, stamp="2026-12-02T10:05:00Z"):
+    return {
+        "step_index": step,
+        "source": "SYSTEM",
+        "type": "CHECKPOINT",
+        "status": "DONE",
+        "created_at": stamp,
+        "input_tokens": fresh,
+        "cache_read_tokens": cache,
+        "output_tokens": out,
+        "content": "# Resuming from a compaction",
+    }
 
 
 class Folder:
@@ -195,7 +249,7 @@ class SessionTest(unittest.TestCase):
     def test_finds_a_session_under_the_config_folder(self):
         self.assertEqual(usage.find_transcript("abc", self.folder.root), self.main)
         self.assertIsNone(usage.find_transcript("nope", self.folder.root))
-        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.folder.root)}):
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.folder.root), "ANTIGRAVITY_CONVERSATION_ID": "", "ANTIGRAVITY_AGENT": ""}):
             self.assertEqual(usage.find_transcript("abc"), self.main)
 
     def test_a_message_in_two_transcripts_counts_once(self):
@@ -211,11 +265,12 @@ class SessionTest(unittest.TestCase):
 
     def test_command_line(self):
         out = io.StringIO()
-        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.folder.root)}), contextlib.redirect_stdout(out):
+        env = {"CLAUDE_CONFIG_DIR": str(self.folder.root), "ANTIGRAVITY_CONVERSATION_ID": "", "ANTIGRAVITY_AGENT": "", "ANTIGRAVITY_APP_DATA_DIR": str(self.folder.root / "empty")}
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
             self.assertEqual(usage.main(["--session", "abc"]), 0)
         self.assertIn("total", out.getvalue())
         err = io.StringIO()
-        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.folder.root)}), contextlib.redirect_stderr(err):
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stderr(err):
             self.assertEqual(usage.main(["--session", "missing"]), 2)
         self.assertIn("No transcript found for missing", err.getvalue())
 
@@ -228,13 +283,132 @@ class SessionTest(unittest.TestCase):
 
     def test_session_defaults_to_the_one_running_the_script(self):
         out = io.StringIO()
-        env = {"CLAUDE_CONFIG_DIR": str(self.folder.root), "CLAUDE_CODE_SESSION_ID": "abc"}
+        env = {"CLAUDE_CONFIG_DIR": str(self.folder.root), "CLAUDE_CODE_SESSION_ID": "abc", "ANTIGRAVITY_CONVERSATION_ID": ""}
         with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
             self.assertEqual(usage.main(["--totals"]), 0)
         self.assertTrue(out.getvalue().startswith("input "))
-        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": ""}), contextlib.redirect_stderr(io.StringIO()):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "", "ANTIGRAVITY_CONVERSATION_ID": ""}), contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
                 usage.main([])
+
+
+class AntigravityTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = Folder(self)
+        self.sub1_id = "sub11111-0000-0000-0000-000000000001"
+        self.sub2_id = "sub22222-0000-0000-0000-000000000002"
+        self.main_id = "abcd1234-0000-0000-0000-000000000000"
+        sub1_compact = self.folder.write(
+            f"brain/{self.sub1_id}/.system_generated/logs/transcript.jsonl",
+            [agy_turn(1, fresh=999)],
+        )
+        self.sub1_full = self.folder.write(
+            f"brain/{self.sub1_id}/.system_generated/logs/transcript_full.jsonl",
+            [
+                {
+                    "step_index": 0,
+                    "source": "SYSTEM",
+                    "type": "SYSTEM_MESSAGE",
+                    "status": "DONE",
+                    "created_at": "2026-12-02T10:02:00Z",
+                    "content": "<SYSTEM_MESSAGE>\n[Message] sender=main content=Run parser tests\n</SYSTEM_MESSAGE>",
+                },
+                agy_turn(1, fresh=20_000, cache=100_000, out=500, model="gemini-4-hydrogen-medium", tools=[("run_command", {})]),
+                agy_generic(2, "x" * 12_000),
+                agy_checkpoint(3, fresh=1_000, cache=99_000, out=1_000),
+                agy_turn(4, fresh=25_000, cache=0, out=300, model="gemini-4-hydrogen-medium"),
+            ],
+        )
+        # Child discovered via conversation_summaries.db (such as a workflow/swarm child).
+        self.sub2_full = self.folder.write(
+            f"brain/{self.sub2_id}/.system_generated/logs/transcript_full.jsonl",
+            [
+                agy_turn(1, fresh=5_000, cache=10_000, out=200, model="gemini-4-hydrogen-low"),
+            ],
+        )
+        sub1_result = (
+            "Created the following subagent:\n"
+            + json.dumps({"conversationId": self.sub1_id, "logAbsoluteUri": f"file://{sub1_compact}"})
+            + "\nThe subagent will send you a message when it has completed."
+        )
+        self.main = self.folder.write(
+            f"brain/{self.main_id}/.system_generated/logs/transcript_full.jsonl",
+            [
+                agy_user(0, "Fix the parser tests", stamp="2026-12-02T10:00:00Z"),
+                agy_turn(
+                    1,
+                    fresh=30_000,
+                    cache=0,
+                    out=400,
+                    tools=[("read_file", {}), ("invoke_subagent", {"TypeName": '"worker"', "Role": '"Parser Fixer"'})],
+                    stamp="2026-12-02T10:01:00Z",
+                ),
+                agy_generic(2, "a" * 500),
+                agy_generic(3, sub1_result),
+                agy_turn(4, fresh=10_000, cache=30_000, out=200, stamp="2026-12-02T12:00:00Z"),
+            ],
+        )
+        db = self.folder.root / "conversation_summaries.db"
+        con = sqlite3.connect(db)
+        con.execute(
+            "CREATE TABLE conversation_summaries (conversation_id text, title text, agent_name text, parent_conversation_id text)"
+        )
+        con.execute(
+            "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)",
+            (self.sub2_id, "Workflow worker", "research", self.main_id),
+        )
+        con.commit()
+        con.close()
+
+    def test_reads_antigravity_thread_tokens_checkpoints_and_tools(self):
+        thread = usage.read_thread(self.sub1_full)
+        self.assertEqual(thread.turns, 2)
+        self.assertEqual(thread.contexts, [120_000, 25_000])
+        self.assertEqual(thread.taken_in, 245_000)  # 120k + 25k + 100k checkpoint
+        self.assertEqual(thread.output, 1_800)  # 500 + 300 + 1000 checkpoint
+        self.assertEqual(thread.compactions, 1)
+        self.assertEqual(thread.tool_chars, {"run_command": 12_000})
+        self.assertEqual(thread.big_chars, 12_000)
+        self.assertEqual(thread.label, "Run parser tests")
+
+    def test_reads_antigravity_session_and_subagents(self):
+        main, subs = usage.read_session(self.main)
+        self.assertEqual(main.label, "main thread")
+        self.assertEqual(main.taken_in, 70_000)
+        self.assertEqual(len(subs), 2)
+        worker = next(s for s in subs if s.agent_type == "worker")
+        self.assertEqual((worker.label, worker.compactions, worker.taken_in), ("Parser Fixer", 1, 245_000))
+        research = next(s for s in subs if s.agent_type == "research")
+        self.assertEqual((research.label, research.taken_in), ("Workflow worker", 15_000))
+
+    def test_finds_antigravity_transcript_by_full_id_and_prefix(self):
+        self.assertEqual(usage.find_antigravity_transcript(self.main_id, [self.folder.root]), self.main)
+        self.assertEqual(usage.find_antigravity_transcript("abcd1234", [self.folder.root]), self.main)
+        self.assertEqual(usage.find_transcript("abcd1234", self.folder.root), self.main)
+        self.folder.write("brain/abcd9999/.system_generated/logs/transcript.jsonl", [agy_turn(1, fresh=1)])
+        with self.assertRaises(ValueError):
+            usage.find_antigravity_transcript("abcd", [self.folder.root])
+
+    def test_cli_defaults_to_antigravity_conversation_id_and_formats_session_id(self):
+        out = io.StringIO()
+        env = {
+            "CLAUDE_CODE_SESSION_ID": "",
+            "ANTIGRAVITY_CONVERSATION_ID": self.main_id,
+            "ANTIGRAVITY_APP_DATA_DIR": str(self.folder.root),
+            "ANTIGRAVITY_AGENT": "1",
+        }
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
+            self.assertEqual(usage.main([]), 0)
+        text = out.getvalue()
+        self.assertIn("Session abcd1234: 2026-12-02 10:00 to 2026-12-02 12:00 UTC, 2.0 h", text)
+        self.assertIn("2 subagents", text)
+        self.assertIn("worker: Parser Fixer", text)
+        self.assertIn("research: Workflow worker", text)
+
+        totals_out = io.StringIO()
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(totals_out):
+            self.assertEqual(usage.main(["--totals"]), 0)
+        self.assertEqual(totals_out.getvalue(), "input 330000\noutput 2600\n")
 
 
 class FormatTest(unittest.TestCase):

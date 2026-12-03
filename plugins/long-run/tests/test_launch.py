@@ -1,9 +1,12 @@
 """Tests for skills/start/scripts/launch.py: the goal it reads from a plan, the
-launch options it repeats, and the command it builds. Nothing here starts Claude Code."""
+launch options it repeats, and the commands it builds for Claude Code and
+Antigravity. Nothing here starts Claude Code or Antigravity."""
 
 import contextlib
 import importlib.util
 import io
+import json
+import os
 import sys
 import tempfile
 import unittest
@@ -26,6 +29,13 @@ none
 
 ## Journal
 """
+
+CLEAN_ENV = {
+    "CLAUDE_CODE_SESSION_ID": "",
+    "CLAUDE_PID": "",
+    "ANTIGRAVITY_AGENT": "",
+    "ANTIGRAVITY_CONVERSATION_ID": "",
+}
 
 
 class GoalTest(unittest.TestCase):
@@ -80,6 +90,34 @@ class KeptOptionsTest(unittest.TestCase):
         self.assertEqual(launch.kept_options(argv, drop={"--model", "--effort"}), ["--tools", "Read", "Bash"])
 
 
+class KeptAgyOptionsTest(unittest.TestCase):
+    def test_keeps_what_decides_what_an_agy_session_may_do(self):
+        argv = [
+            "agy", "--mode", "auto", "--sandbox", "--dangerously-skip-permissions",
+            "--add-dir", "/a", "--add-dir=/b", "--project", "p1", "--agent", "coder", "--settings", "s.json",
+        ]
+        self.assertEqual(launch.kept_agy_options(argv), argv[1:])
+
+    def test_leaves_out_one_launch_agy_options(self):
+        argv = [
+            "agy", "-c", "--continue", "-r", "abc", "--conversation", "xyz", "-p", "hi",
+            "--output-format", "json", "--disable-slash-commands", "--remote-agent", "--remote-control",
+            "--mode", "accept-edits", "--log-file", "/tmp/x.log",
+        ]
+        self.assertEqual(launch.kept_agy_options(argv), ["--mode", "accept-edits"])
+
+    def test_resolves_relative_paths_and_leaves_inline_json(self):
+        argv = ["agy", "--add-dir", "../lib", "--settings=s.json", "--settings", '{"toolPermission":"auto"}']
+        self.assertEqual(
+            launch.kept_agy_options(argv, base=Path("/work")),
+            ["--add-dir", "/work/../lib", "--settings=/work/s.json", "--settings", '{"toolPermission":"auto"}'],
+        )
+
+    def test_drops_overridden_model_and_effort_and_stops_at_separator(self):
+        argv = ["agy", "--model", "gemini-4-hydrogen-low", "--effort=low", "--sandbox", "--", "--dangerously-skip-permissions"]
+        self.assertEqual(launch.kept_agy_options(argv, drop={"--model", "--effort"}), ["--sandbox"])
+
+
 class BuildTest(unittest.TestCase):
     def test_command(self):
         plan = Path(".long-run/fix-1a2b3c4d.md")
@@ -114,9 +152,11 @@ class BuildTest(unittest.TestCase):
             return mock.Mock(returncode=0, stdout=stdout, stderr="")
 
         out = io.StringIO()
-        with mock.patch.object(launch, "own_command_line", return_value=caller), mock.patch.object(
-            launch.subprocess, "run", side_effect=fake_run
-        ), mock.patch.object(launch.time, "sleep"), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        with mock.patch.dict(os.environ, CLEAN_ENV), mock.patch.object(
+            launch, "own_command_line", return_value=caller
+        ), mock.patch.object(launch.subprocess, "run", side_effect=fake_run), mock.patch.object(
+            launch.time, "sleep"
+        ), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = launch.main([str(self.plan), *args])
         return code, out.getvalue(), calls
 
@@ -154,6 +194,165 @@ class BuildTest(unittest.TestCase):
         with contextlib.redirect_stderr(err):
             self.assertEqual(launch.main(["/nonexistent/plan.md", "--dry-run"]), 2)
         self.assertIn("Can't start the run", err.getvalue())
+
+
+class AntigravityLaunchTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.plan = Path(self.folder.name) / "fix.md"
+        self.plan.write_text(PLAN, encoding="utf-8")
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_detect_runtime(self):
+        with mock.patch.dict(os.environ, {**CLEAN_ENV, "ANTIGRAVITY_CONVERSATION_ID": "abc"}):
+            self.assertEqual(launch.detect_runtime("auto"), "antigravity")
+            self.assertEqual(launch.detect_runtime("claude"), "claude")
+        with mock.patch.dict(os.environ, {**CLEAN_ENV, "CLAUDE_CODE_SESSION_ID": "abc", "ANTIGRAVITY_AGENT": "1"}):
+            self.assertEqual(launch.detect_runtime("auto"), "claude")
+        with mock.patch.dict(os.environ, CLEAN_ENV):
+            self.assertEqual(launch.detect_runtime("auto"), "claude")
+            self.assertEqual(launch.detect_runtime("antigravity"), "antigravity")
+
+    def test_agy_command_line_walks_proc_ancestors(self):
+        proc = Path(self.folder.name) / "proc"
+        # child 200 (bash) -> parent 100 (agy)
+        (proc / "200").mkdir(parents=True)
+        (proc / "200" / "cmdline").write_bytes(b"bash\0-c\0python3 launch.py\0")
+        (proc / "200" / "stat").write_text("200 (bash (sub)) S 100 100 100 0\n")
+        (proc / "100").mkdir(parents=True)
+        (proc / "100" / "cmdline").write_bytes(b"/usr/local/bin/agy\0--mode\0auto\0")
+        (proc / "100" / "stat").write_text("100 (agy) S 1 1 1 0\n")
+        work = Path(self.folder.name) / "work"
+        work.mkdir()
+        os.symlink(work, proc / "100" / "cwd")
+        found = launch.agy_command_line(start_pid=200, proc_root=proc)
+        self.assertEqual(found, (["/usr/local/bin/agy", "--mode", "auto"], work))
+        # No agy ancestor returns None.
+        (proc / "100" / "cmdline").write_bytes(b"zsh\0")
+        self.assertIsNone(launch.agy_command_line(start_pid=200, proc_root=proc))
+
+    def test_agy_env_strips_parent_session_and_sets_compaction(self):
+        env = launch.agy_env({
+            "PATH": "/bin",
+            "ANTIGRAVITY_CONVERSATION_ID": "parent",
+            "ANTIGRAVITY_LS_ADDRESS": "localhost:9999",
+            "ANTIGRAVITY_CSRF_TOKEN": "tok",
+            "ANTIGRAVITY_AGENT": "1",
+            "AGY_CLI_AUTO_COMPACT_OVERRIDE": "500000",
+        })
+        self.assertEqual(env["PATH"], "/bin")
+        self.assertEqual(env["AGY_CLI_AUTO_COMPACT_OVERRIDE"], "100000")
+        for key in ("ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_AGENT"):
+            self.assertNotIn(key, env)
+
+    def test_build_antigravity_command(self):
+        command = launch.build_antigravity(
+            self.plan, PLAN, ["agy", "--model", "gemini-4-hydrogen-low", "--mode", "auto"], "gemini-4-neon-high", "high"
+        )
+        self.assertEqual(
+            command[:9],
+            ["agy", "--output-format", "stream-json", "--mode", "auto", "--model", "gemini-4-neon-high", "--effort", "high"],
+        )
+        self.assertEqual(command[9], "-p")
+        self.assertTrue(command[10].startswith("/goal " + launch.goal(PLAN) + "\n\n"))
+        self.assertIn(str(self.plan.resolve()), command[10])
+        self.assertIn(str(launch.USAGE), command[10])
+        self.assertIn("<!-- GOAL_COMPLETE -->", command[10])
+        self.assertNotIn("{plan}", command[10])
+        self.assertNotIn("{usage}", command[10])
+        self.assertTrue(launch.RUN_ANTIGRAVITY.is_file())
+
+    def run_agy_main(self, args, caller, log_lines=(), returncode=None):
+        spawned = []
+
+        def fake_popen(command, **kwargs):
+            spawned.append((command, kwargs))
+            stdout_file = kwargs["stdout"]
+            for line in log_lines:
+                stdout_file.write(line + "\n")
+            stdout_file.flush()
+            proc = mock.Mock(pid=4242, returncode=returncode)
+            proc.poll.return_value = returncode
+            return proc
+
+        out = io.StringIO()
+        env = {**CLEAN_ENV, "ANTIGRAVITY_CONVERSATION_ID": "parent123"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(
+            launch, "agy_command_line", return_value=caller
+        ), mock.patch.object(launch.subprocess, "Popen", side_effect=fake_popen), mock.patch.object(
+            launch.time, "sleep"
+        ), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = launch.main([str(self.plan), *args])
+        return code, out.getvalue(), spawned
+
+    def test_refuses_without_callers_agy_options(self):
+        code, out, spawned = self.run_agy_main([], None)
+        self.assertEqual((code, spawned), (2, []))
+        self.assertIn("--without-launch-options", out)
+
+    def test_dry_run_hides_agy_setting_values(self):
+        caller = (["agy", "--settings", '{"secret": "hunter2"}', "--sandbox"], Path("/start"))
+        code, out, spawned = self.run_agy_main(["--dry-run"], caller)
+        self.assertEqual((code, spawned), (0, []))
+        self.assertIn("AGY_CLI_AUTO_COMPACT_OVERRIDE=100000", out)
+        self.assertIn("--sandbox, --settings", out)
+        self.assertNotIn("hunter2", out)
+
+    def test_starts_detached_agy_and_confirms_goal(self):
+        init_line = json.dumps({
+            "event": "init",
+            "conversation_id": "12345678-aaaa-bbbb-cccc-1234567890ab",
+            "init": {"permission_mode": "request-review", "expanded_commands": [{"name": "goal", "type": "system"}]},
+        })
+        code, out, spawned = self.run_agy_main([], (["agy", "--mode", "auto"], Path("/start")), [init_line])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(spawned), 1)
+        cmd, kwargs = spawned[0]
+        self.assertEqual(cmd[:3], ["agy", "--output-format", "stream-json"])
+        self.assertTrue(kwargs["start_new_session"])
+        self.assertEqual(kwargs["env"]["AGY_CLI_AUTO_COMPACT_OVERRIDE"], "100000")
+        self.assertEqual(self.plan.with_suffix(".pid").read_text().strip(), "4242")
+        self.assertIn("12345678-aaaa-bbbb-cccc-1234567890ab", out)
+        self.assertIn("took the condition", out)
+        self.assertIn("soft-denied", out)
+
+    def test_reports_when_goal_did_not_expand(self):
+        init_line = json.dumps({
+            "event": "init",
+            "conversation_id": "12345678-aaaa-bbbb-cccc-1234567890ab",
+            "init": {"permission_mode": "always-proceed", "expanded_commands": []},
+        })
+        code, out, _ = self.run_agy_main(["--without-launch-options"], None, [init_line])
+        self.assertEqual(code, 3)
+        self.assertIn("disableSlashCommands", out)
+
+    def test_reports_early_exit_as_not_started(self):
+        code, out, _ = self.run_agy_main(["--without-launch-options"], None, ["error: bad flag"], returncode=2)
+        self.assertEqual(code, 2)
+        self.assertIn("bad flag", out)
+
+
+class DualPlatformConsistencyTest(unittest.TestCase):
+    PLUGIN = Path(__file__).resolve().parents[1]
+
+    @staticmethod
+    def body(path: Path) -> str:
+        text = path.read_text(encoding="utf-8")
+        _, _, rest = text.split("---\n", 2)
+        return rest.strip()
+
+    def test_worker_prompt_bodies_stay_in_sync(self):
+        agy_worker = self.PLUGIN / "agents" / "worker.md"
+        claude_worker = self.PLUGIN / ".claude-plugin" / "agents" / "worker.md"
+        self.assertEqual(self.body(agy_worker), self.body(claude_worker))
+
+    def test_plugin_manifest_versions_stay_in_sync(self):
+        claude = json.loads((self.PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        agy = json.loads((self.PLUGIN / ".antigravity-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(claude["name"], agy["name"])
+        self.assertEqual(claude["version"], agy["version"])
 
 
 if __name__ == "__main__":

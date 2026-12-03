@@ -5,5 +5,8 @@
   "author": {
     "name": "astrosteveo"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "agents": [
+    "./.claude-plugin/agents/worker.md"
+  ]
 }

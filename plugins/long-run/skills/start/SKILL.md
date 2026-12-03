@@ -1,36 +1,51 @@
 ---
 name: start
-description: "Sets up a long run and starts it: a background Claude Code session that works toward one goal for hours or days, kept working by Claude Code's /goal, with as few tokens as it can. It compacts at 100k tokens and hands each step to a long-run:worker subagent. Use when the user types /long-run:start, optionally with the goal."
+description: "Sets up a long run and starts it: a background Claude Code or Antigravity session that works toward one goal for hours or days, kept working by /goal, with as few tokens as it can. It compacts at 100k tokens and hands each step to a worker subagent. Use when the user types /long-run:start, optionally with the goal."
 disable-model-invocation: true
 argument-hint: "[goal]"
 ---
 
 # Start a long run
 
-This skill sets up a long run and starts it in a background Claude Code session. Claude Code's `/goal` keeps that session working until a separate check finds the goal's condition met. The run compacts at 100k tokens, hands each step to a `long-run:worker` subagent that compacts at 100k tokens too, and keeps a journal in its plan file. Its instructions are in `${CLAUDE_SKILL_DIR}/run.md`, which the launch adds to its system prompt.
+This skill sets up a long run and starts it in a background Claude Code or Antigravity session. `/goal` keeps that session working until the goal's condition holds. The run compacts at 100k tokens, hands each step to a worker subagent (`long-run:worker` in Claude Code, `worker` in Antigravity), and keeps a journal in its plan file. Its instructions are in `run.md` (Claude Code) or `run-antigravity.md` (Antigravity), both beside this `SKILL.md`.
 
-1. Agree on the goal with the user. Start from $ARGUMENTS if it's given. Settle:
+1. Agree on the goal with the user. Start from the text after `/long-run:start` (`$ARGUMENTS` in Claude Code) if it's given. Settle:
    - the condition that ends the run, which a separate reader can confirm from the conversation, best of all with a command whose output shows it, such as a test that passes
    - limits the user wants, if any: hours, steps or tokens. A token limit counts the tokens the run's transcripts record: its input, its output, or both, so agree which. `/goal`'s own checks aren't in the transcripts, so the real total is somewhat higher.
-   - what a worker must not do without the user, beyond what the repository's rules and the user's CLAUDE.md already say
-2. Name the run with a short word for the task and the first 8 characters of ${CLAUDE_SESSION_ID}, such as `fix-tests-1a2b3c4d`. No file in `.long-run/` may have the name already: another run may still use it, so add `-2`, `-3` and so on. Write `.long-run/<name>.md` in the project folder from the template below. In a git repository, add `.long-run/` to the file that `git rev-parse --git-path info/exclude` names, and check with `git check-ignore` that the plan is ignored.
-3. Check that the run can compact. Tell the user, and don't start the run, if:
-   - `claude --version` is older than 2.1.307
-   - `printenv DISABLE_COMPACT DISABLE_AUTO_COMPACT` prints a value, or `autoCompactEnabled` is `false` in `settings.json` in `$CLAUDE_CONFIG_DIR` (`~/.claude` when it's unset), in `.claude/settings.json` or `.claude/settings.local.json`, or in a `--settings` file or JSON in this session's command line (`tr '\0' ' ' < /proc/$CLAUDE_PID/cmdline`): nothing compacts then
-   - `printenv CLAUDE_CODE_AUTO_COMPACT_WINDOW` prints a value other than 100000 or 100k, which may set the window instead
-4. Start the run:
+   - what a worker must not do without the user, beyond what the repository's rules and the user's instructions already say
+2. Name the run with a short word for the task and the first 8 characters of this session's id (`${CLAUDE_SESSION_ID}` in Claude Code, `$ANTIGRAVITY_CONVERSATION_ID` in Antigravity), such as `fix-tests-1a2b3c4d`. No file in `.long-run/` may have the name already: another run may still use it, so add `-2`, `-3` and so on. Write `.long-run/<name>.md` in the project folder from the template below. In a git repository, add `.long-run/` to the file that `git rev-parse --git-path info/exclude` names, and check with `git check-ignore` that the plan is ignored.
+3. Check that the run can compact and run `/goal`. Tell the user, and don't start the run, if:
+   - **In Claude Code**:
+     - `claude --version` is older than 2.1.307
+     - `printenv DISABLE_COMPACT DISABLE_AUTO_COMPACT` prints a value, or `autoCompactEnabled` is `false` in `settings.json` in `$CLAUDE_CONFIG_DIR` (`~/.claude` when it's unset), in `.claude/settings.json` or `.claude/settings.local.json`, or in a `--settings` file or JSON in this session's command line (`tr '\0' ' ' < /proc/$CLAUDE_PID/cmdline`): nothing compacts then
+     - `printenv CLAUDE_CODE_AUTO_COMPACT_WINDOW` prints a value other than 100000 or 100k, which may set the window instead
+   - **In Antigravity**:
+     - `agy --version` is older than 1.5.15 (`AGY_CLI_AUTO_COMPACT_OVERRIDE` needs 1.5.15 or later)
+     - `disableSlashCommands` is `true` in `~/.gemini/antigravity-cli/settings.json` (which disables `/goal` in print mode)
+4. Start the run with `scripts/launch.py` in this skill's directory:
+   - In Claude Code:
 
-   ```
-   python3 "${CLAUDE_SKILL_DIR}/scripts/launch.py" .long-run/<name>.md --model <your model ID> --effort ${CLAUDE_EFFORT}
-   ```
+     ```
+     python3 "${CLAUDE_SKILL_DIR}/scripts/launch.py" .long-run/<name>.md --model <your model ID> --effort ${CLAUDE_EFFORT}
+     ```
 
-   It starts `claude --bg` in this folder with `/goal <the plan's goal>` as its first prompt, compaction at 100k tokens, and the launch options of this session that decide what a session may do, such as `--plugin-dir`, `--settings`, `--permission-mode` and `--disallowedTools`. Then it waits until the run's `/goal` takes the condition. Leave out `--effort` if ${CLAUDE_EFFORT} is empty.
+     Leave out `--effort` if `${CLAUDE_EFFORT}` is empty.
+   - In Antigravity (using `scripts/launch.py` in the same folder as this `SKILL.md`):
+
+     ```
+     python3 "<skill-dir>/scripts/launch.py" .long-run/<name>.md
+     ```
+
+     Pass `--model <slug>` and/or `--effort <level>` if the user wants a model or effort different from the calling session's defaults (use slugs from `agy models`).
+
+   The script auto-detects Claude Code or Antigravity, starts a background session in this folder with `/goal <the plan's goal>`, compaction at 100k tokens, and the launch options of this session that decide what a session may do, then waits until `/goal` takes the condition.
    - Exit 2: it didn't start the run. Show the user its message. If it couldn't read this session's launch options, ask whether to start the run without them, and only then rerun it with `--without-launch-options`.
-   - Exit 3: the run started, but `/goal` didn't confirm the condition. Show the user the message, and that `claude attach <id>` shows the run.
+   - Exit 3: the run started, but `/goal` didn't confirm the condition. Show the user the message, plus `claude attach <id>` (Claude Code) or the `.long-run/<name>.log` file and `agy -r <id>` (Antigravity).
 5. Tell the user, in a few lines:
-   - the run's name and id, from the script's output
-   - that `claude agents` lists it, `claude attach <id>` opens it, the plan's journal shows each step, and `/long-run:usage <id>` reports its tokens
-   - that a permission prompt in the run waits until they answer it there, so a run that may ask needs a look now and then
+   - the run's name and id (and pid/log path in Antigravity), from the script's output
+   - how to follow and manage it:
+     - **Claude Code**: `claude agents` lists it, `claude attach <id>` opens it, the plan's journal shows each step, and `/long-run:usage <id>` reports its tokens. Note that a permission prompt in the run waits until they answer it in `claude attach`.
+     - **Antigravity**: `agy conversations list` lists it, the plan's journal and `.long-run/<name>.log` show its progress, `/long-run:usage <id>` reports its tokens, `kill <pid>` stops it, and `agy -r <id>` opens it interactively once stopped. Note that headless `agy -p` cannot pause for interactive approval, so any tool not allowed by settings or flags is soft-denied.
 
 Template for `.long-run/<name>.md`:
 
