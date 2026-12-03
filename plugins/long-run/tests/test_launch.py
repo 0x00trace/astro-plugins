@@ -63,6 +63,10 @@ class KeptOptionsTest(unittest.TestCase):
         ]
         self.assertEqual(launch.kept_options(argv), argv[1:])
 
+    def test_keeps_restricted_mode(self):
+        argv = ["claude", "--restricted", "--tools", "Bash"]
+        self.assertEqual(launch.kept_options(argv), argv[1:])
+
     def test_leaves_out_options_of_one_launch_and_the_prompt(self):
         argv = ["claude", "--resume", "abc", "-n", "mine", "--autocompact", "100000", "--add-dir", "../x", "--verbose", "fix it"]
         self.assertEqual(launch.kept_options(argv), ["--add-dir", "../x"])
@@ -97,6 +101,10 @@ class KeptAgyOptionsTest(unittest.TestCase):
             "--add-dir", "/a", "--add-dir=/b", "--project", "p1", "--agent", "coder", "--settings", "s.json",
         ]
         self.assertEqual(launch.kept_agy_options(argv), argv[1:])
+
+    def test_reads_agy_flags_written_with_one_dash(self):
+        argv = ["agy", "-mode=plan", "-sandbox", "-add-dir", "/a", "-p", "hi"]
+        self.assertEqual(launch.kept_agy_options(argv), ["--mode=plan", "--sandbox", "--add-dir", "/a"])
 
     def test_leaves_out_one_launch_agy_options(self):
         argv = [
@@ -197,6 +205,11 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(options, [])
         self.assertEqual(len(notes), 2)
 
+    def test_lean_options_add_no_tools_to_restricted_mode(self):
+        options, notes = launch.lean_options(["--restricted"], [])
+        self.assertEqual(options, ["--strict-mcp-config"])
+        self.assertIn("--restricted", notes[0])
+
     def test_dry_run_lean(self):
         with mock.patch.object(launch, "enabled_plugins", return_value=["gdh@gdh", "long-run@x"]):
             code, out, calls = self.run_main(["--dry-run", "--lean"], (["claude"], Path("/start")))
@@ -211,6 +224,13 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(calls[0][:2], ["claude", "--bg"])
         self.assertEqual(calls[1:], [["claude", "logs", "947ebcf3"]] * 2)
         self.assertIn("took the condition", out)
+
+    def test_reads_the_answer_to_goal_and_not_the_prompt(self):
+        started = "backgrounded · 947ebcf3 · long-run-fix\n"
+        screen = "❯ /goal Goal set appears in this condition\n  ⎿  Goal condition is limited to 4000 characters. Shorten it"
+        code, out, _ = self.run_main(["--without-launch-options"], None, [started, screen])
+        self.assertEqual(code, 3)
+        self.assertIn("Goal condition is limited", out)
 
     def test_reports_a_goal_the_run_refused(self):
         started = "backgrounded · 947ebcf3 · long-run-fix\n"
@@ -357,6 +377,18 @@ class AntigravityLaunchTest(unittest.TestCase):
         code, out, _ = self.run_agy_main(["--without-launch-options"], None, [init_line])
         self.assertEqual(code, 3)
         self.assertIn("disableSlashCommands", out)
+
+    def test_reports_an_error_that_follows_init_in_the_same_read(self):
+        init_line = json.dumps({
+            "event": "init",
+            "conversation_id": "12345678-aaaa-bbbb-cccc-1234567890ab",
+            "init": {"permission_mode": "auto", "expanded_commands": [{"name": "goal", "type": "system"}]},
+        })
+        error_line = json.dumps({"event": "result", "result": {"status": "ERROR", "error": "quota exhausted"}})
+        code, out, _ = self.run_agy_main(["--without-launch-options"], None, [init_line, error_line])
+        self.assertNotEqual(code, 0)
+        self.assertIn("quota exhausted", out)
+        self.assertNotIn("took the condition", out)
 
     def test_reports_early_exit_as_not_started(self):
         code, out, _ = self.run_agy_main(["--without-launch-options"], None, ["error: bad flag"], returncode=2)

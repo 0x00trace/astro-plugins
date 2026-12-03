@@ -17,10 +17,10 @@ Run the report for this session:
 - In Antigravity (using `scripts/usage.py` in the same folder as this `SKILL.md`):
 
   ```
-  python3 "<skill-dir>/scripts/usage.py"
+  python3 "<skill-dir>/scripts/usage.py" --session "$ANTIGRAVITY_CONVERSATION_ID"
   ```
 
-  Without `--session` or `--transcript`, the script reads `$ANTIGRAVITY_CONVERSATION_ID` (or `$CLAUDE_CODE_SESSION_ID`).
+  Without `--session` or `--transcript`, the script reads `$CLAUDE_CODE_SESSION_ID`, or `$ANTIGRAVITY_CONVERSATION_ID` when that is unset.
 
 If the user named another session (`$ARGUMENTS` in Claude Code, or the text after `/long-run:usage` in Antigravity), pass its id with `--session`: the whole id, or the start of it, such as the short id that `claude agents` or `agy conversations list` shows. Or pass a path to its `.jsonl` transcript with `--transcript`.
 

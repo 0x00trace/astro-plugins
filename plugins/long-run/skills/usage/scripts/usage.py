@@ -201,7 +201,8 @@ def read_antigravity_thread(path: Path) -> tuple[Thread, list[dict[str, str]]]:
                 thread.tool_chars[name] += size
                 if size > BIG_OUTPUT:
                     thread.big_chars += size
-                if isinstance(content, str):
+                # Only a subagent launch announces a child; other tools can return such text, as when reading an old log.
+                if isinstance(content, str) and name == "invoke_subagent":
                     launch = extract_subagent_launch(content)
                     if launch:
                         conv_id, log_uri = launch
@@ -424,11 +425,25 @@ def read_antigravity_session(transcript: Path) -> tuple[Thread, list[Thread]]:
     return main, subagents
 
 
+def recorded_session(transcript: Path) -> str:
+    """The sessionId a Claude Code transcript records, or its file name's stem if it records none.
+    With --transcript the file can have any name, so the name alone can't tell a fork's own rows."""
+    with transcript.open(encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(entry, dict) and entry.get("sessionId"):
+                return str(entry["sessionId"])
+    return transcript.stem
+
+
 def read_session(transcript: Path) -> tuple[Thread, list[Thread]]:
     """The main thread and the subagents, for either Claude Code or Antigravity transcripts."""
     if is_antigravity_transcript(transcript):
         return read_antigravity_session(transcript)
-    main = read_claude_thread(transcript, session=transcript.stem)
+    main = read_claude_thread(transcript, session=recorded_session(transcript))
     main.label = "main thread"
     seen = set(main.ids)
     subagents = []
@@ -634,7 +649,7 @@ def main(argv: list[str] | None = None) -> int:
     which.add_argument(
         "--session",
         help="session id; the transcript is found under ~/.claude/projects or ~/.gemini/*/brain. "
-        "Without --session or --transcript, defaults to $ANTIGRAVITY_CONVERSATION_ID or $CLAUDE_CODE_SESSION_ID",
+        "Without --session or --transcript, defaults to $CLAUDE_CODE_SESSION_ID, or $ANTIGRAVITY_CONVERSATION_ID when that is unset",
     )
     which.add_argument("--transcript", type=Path, help="path to the session's .jsonl transcript")
     parser.add_argument("--top", type=int, default=8, help="how many subagents to list (default 8)")

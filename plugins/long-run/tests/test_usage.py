@@ -230,6 +230,11 @@ class SessionTest(unittest.TestCase):
         other = next(s for s in subs if not s.agent_type)
         self.assertEqual(other.label, "Second task")
 
+    def test_a_renamed_transcript_keeps_its_own_rows(self):
+        renamed = self.folder.write("projects/-p/renamed.jsonl", [dict(turn("r1", read=5), requestSessionId="abc", sessionId="abc")])
+        main, _ = usage.read_session(renamed)
+        self.assertEqual(main.taken_in, 5)
+
     def test_report(self):
         main, subs = usage.read_session(self.main)
         text = usage.report(main, subs, session="abc")
@@ -253,7 +258,7 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(usage.find_transcript("abc"), self.main)
 
     def test_a_message_in_two_transcripts_counts_once(self):
-        main, subs = usage.read_session(self.main)
+        _, subs = usage.read_session(self.main)
         second = next(s for s in subs if s.label == "Second task")
         self.assertEqual(second.taken_in, 10_000)
 
@@ -287,9 +292,12 @@ class SessionTest(unittest.TestCase):
         with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
             self.assertEqual(usage.main(["--totals"]), 0)
         self.assertTrue(out.getvalue().startswith("input "))
-        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "", "ANTIGRAVITY_CONVERSATION_ID": ""}), contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(SystemExit):
-                usage.main([])
+        with (
+            mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "", "ANTIGRAVITY_CONVERSATION_ID": ""}),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit),
+        ):
+            usage.main([])
 
 
 class AntigravityTest(unittest.TestCase):
@@ -370,6 +378,18 @@ class AntigravityTest(unittest.TestCase):
         self.assertEqual(thread.tool_chars, {"run_command": 12_000})
         self.assertEqual(thread.big_chars, 12_000)
         self.assertEqual(thread.label, "Run parser tests")
+
+    def test_finds_children_only_in_subagent_launch_results(self):
+        quoted = (
+            "Created the following subagent:\n"
+            + json.dumps({"conversationId": self.sub1_id, "logAbsoluteUri": "file:///x"})
+        )
+        other = self.folder.write(
+            "brain/other/.system_generated/logs/transcript_full.jsonl",
+            [agy_user(0, "Read the old log"), agy_turn(1, fresh=1_000, tools=[("read_file", {})]), agy_generic(2, quoted)],
+        )
+        _, subs = usage.read_session(other)
+        self.assertEqual(subs, [])
 
     def test_reads_antigravity_session_and_subagents(self):
         main, subs = usage.read_session(self.main)

@@ -53,7 +53,7 @@ SEVERAL_VALUES = {
     "--disallowedTools",
     "--disallowed-tools",
 }
-NO_VALUE = {"--strict-mcp-config", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"}
+NO_VALUE = {"--strict-mcp-config", "--restricted", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"}
 # Options whose values can be paths, which the run resolves from another folder.
 PATH_VALUES = {"--settings", "--plugin-dir", "--mcp-config", "--add-dir"}
 
@@ -69,6 +69,8 @@ AGY_ONE_VALUE = {
 }
 AGY_NO_VALUE = {"--dangerously-skip-permissions", "--sandbox"}
 AGY_PATH_VALUES = {"--add-dir", "--settings"}
+# A long agy flag written with one dash, such as -mode=plan or -sandbox.
+AGY_SINGLE_DASH = re.compile(r"-[a-z][a-z-]+(=.*)?", re.DOTALL)
 # The built-in tools of a lean run. Claude Code's default tools and every plugin and MCP server add
 # to what each turn reads: 33k tokens before any work, against 14k for a lean run (measured 2026-12-03).
 LEAN_TOOLS = ("Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent", "TaskStop")
@@ -181,7 +183,10 @@ def kept_agy_options(argv: list[str], drop: set[str] = frozenset(), base: Path |
     relative paths made absolute from base, the folder the command ran in.
 
     Everything else is left out: -p, --resume, --conversation, --output-format and
-    other options that belong to one launch. Nothing after a bare -- counts."""
+    other options that belong to one launch. Nothing after a bare -- counts. agy reads
+    its flags with Go's flag package, which takes -mode as well as --mode, so a long flag
+    with one dash counts as the same flag with two."""
+    argv = argv[:1] + [f"-{part}" if AGY_SINGLE_DASH.fullmatch(part) else part for part in argv[1:]]
     return _filter_options(argv, AGY_ONE_VALUE, set(), AGY_NO_VALUE, AGY_PATH_VALUES, drop, base)
 
 
@@ -230,9 +235,10 @@ def agy_command_line(start_pid: int | None = None, proc_root: Path = Path("/proc
 def wait_for_goal(run_id: str, tries: int = 20, pause: float = 2.0) -> str | None:
     """What the run's screen says about /goal: "set", the error it shows, or None."""
     for _ in range(tries):
-        shown = subprocess.run(["claude", "logs", run_id], capture_output=True, text=True).stdout or ""
+        shown = subprocess.run(["claude", "logs", run_id], check=False, capture_output=True, text=True).stdout or ""
         text = " ".join(ESCAPES.sub(" ", shown).split())
-        if re.search(r"Goal set\b", text):
+        # The prompt is on the screen too; the command's answer follows a ⎿ mark.
+        if re.search(r"⎿\s*Goal set\b", text):
             return "set"
         refused = re.search(r"(Goal condition is limited[^.]*|/goal (?:is )?(?:not available|unavailable)[^.]*)", text)
         if refused:
@@ -257,6 +263,8 @@ def wait_for_agy_goal(
             text = log_path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             pass
+        # A terminal error can follow init in the same read, so read every line first.
+        started: tuple[str, str] | None = None
         for line in text.splitlines():
             line = line.strip()
             if not line or not line.startswith("{"):
@@ -278,13 +286,16 @@ def wait_for_agy_goal(
                     if isinstance(item, dict) and item.get("name")
                 }
                 if "goal" in expanded:
-                    return conv_id, "set", perm_mode, ""
-                return conv_id, "no-goal", perm_mode, "/goal did not expand; check disableSlashCommands"
+                    started = ("set", "")
+                else:
+                    started = ("no-goal", "/goal did not expand; check disableSlashCommands")
             if kind == "result":
                 res = event.get("result") if isinstance(event.get("result"), dict) else {}
                 cid = str(res.get("conversation_id") or conv_id)
                 if res.get("status") == "ERROR":
                     return cid, "error", perm_mode, str(res.get("error") or "run failed")
+        if started:
+            return conv_id, started[0], perm_mode, started[1]
         if proc.poll() is not None:
             detail = " ".join(text.split())[:300] or f"exited with code {proc.returncode}"
             return conv_id, "exited", perm_mode, detail
@@ -319,8 +330,8 @@ def lean_options(
     notes: list[str] = []
     if not keep_mcp and "--strict-mcp-config" not in names:
         options.append("--strict-mcp-config")
-    if "--tools" in names:
-        notes.append("--tools stays as this session set it")
+    if "--tools" in names or "--restricted" in names:
+        notes.append("--tools stays as this session set it, so a --restricted run gets no tool it removed")
     else:
         tools = LEAN_TOOLS + (("Skill",) if keep else ()) + (("ToolSearch",) if keep_mcp else ())
         options += ["--tools", ",".join(tools)]
@@ -394,7 +405,7 @@ def _run_claude(args: argparse.Namespace, plan_text: str) -> int:
         print(f"Lean: {note}.")
     if args.dry_run:
         return 0
-    done = subprocess.run(command, capture_output=True, text=True)
+    done = subprocess.run(command, check=False, capture_output=True, text=True)
     print((done.stdout + done.stderr).strip())
     if done.returncode != 0:
         return done.returncode
@@ -485,7 +496,9 @@ def main(argv: list[str] | None = None) -> int:
         help="with --lean, keep this plugin on too, such as gdh@gdh, and add the Skill tool (repeatable)",
     )
     parser.add_argument(
-        "--keep-mcp", action="store_true", help="with --lean, keep the MCP servers and add the ToolSearch tool"
+        "--keep-mcp",
+        action="store_true",
+        help="with --lean, keep the MCP servers and add the ToolSearch tool; keep a plugin that provides one with --keep-plugin",
     )
     parser.add_argument(
         "--without-launch-options",
