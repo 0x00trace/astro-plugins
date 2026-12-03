@@ -35,7 +35,10 @@ const doneRecords = new Set<string>()
 // Plans read so far, kept until the file changes.
 const plans = new Map<string, { mtimeMs: number; size: number; plan: Plan }>()
 // Each run's state at the last check, by its plan's path, to tell the person when it changes.
-const seen = new Map<string, Run['state']>()
+const seen = new Map<string, { state: Run['state']; name: string; project: string }>()
+// Each session's transcript folder, found once; a miss is looked for again after a minute.
+const sessionDirs = new Map<string, string>()
+const sessionDirMisses = new Map<string, number>()
 let isPrimed = false
 let scanning: Promise<void> | undefined
 let isRunSession = false
@@ -61,9 +64,35 @@ async function planOf($: EngineInterface, path: string, mtimeMs: number, size: n
 }
 
 // The workers a Claude Code run has going: its subagents whose record doesn't say they finished.
+// Where Claude Code keeps a session's transcripts. The folder is named after the project's path,
+// except where the path is long (cut, with a hash) or the host names it: then it is looked for.
+async function sessionDir($: EngineInterface, session: Session, now: number): Promise<string | undefined> {
+  const id = session.sessionId
+  if (id === undefined || configDir === '') return undefined
+  const kept = sessionDirs.get(id)
+  if (kept !== undefined) return kept
+  if (now - (sessionDirMisses.get(id) ?? -Infinity) < 60_000) return undefined
+  const projects = `${configDir}/projects`
+  const guess = `${projects}/${projectFolder(session.cwd ?? cwd)}/${id}`
+  let found = (await $.fs.exists(guess).catch(() => false)) ? guess : undefined
+  if (found === undefined) {
+    for (const folder of (await $.fs.list(projects).catch(() => [])).filter(entry => entry.kind === 'dir')) {
+      const path = `${projects}/${folder.name}/${id}`
+      if (await $.fs.exists(path).catch(() => false)) {
+        found = path
+        break
+      }
+    }
+  }
+  if (found === undefined) sessionDirMisses.set(id, now)
+  else sessionDirs.set(id, found)
+  return found
+}
+
 async function workersOf($: EngineInterface, session: Session, now: number): Promise<Worker[]> {
-  if (session.sessionId === undefined || configDir === '') return []
-  const dir = `${configDir}/projects/${projectFolder(session.cwd ?? cwd)}/${session.sessionId}/subagents`
+  const home = await sessionDir($, session, now)
+  if (home === undefined) return []
+  const dir = `${home}/subagents`
   const entries = await $.fs.list(dir).catch(() => [])
   const logs = new Map(entries.filter(entry => entry.name.endsWith('.jsonl')).map(entry => [entry.name, entry.mtimeMs]))
   // Every record not known to be done whose worker moved lately; there is no cap that could hide a live one.
@@ -82,17 +111,20 @@ async function workersOf($: EngineInterface, session: Session, now: number): Pro
   return found.filter((worker): worker is Worker => worker !== undefined).sort((a, b) => b.activeAt - a.activeAt)
 }
 
-// Whether the process is still the run's agy: a process id the system gave out again belongs to another program.
-const isAgy = (command: string) => command.split(/[\0\s]+/).some(part => /(^|\/)agy$/.test(part))
+// Whether a command line is this run's agy: launch.py passes agy the plan's absolute path, so a
+// process id the system gave out again, to agy or anything else, doesn't pass. An exited process
+// whose parent hasn't reaped it has an empty command line, and doesn't pass either.
+function isRunOf(command: string, name: string) {
+  return /(^|[\/\0\s])agy([\0\s]|$)/.test(command) && command.includes(`/.long-run/${name}.md`)
+}
 
-async function isAlive($: EngineInterface, pid: number): Promise<boolean> {
+async function isAlive($: EngineInterface, pid: number, name: string): Promise<boolean> {
   if (await $.fs.exists('/proc/self').catch(() => false)) {
-    if (!(await $.fs.exists(`/proc/${pid}`).catch(() => false))) return false
     const command = await $.fs.read(`/proc/${pid}/cmdline`).catch(() => '')
-    return command === '' || isAgy(command)
+    return isRunOf(command, name)
   }
   const ran = await $.process.run(['ps', '-p', String(pid), '-o', 'command=']).catch(() => undefined)
-  return ran !== undefined && ran.exitCode === 0 && isAgy(ran.stdout.trim())
+  return ran !== undefined && ran.exitCode === 0 && isRunOf(ran.stdout, name)
 }
 
 // A run to look at: its plan, and the Antigravity process file beside it.
@@ -101,6 +133,8 @@ type Candidate = { name: string; project: string; path: string; mtimeMs: number;
 type Scan = { runs: Run[]; isKnown: boolean; checkedAt: number }
 
 async function scan($: EngineInterface): Promise<Scan> {
+  // /cd, a host's directory change or a worktree move change the folder after the session started.
+  cwd = await $.session.root().catch(() => cwd)
   const now = await $.clock.now()
   const dir = `${cwd}/.long-run`
   const files = (await $.fs.list(dir).catch(() => [])).filter(file => file.kind === 'file')
@@ -112,7 +146,8 @@ async function scan($: EngineInterface): Promise<Scan> {
       isRunSession = own?.kind === 'background' && (own.name ?? '').startsWith('long-run-')
     }
   }
-  const runSessions = (fresh ?? lastSessions ?? []).filter(
+  const listed = fresh ?? lastSessions
+  const runSessions = (listed ?? []).filter(
     one => one.kind === 'background' && (one.name ?? '').startsWith('long-run-') && one.cwd !== undefined,
   )
 
@@ -163,10 +198,11 @@ async function scan($: EngineInterface): Promise<Scan> {
           ...(session.startedAt === undefined ? {} : { startedAt: session.startedAt }),
         }
       }
+      if (found.pidFile === undefined && listed === undefined) return { ...run, state: 'unknown' }
       if (found.pidFile !== undefined) {
         const pid = Number.parseInt((await $.fs.read(`${dir}/${found.name}.pid`).catch(() => '')).trim(), 10)
         if (Number.isInteger(pid) && pid > 0) {
-          const alive = await isAlive($, pid)
+          const alive = await isAlive($, pid, found.name)
           // launch.py writes the file as it starts the process.
           return { ...run, runtime: 'antigravity', pid, state: alive ? 'working' : 'ended', startedAt: found.pidFile.mtimeMs }
         }
@@ -207,21 +243,32 @@ function lastEntry(run: Run) {
   return run.journal[run.journal.length - 1]
 }
 
+function toldStop($: EngineInterface, name: string, state: Run['state'], last: string | undefined) {
+  const text = `${name} ${state === 'ended' ? 'ended' : LABEL[state]}${last === undefined ? '.' : `: ${last}`}`
+  $.ui.toast(text, { timeoutMs: 15_000 })
+  void $.ui.notify(text, { title: 'long-run' }).catch(() => undefined)
+}
+
 // Tells the person when a run starts, needs them or stops. The first check after a start or a
 // reload only records what it finds, and opens the pane when a run is going. Every run's state is
-// recorded, the ones the scope hides too; a check where `claude agents` failed changes nothing.
+// recorded, the ones the scope hides too. Where `claude agents` failed, only Antigravity runs,
+// whose process is checked apart from it, change.
 function announce($: EngineInterface, found: Scan) {
-  if (!found.isKnown) return
-  const shows = (run: Run) => scopeNow === 'all' || run.project === cwd
+  const shows = (run: { project: string }) => scopeNow === 'all' || run.project === cwd
+  const counts = (run: Run) => found.isKnown || run.runtime === 'antigravity'
   if (!isPrimed) {
-    for (const run of found.runs) seen.set(run.plan, run.state)
+    if (!found.isKnown) return
+    for (const run of found.runs) seen.set(run.plan, { state: run.state, name: run.name, project: run.project })
     isPrimed = true
     if (!isRunSession && found.runs.some(run => shows(run) && LIVE.has(run.state))) void openPane($).catch(() => undefined)
     return
   }
+  const present = new Set<string>()
   for (const run of found.runs) {
-    const before = seen.get(run.plan)
-    seen.set(run.plan, run.state)
+    present.add(run.plan)
+    if (!counts(run)) continue
+    const before = seen.get(run.plan)?.state
+    seen.set(run.plan, { state: run.state, name: run.name, project: run.project })
     if (before === run.state || isRunSession || !shows(run)) continue
     const wasLive = before !== undefined && LIVE.has(before)
     if (LIVE.has(run.state) && !wasLive) void openPane($).catch(() => undefined)
@@ -233,11 +280,15 @@ function announce($: EngineInterface, found: Scan) {
       $.ui.toast(text, { timeoutMs: 15_000 })
       void $.ui.notify(text, { title: 'long-run' }).catch(() => undefined)
     } else if (wasLive && !LIVE.has(run.state)) {
-      const last = lastEntry(run)
-      const text = `${run.name} ${run.state === 'ended' ? 'ended' : LABEL[run.state]}${last === undefined ? '.' : `: ${last}`}`
-      $.ui.toast(text, { timeoutMs: 15_000 })
-      void $.ui.notify(text, { title: 'long-run' }).catch(() => undefined)
+      toldStop($, run.name, run.state, lastEntry(run))
     }
+  }
+  // A run that `claude agents` no longer lists, such as one `claude rm` removed, has ended.
+  if (!found.isKnown) return
+  for (const [plan, was] of seen) {
+    if (present.has(plan)) continue
+    seen.delete(plan)
+    if (LIVE.has(was.state) && !isRunSession && shows(was)) toldStop($, was.name, 'ended', undefined)
   }
 }
 
@@ -336,6 +387,7 @@ export const register: Register = on => {
     const listed = order(inScope(snap.runs, which)).shown
     const live = listed.filter(run => LIVE.has(run.state))
     const blocked = live.filter(run => run.state === 'blocked').length
+    const unknown = listed.filter(run => run.state === 'unknown').length
 
     const run = shown.kind === 'run' ? snap.runs.find(one => one.plan === shown.plan) : undefined
     if (run !== undefined) {
@@ -408,6 +460,7 @@ export const register: Register = on => {
     const summary = [
       live.length - blocked > 0 ? `${live.length - blocked} working` : undefined,
       blocked > 0 ? `${blocked} ${blocked === 1 ? 'needs' : 'need'} you` : undefined,
+      unknown > 0 ? `${unknown} unknown` : undefined,
       snap.checkedAt === 0 ? 'checking…' : undefined,
     ].filter(Boolean)
     const older = snap.older[which]

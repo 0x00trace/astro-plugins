@@ -28,6 +28,9 @@ nothing beyond the repository's rules
 - Step 2: fix the lexer — Opus high — 1 left
 `
 
+// What /proc holds for the Antigravity run's process: agy, given the plan's absolute path.
+const AGY_CMDLINE = 'agy\0--output-format\0stream-json\0-p\0/goal port it ... /p/.long-run/agy-run-12345678.md ...\0'
+
 const PANE = {
   plugin: 'long-run',
   component: 'Pane',
@@ -51,6 +54,8 @@ type World = {
   // Files whose read fails.
   unreadable: Set<string>
   files: Record<string, { text: string; mtimeMs: number }>
+  // The session's project folder, as /cd may change it.
+  root: string
   own?: string
   toasts: string[]
   notes: string[]
@@ -73,9 +78,10 @@ function world(on: On, sessions: object[], own = 'own-session'): World {
       text: JSON.stringify({ agentType: 'long-run:worker', description: 'Step 2: fix the lexer', finished: true }),
       mtimeMs: NOW - 20 * MIN,
     },
-    '/proc/4242/cmdline': { text: 'agy\0--output-format\0stream-json\0', mtimeMs: NOW },
+    '/proc/4242/cmdline': { text: AGY_CMDLINE, mtimeMs: NOW },
   }
-  const w: World = { sessions, own, toasts: [], notes: [], opened: [], agentsFail: false, agentsCalls: 0, unreadable: new Set(), files }
+  const w: World = { sessions, own, toasts: [], notes: [], opened: [], agentsFail: false, agentsCalls: 0, unreadable: new Set(), files, root: '/p' }
+  on('session.root', () => ({ value: w.root }))
   mock.clock(on, { now: NOW })
   mock.store(on)
   on('env.get', (_, e) => ({ value: ({ HOME: '/home/u' } as Record<string, string>)[e.name] }))
@@ -103,7 +109,9 @@ function world(on: On, sessions: object[], own = 'own-session'): World {
     }
     return { value: { ...ran, exitCode: 1, stdout: '' } }
   })
-  on('fs.exists', (_, e) => ({ value: e.path === '/proc/self' || e.path === '/proc/4242' }))
+  on('fs.exists', (_, e) => ({
+    value: e.path === '/proc/self' || Object.keys(files).some(path => path === e.path || path.startsWith(`${e.path}/`)),
+  }))
   on('fs.read', (_, e) => {
     if (w.unreadable.has(e.path)) throw new Error('EACCES')
     const found = files[e.path]
@@ -118,14 +126,22 @@ function world(on: On, sessions: object[], own = 'own-session'): World {
   on('fs.list', (_, e) => {
     const folder = `${e.path}/`
     const inside = Object.entries(files).filter(([path]) => path.startsWith(folder) && !path.slice(folder.length).includes('/'))
+    const dirs = new Set(
+      Object.keys(files)
+        .filter(path => path.startsWith(folder) && path.slice(folder.length).includes('/'))
+        .map(path => path.slice(folder.length).split('/')[0] ?? ''),
+    )
     return {
-      value: inside.map(([path, one]) => ({
-        name: path.slice(folder.length),
-        kind: 'file' as const,
-        size: one.text.length,
-        mtimeMs: one.mtimeMs,
-        isLink: false,
-      })),
+      value: [
+        ...inside.map(([path, one]) => ({
+          name: path.slice(folder.length),
+          kind: 'file' as const,
+          size: one.text.length,
+          mtimeMs: one.mtimeMs,
+          isLink: false,
+        })),
+        ...[...dirs].map(name => ({ name, kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false })),
+      ],
     }
   })
   return w
@@ -360,12 +376,66 @@ test('a plan that could not be read is read again', async ($, on) => {
   await ui.unmount()
 })
 
-test('a process id that another program now holds is not the Antigravity run', async ($, on) => {
+test('a process id that another program, or another agy, now holds is not the Antigravity run', async ($, on) => {
   const w = world(on, [])
-  w.files['/proc/4242/cmdline'] = { text: 'python3\0server.py\0', mtimeMs: NOW }
+  await start($)
+  for (const text of ['python3\0server.py\0', 'agy\0-p\0/goal ... /p/.long-run/another-run.md\0', '']) {
+    w.files['/proc/4242/cmdline'] = { text, mtimeMs: NOW }
+    await $.command.run(OPEN)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ type: 'Button', text: /agy-run/ }))?.text).toBe('agy-run-12345678 not running')
+    await ui.unmount()
+  }
+})
+
+test('the folder follows /cd', async ($, on) => {
+  const w = world(on, [WORKING, ELSEWHERE])
+  await start($)
+  w.root = '/q'
+  await $.command.run({ ...OPEN, args: 'here' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Button', text: /other-run/ }))?.text).toBe('other-run-11111111 working')
+  expect(await ui.find({ type: 'Button', text: /fix-parser/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test("a session's workers are found where its project folder has another name", async ($, on) => {
+  const w = world(on, [WORKING])
+  for (const [path, one] of Object.entries(w.files)) {
+    if (!path.startsWith(SUBAGENTS)) continue
+    delete w.files[path]
+    w.files[path.replace('/projects/-p/', '/projects/-p-a1b2c3/')] = one
+  }
   await start($)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await ui.find({ type: 'Button', text: /agy-run/ }))?.text).toBe('agy-run-12345678 not running')
+  expect((await ui.find({ type: 'Text', text: /Step 3/ }))?.text).toBe('▸ Step 3: fix the parser · opus · 4m · active 30s ago')
+  await ui.unmount()
+})
+
+test('a live run that claude agents stops listing is told as ended', async ($, on) => {
+  const w = world(on, [WORKING, ELSEWHERE])
+  await start($)
+  w.sessions = [WORKING]
+  await $.command.run(OPEN)
+  expect(w.toasts).toEqual(['other-run-11111111 ended.'])
+})
+
+test('an Antigravity run that stops is told while claude agents fails', async ($, on) => {
+  const w = world(on, [WORKING])
+  await start($)
+  w.agentsFail = true
+  w.files['/proc/4242/cmdline'] = { text: '', mtimeMs: NOW }
+  await $.command.run(OPEN)
+  expect(w.toasts).toEqual(['agy-run-12345678 ended.'])
+})
+
+test('runs are unknown until claude agents has answered once', async ($, on) => {
+  const w = world(on, [WORKING])
+  w.agentsFail = true
+  await start($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Button', text: /fix-parser/ }))?.text).toBe('fix-parser-1a2b3c4d unknown')
+  expect((await ui.find({ type: 'Text', text: /unknown$/ }))?.text).toBe('1 working · 2 unknown')
   await ui.unmount()
 })
 

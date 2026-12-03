@@ -12,10 +12,10 @@ export type Worker = {
 
 /**
  * Where a run stands: its background session's state as `claude agents`
- * reports it (`blocked` waits for the user), or `ended` when no session
- * of the run is listed.
+ * reports it (`blocked` waits for the user), `ended` when no session of
+ * the run is listed, or `unknown` while `claude agents` has never answered.
  */
-export type RunState = 'working' | 'blocked' | 'failed' | 'done' | 'stopped' | 'ended'
+export type RunState = 'working' | 'blocked' | 'failed' | 'done' | 'stopped' | 'ended' | 'unknown'
 
 /** One long run of the project, from its plan and its session. */
 export type Run = {

@@ -12,6 +12,7 @@ export const LABEL: Record<RunState, string> = {
   done: 'done',
   stopped: 'stopped',
   ended: 'not running',
+  unknown: 'unknown',
 }
 
 export const COLOR: Record<RunState, string | undefined> = {
@@ -21,6 +22,7 @@ export const COLOR: Record<RunState, string | undefined> = {
   done: 'success',
   stopped: undefined,
   ended: undefined,
+  unknown: undefined,
 }
 
 export type Plan = { goal: string; journal: string[]; steps: number }
@@ -118,7 +120,7 @@ export function workerFrom(meta: string, metaMtime: number, logMtime: number, no
     : { description, model, startedAt: metaMtime, activeAt }
 }
 
-const RANK: Record<RunState, number> = { blocked: 0, working: 1, failed: 2, done: 3, stopped: 3, ended: 3 }
+const RANK: Record<RunState, number> = { blocked: 0, working: 1, failed: 2, unknown: 3, done: 3, stopped: 3, ended: 3 }
 
 /** Every live run, then the latest others up to `keep`; and how many others are left out. */
 export function order(runs: readonly Run[], keep = 5): { shown: Run[]; older: number } {
