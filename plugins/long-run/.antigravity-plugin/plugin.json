@@ -1,0 +1,22 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "long-run",
+  "displayName": "Long Run",
+  "version": "0.3.0",
+  "description": "Keeps tokens down in a long /goal session: compacts at 100k tokens, hands each step to a worker subagent, and reports where tokens went.",
+  "suggestedPrompts": [
+    "/long-run:start",
+    "/long-run:usage"
+  ],
+  "author": {
+    "name": "astrosteveo"
+  },
+  "license": "MIT",
+  "keywords": [
+    "long-run",
+    "goal",
+    "tokens",
+    "compaction",
+    "subagents"
+  ]
+}

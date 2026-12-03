@@ -2,8 +2,8 @@
 
 ## Checking a change
 
-- Python tests (bug-hunt, github-tracking, memory, plain-english, project-md): `python3 -m unittest discover -s plugins/<name>/tests`. To run one file, use `python3 plugins/<name>/tests/<file>.py`: the tests folders aren't packages, so a dotted module path fails.
-- TypeScript tests (global-memory, plain-english, project-md): `claude plugin test plugins/<name>`. Validate every plugin with `claude plugin validate plugins/<name>`.
+- Python tests (bug-hunt, github-tracking, long-run, memory, plain-english, project-md): `python3 -m unittest discover -s plugins/<name>/tests`. To run one file, use `python3 plugins/<name>/tests/<file>.py`: the tests folders aren't packages, so a dotted module path fails.
+- TypeScript tests (global-memory, plain-english, project-md): `claude plugin test plugins/<name>`. Validate every plugin with `claude plugin validate plugins/<name>`, and plugins with `.antigravity-plugin/plugin.json` with `agy plugin validate --strict plugins/<name>`.
 - Don't run `unittest discover` over all of `plugins/`: it also finds the eval fixtures' tests, and some fail on purpose.
 - Check what a skill does by running it, with the try-plugin skill or the plugin's evals. Unit tests cover only the scripts a skill ships.
 - Run `claude plugin eval` only when asked: plain-english's suite costs about $10 to $20 a run. The README of each plugin with evals gives the command.
@@ -16,5 +16,5 @@
 
 ## Releasing
 
-- Installs get a change only after the plugin's version goes up. Finish the work with a commit that changes only `"version"` in `plugins/<name>/.claude-plugin/plugin.json`, with the subject `chore(<name>): release X.Y.Z so installs get <what changed>`. Raise the patch number for a fix or a wording change, and the minor number for new behavior.
+- Installs get a change only after the plugin's version goes up. Finish the work with a commit that changes only `"version"` in `plugins/<name>/.claude-plugin/plugin.json` (and `plugins/<name>/.antigravity-plugin/plugin.json` when present), with the subject `chore(<name>): release X.Y.Z so installs get <what changed>`. Raise the patch number for a fix or a wording change, and the minor number for new behavior.
 - `.claude-plugin/marketplace.json` has no versions. Change it only to add or remove a plugin.
