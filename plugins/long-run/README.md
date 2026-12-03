@@ -44,7 +44,7 @@ All three answered correctly. The setting applies to subagents as well as to the
 
 ## Requirements
 
-Python 3.11 or later for the report script, which uses only the standard library and only reads transcripts. Claude Code 2.1.296 or later, for `/goal` and `autoCompactWindow` in a subagent's definition.
+Python 3.11 or later for the report script, which uses only the standard library and only reads transcripts. Claude Code 2.1.296 or later, for `/goal` and `autoCompactWindow` in a subagent's definition. The report's worker numbers are exact for transcripts written by 2.1.307 or later: earlier versions wrote placeholder usage for streamed subagent replies.
 
 ## Tests
 

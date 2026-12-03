@@ -42,6 +42,7 @@ class Thread:
     big_chars: int = 0
     first: str | None = None
     last: str | None = None
+    ids: set = field(default_factory=set)
 
     @property
     def avg_context(self) -> int:
@@ -80,12 +81,18 @@ def one_line(text: str, width: int = 70) -> str:
     return line if len(line) <= width else line[: width - 3] + "..."
 
 
-def read_thread(path: Path, session: str | None = None) -> Thread:
+def read_thread(path: Path, session: str | None = None, skip: set | None = None) -> Thread:
     """Read one transcript. A message that appears on several lines counts once,
-    with the usage of its last line. Synthetic messages hold no real usage. With
-    session, a row whose requestSessionId names another session is left out: a
-    forked session copies its parent's messages with the parent's id there."""
+    with the usage of its last line. Synthetic messages hold no real usage.
+
+    With session, a row whose requestSessionId names another session is left out,
+    with the results of its tool calls: a session made with --fork-session copies
+    its parent's messages, with the parent's id there. Messages whose ids are in
+    skip are left out too: a fork subagent's transcript repeats the message that
+    started it."""
     thread = Thread()
+    skip = skip or set()
+    inherited: set = set()
     usages: dict[str, dict] = {}
     models: dict[str, str] = {}
     tool_names: dict[str, str] = {}
@@ -115,23 +122,26 @@ def read_thread(path: Path, session: str | None = None) -> Thread:
                     prompt = first_text(content) or None
                 for block in blocks:
                     if isinstance(block, dict) and block.get("type") == "tool_result":
+                        if block.get("tool_use_id") in inherited:
+                            continue
                         size = text_length(block.get("content"))
                         name = tool_names.get(block.get("tool_use_id"), "unknown")
                         thread.tool_chars[name] += size
                         if size > BIG_OUTPUT:
                             thread.big_chars += size
             elif kind == "assistant":
+                owner = entry.get("requestSessionId")
+                copied = bool(session and owner and owner != session)
                 for block in blocks:
                     if isinstance(block, dict) and block.get("type") == "tool_use":
                         tool_names[block.get("id")] = str(block.get("name") or "unknown")
+                        if copied:
+                            inherited.add(block.get("id"))
                 usage = message.get("usage")
                 model = message.get("model")
-                if model == "<synthetic>" or not isinstance(usage, dict):
-                    continue
-                owner = entry.get("requestSessionId")
-                if session and owner and owner != session:
-                    continue
                 key = str(message.get("id") or f"line {number}")
+                if copied or key in skip or model == "<synthetic>" or not isinstance(usage, dict):
+                    continue
                 usages[key] = usage  # dicts keep the order of first insertion
                 models[key] = str(model or "")
     for key, usage in usages.items():
@@ -143,6 +153,7 @@ def read_thread(path: Path, session: str | None = None) -> Thread:
     counts = Counter(model for model in models.values() if model)
     thread.model = counts.most_common(1)[0][0] if counts else ""
     thread.label = one_line(prompt or "")
+    thread.ids = set(usages)
     return thread
 
 
@@ -150,10 +161,12 @@ def read_session(transcript: Path) -> tuple[Thread, list[Thread]]:
     """The main thread and the subagents, from <session>.jsonl and <session>/subagents/."""
     main = read_thread(transcript, session=transcript.stem)
     main.label = "main thread"
+    seen = set(main.ids)
     subagents = []
     # Workflow agents are in subagents/workflows/<run>/, beside files such as journal.jsonl.
     for path in sorted((transcript.with_suffix("") / "subagents").rglob("agent-*.jsonl")):
-        thread = read_thread(path)
+        thread = read_thread(path, skip=seen)
+        seen |= thread.ids
         meta = path.with_name(path.stem + ".meta.json")
         if meta.is_file():
             try:
@@ -276,12 +289,17 @@ def main(argv: list[str] | None = None) -> int:
     which.add_argument("--session", help="session id; the transcript is found under ~/.claude/projects")
     which.add_argument("--transcript", type=Path, help="path to the session's .jsonl transcript")
     parser.add_argument("--top", type=int, default=8, help="how many subagents to list (default 8)")
+    parser.add_argument("--totals", action="store_true", help="print only the exact input and output totals")
     args = parser.parse_args(argv)
     transcript = args.transcript or find_transcript(args.session)
     if transcript is None or not transcript.is_file():
         print(f"No transcript found for {args.session or args.transcript}.", file=sys.stderr)
         return 2
     main_thread, subagents = read_session(transcript)
+    if args.totals:
+        total = combine([main_thread, *subagents])
+        print(f"input {total.taken_in}\noutput {total.output}")
+        return 0
     print(report(main_thread, subagents, session=transcript.stem, top=args.top))
     return 0
 

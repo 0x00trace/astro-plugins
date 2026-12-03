@@ -128,6 +128,16 @@ class ReadThreadTest(unittest.TestCase):
         self.assertEqual(usage.read_thread(path, session="child").taken_in, 6)
         self.assertEqual(usage.read_thread(path).taken_in, 783)
 
+    def test_leaves_out_results_of_tool_calls_a_fork_copied(self):
+        copied = dict(turn("p1", read=1, tools=[("t1", "Agent")]), requestSessionId="parent")
+        path = self.folder.write("child.jsonl", [copied, result("t1", "x" * 1000), turn("c1", read=2, tools=[("t2", "Bash")]), result("t2", "y" * 10)])
+        self.assertEqual(usage.read_thread(path, session="child").tool_chars, {"Bash": 10})
+
+    def test_leaves_out_messages_in_skip(self):
+        path = self.folder.write("s.jsonl", [turn("shared", read=50), turn("own", read=7)])
+        thread = usage.read_thread(path, skip={"shared"})
+        self.assertEqual((thread.taken_in, thread.ids), (7, {"own"}))
+
     def test_first_and_last_time(self):
         path = self.folder.write("s.jsonl", [turn("a", stamp="2026-12-01T10:00:00.000Z"), turn("b", stamp="2026-12-01T12:30:00.000Z")])
         thread = usage.read_thread(path)
@@ -144,7 +154,7 @@ class SessionTest(unittest.TestCase):
         ])
         self.folder.write("projects/-p/abc/subagents/agent-1.jsonl", [prompt("Your task is to read"), turn("s1", read=150_000, model="claude-haiku-5-5"), COMPACT, turn("s2", read=50_000, model="claude-haiku-5-5")])
         (self.folder.root / "projects/-p/abc/subagents/agent-1.meta.json").write_text(json.dumps({"agentType": "long-run:worker", "description": "Read big file"}))
-        self.folder.write("projects/-p/abc/subagents/agent-2.jsonl", [prompt("Second task"), turn("s3", read=10_000)])
+        self.folder.write("projects/-p/abc/subagents/agent-2.jsonl", [prompt("Second task"), turn("m2", read=60_000), turn("s3", read=10_000)])
         self.folder.write("projects/-p/abc/subagents/workflows/run1/agent-3.jsonl", [prompt("Workflow task"), turn("w1", read=1_000)])
         self.folder.write("projects/-p/abc/subagents/workflows/run1/journal.jsonl", [turn("j1", read=99_999)])
 
@@ -180,6 +190,17 @@ class SessionTest(unittest.TestCase):
         self.assertIsNone(usage.find_transcript("nope", self.folder.root))
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.folder.root)}):
             self.assertEqual(usage.find_transcript("abc"), self.main)
+
+    def test_a_message_in_two_transcripts_counts_once(self):
+        main, subs = usage.read_session(self.main)
+        second = next(s for s in subs if s.label == "Second task")
+        self.assertEqual(second.taken_in, 10_000)
+
+    def test_totals_are_exact(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(usage.main(["--transcript", str(self.main), "--totals"]), 0)
+        self.assertEqual(out.getvalue(), "input 311000\noutput 0\n")
 
     def test_command_line(self):
         out = io.StringIO()
