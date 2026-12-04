@@ -2,7 +2,10 @@
 
 import json
 import os
+import shutil
 from pathlib import Path
+
+from . import store
 
 # What to hand each peer by default. The split follows what each harness ships with (its tools
 # and sandbox) and the value of a second model checking the first. It is a starting point:
@@ -31,7 +34,8 @@ DEFAULTS = {
         "hand_it": (
             "Looking outward: web research, driving a real browser to check a page (clicks, "
             "screenshots, console logs), making images, and a third opinion when the other "
-            "two disagree. Read-only stops its file tools but not the shell commands it runs."
+            "two disagree. Its read-only jobs see the checkout as a read-only mount when "
+            "bubblewrap is installed; without it only its file tools are stopped, not its shell."
         ),
     },
 }
@@ -84,8 +88,21 @@ def wrap(job, prompt: str) -> str:
     return (
         f"[trio job j{job['id']}] {job['caller']} is asking you ({job['peer']}) for help through "
         f"trio, the pipe between the coding agents on this machine. {access} Your final message "
-        f"goes back to {job['caller']} as the answer, so make it complete on its own.\n\n{prompt}"
+        f"goes back to {job['caller']} as the answer, so make it complete on its own, and finish "
+        f"what you start first: a process you leave running is stopped when you exit.\n\n{prompt}"
     )
+
+
+def seal(root: str) -> list[str]:
+    """A bubblewrap prefix that shows root as a read-only mount, or [] when that can't be done:
+    bwrap is missing, or root holds a folder the peer itself must write (its home, trio's state)."""
+    if os.environ.get("TRIO_NO_BWRAP") or shutil.which("bwrap") is None:
+        return []
+    inside = os.path.join(os.path.realpath(root), "")
+    for needed in (os.path.expanduser("~"), str(store.home())):
+        if os.path.join(os.path.realpath(needed), "").startswith(inside):
+            return []
+    return ["bwrap", "--dev-bind", "/", "/", "--ro-bind", root, root, "--"]
 
 
 def build(job, cfg: dict, prompt: str, prompt_path: str) -> tuple[list[str], str | None]:
@@ -129,7 +146,10 @@ def build(job, cfg: dict, prompt: str, prompt_path: str) -> tuple[list[str], str
             argv += ["--effort", effort]
         if len(prompt.encode()) > AGY_ARG_LIMIT:
             prompt = f"Your task is in the file {prompt_path}. Read all of it, then do it."
-        return argv + ["-p", prompt], None
+        # Antigravity has no read-only mode of its own that still answers: its plan mode writes
+        # a plan, and its deny rule stops the file tools but not the shell. So seal the checkout.
+        prefix = [] if job["writes"] else seal(job["root"])
+        return prefix + argv + ["-p", prompt], None
     raise ValueError(f"no adapter for {peer}")
 
 

@@ -32,9 +32,10 @@ def _codex_config() -> Path:
 
 def set_codex_timeout(path: Path, seconds: int) -> bool:
     """Give [mcp_servers.trio] a tool_timeout_sec, so one wait can outlast Codex's 60 s default."""
+    path = Path(os.path.realpath(path))  # a linked config stays a link
     try:
-        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-    except OSError:
+        lines = path.read_bytes().decode("utf-8").splitlines(keepends=True)
+    except (OSError, ValueError):
         return False
     start = next((n for n, line in enumerate(lines) if line.strip() == "[mcp_servers.trio]"), None)
     if start is None:
@@ -50,7 +51,21 @@ def set_codex_timeout(path: Path, seconds: int) -> bool:
         end += 1
     else:
         lines.insert(start + 1, setting)
-    path.write_text("".join(lines), encoding="utf-8")
+    # Write a copy and swap it in: a write that fails part-way must not cost the user's config.
+    tmp = path.with_name(path.name + ".trio-tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, path.stat().st_mode & 0o777)
+        with os.fdopen(fd, "wb") as f:
+            f.write("".join(lines).encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False
     return True
 
 

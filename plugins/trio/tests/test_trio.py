@@ -281,6 +281,112 @@ class GuardTest(TrioCase):
         time.sleep(4.5)
         self.assertFalse(marker.exists(), "a child of the peer outlived the cancelled job")
 
+    def test_a_finished_peer_leaves_nothing_running(self):
+        marker = self.tmp / "helper"
+        job = self.ask("codex", f"HELPER={marker}", write=True)
+        self.assertEqual(job["status"], "done", job["error"])
+        time.sleep(4.5)
+        self.assertFalse(marker.exists(), "a child of the peer was still running after the lock was freed")
+
+    def test_reaping_stops_what_a_dead_peer_left(self):
+        marker = self.tmp / "helper"
+        job = self.running(f"HELPER={marker} SLEEP=30")
+        time.sleep(0.5)
+        os.kill(job["pid"], 9)
+        os.kill(job["child_pid"], 9)
+        time.sleep(0.3)
+        second = self.ask("agy", "edit", write=True)
+        self.assertEqual(second["status"], "done", second["error"])
+        time.sleep(4.5)
+        self.assertFalse(marker.exists(), "a child of the dead peer kept running after its lock was given away")
+
+    def insert_job(self, status, pid, age=0.0):
+        job_id = self.conn.execute(
+            "INSERT INTO jobs (peer, caller, depth, cwd, root, room, writes, timeout, status, pid,"
+            " summary, created) VALUES ('codex','user',1,?,?,?,1,60,?,?,'x',?)",
+            (str(self.work), str(self.work), str(self.work), status, pid, time.time() - age),
+        ).lastrowid
+        self.conn.execute("INSERT INTO locks (root, job) VALUES (?,?)", (str(self.work), job_id))
+        return job_id
+
+    def bystander(self, *args):
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *args])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        return proc
+
+    def test_reap_decides_on_the_job_as_it_is_now(self):
+        job_id = self.insert_job("queued", None, age=30)
+        runner = self.bystander("_run", str(job_id))
+        other = store.connect()
+        self.addCleanup(other.close)
+        done = []
+
+        class Spy:
+            def __init__(self, conn):
+                self.conn = conn
+
+            def __getattr__(self, name):
+                return getattr(self.conn, name)
+
+            def execute(self, sql, *args):
+                cur = self.conn.execute(sql, *args)
+                if not done and sql.startswith("SELECT") and "FROM jobs WHERE status IN" in sql:
+                    cur = list(cur)  # read the rows, then the runner claims the job
+                    done.append(other.execute(
+                        "UPDATE jobs SET status='running', pid=? WHERE id=?", (runner.pid, job_id)
+                    ))
+                    return iter(cur) if False else _Rows(cur)
+                return cur
+
+        class _Rows(list):
+            def fetchall(self):
+                return list(self)
+
+            def fetchone(self):
+                return self[0] if self else None
+
+        jobs.reap(Spy(self.conn))
+        self.assertEqual(jobs.get(self.conn, job_id)["status"], "running", "reap failed a job its runner had claimed")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM locks").fetchone()[0], 1)
+
+    def test_cancel_does_not_signal_a_stranger(self):
+        stranger = self.bystander()
+        job_id = self.insert_job("running", stranger.pid)
+        self.assertEqual(jobs.cancel(self.conn, job_id)["status"], "cancelled")
+        time.sleep(0.3)
+        self.assertIsNone(stranger.poll(), "cancel signalled a process that is not the job's runner")
+
+    def test_a_job_cancelled_during_setup_never_starts_its_peer(self):
+        import signal
+
+        marker = self.tmp / "started"
+        job_id = self.insert_job("queued", None)
+        store.job_dir(job_id).mkdir(parents=True)
+        (store.job_dir(job_id) / "prompt.txt").write_text(f"TOUCH={marker}")
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        real = peers.build
+
+        def build_after_sigterm(*args, **kw):
+            os.kill(os.getpid(), signal.SIGTERM)
+            return real(*args, **kw)
+
+        peers.build = build_after_sigterm
+        self.addCleanup(setattr, peers, "build", real)
+        jobs.run(job_id)
+        time.sleep(0.5)
+        self.assertEqual(jobs.get(self.conn, job_id)["status"], "cancelled")
+        self.assertFalse(marker.exists(), "the peer was started after the job was cancelled")
+
+    @unittest.skipUnless(shutil.which("bwrap"), "needs bubblewrap")
+    def test_a_read_only_agy_cannot_write_through_its_shell(self):
+        made = self.work / "made"
+        self.ask("agy", f"TOUCH={made}")
+        self.assertFalse(made.exists(), "a read-only ask changed the checkout")
+        job = self.ask("agy", f"TOUCH={made}", write=True)
+        self.assertEqual(job["status"], "done", job["error"])
+        self.assertTrue(made.exists())
+
     def test_a_job_and_its_thread_close_together(self):
         job_id = self.conn.execute(
             "INSERT INTO jobs (peer, caller, depth, cwd, root, room, writes, thread, timeout, status,"
@@ -472,6 +578,28 @@ class InstallTest(unittest.TestCase):
             path.write_text('model = "x"\n')
             self.assertFalse(install.set_codex_timeout(path, 600))
 
+    def test_a_failed_write_leaves_the_codex_config_whole(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            original = "[mcp_servers.trio]\ncommand = 'trio'\n" + "# padding\n" * 2000
+            path.write_text(original)
+            path.chmod(0o600)
+            code = (
+                "import resource, signal, sys\n"
+                "from pathlib import Path\n"
+                f"sys.path.insert(0, {str(HERE.parent / 'scripts')!r})\n"
+                "from trio_lib import install\n"
+                "signal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
+                "resource.setrlimit(resource.RLIMIT_FSIZE, (2000, 2000))\n"
+                "try:\n    print(install.set_codex_timeout(Path(sys.argv[1]), 600))\n"
+                "except OSError as exc:\n    print('raised', exc)\n"
+            )
+            subprocess.run([sys.executable, "-c", code, str(path)], capture_output=True, check=False)
+            self.assertEqual(path.read_text(), original, "a write that failed part-way damaged the config")
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["config.toml"])
+            self.assertTrue(install.set_codex_timeout(path, 600))
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
 
 class Client:
     """Talks to a trio MCP server over its pipes."""
@@ -535,6 +663,8 @@ class McpTest(TrioCase):
         self.assertTrue(tools["ask"]["annotations"]["readOnlyHint"])
         self.assertFalse(tools["assign"]["annotations"]["readOnlyHint"])
         self.assertNotIn("write", tools["ask"]["inputSchema"]["properties"])
+        for name in ("ask", "assign", "post", "read"):
+            self.assertIn("cwd", tools[name]["inputSchema"]["required"])
         self.assertEqual(client.call("resources/list")["error"]["code"], -32601)
         newer = client.call("initialize", {"protocolVersion": "2099-01-01"})["result"]
         self.assertEqual(newer["protocolVersion"], "2025-06-18")
@@ -554,13 +684,19 @@ class McpTest(TrioCase):
 
     def test_errors_come_back_as_tool_errors(self):
         client = self.client()
+        here = str(self.work)
         for name, arguments, expect in (
-            ("ask", {"peer": "claude", "prompt": "x"}, "yourself"),
-            ("ask", {"peer": "codex", "prompt": "FAIL"}, "failed"),
+            ("ask", {"peer": "claude", "prompt": "x", "cwd": here}, "yourself"),
+            ("ask", {"peer": "codex", "prompt": "FAIL", "cwd": here}, "failed"),
+            ("ask", {"peer": "codex", "prompt": "x"}, "pass cwd"),
+            ("assign", {"peer": "codex", "prompt": "x"}, "pass cwd"),
+            ("assign", {"peer": "codex", "prompt": "x", "cwd": "relative/dir"}, "pass cwd"),
+            ("post", {"text": "hello"}, "pass cwd"),
+            ("read", {}, "pass cwd"),
             ("wait", {"job": "nope"}, "not a job id"),
             ("wait", {"job": "j999"}, "no job j999"),
             ("nothing", {}, "no tool named"),
-            ("post", {"text": " "}, "empty"),
+            ("post", {"text": " ", "cwd": here}, "empty"),
         ):
             text, is_error = client.tool(name, **arguments)
             self.assertTrue(is_error, text)

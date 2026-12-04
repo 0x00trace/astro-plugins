@@ -115,7 +115,10 @@ class Server:
         names = ", ".join(others)
         cwd = {
             "type": "string",
-            "description": "Absolute path of the directory this is about. Pass your own working directory.",
+            "description": (
+                "Absolute path of the directory this is about: your own working directory now, "
+                "which is not always the one this session started in."
+            ),
         }
         waiting = {
             "type": "integer",
@@ -160,7 +163,7 @@ class Server:
                     "the paths, what you know, what to send back. Returns the answer, or a job id when "
                     "it is still running after wait_seconds: then call wait."
                 ),
-                "inputSchema": {"type": "object", "properties": task, "required": ["peer", "prompt"]},
+                "inputSchema": {"type": "object", "properties": task, "required": ["peer", "prompt", "cwd"]},
             },
             {
                 "name": "assign",
@@ -172,7 +175,7 @@ class Server:
                     "meanwhile, and a second assign there is refused: give each writer its own git "
                     "worktree to run two at once. Check the result yourself when the job ends."
                 ),
-                "inputSchema": {"type": "object", "properties": task, "required": ["peer", "prompt"]},
+                "inputSchema": {"type": "object", "properties": task, "required": ["peer", "prompt", "cwd"]},
             },
             {
                 "name": "wait",
@@ -208,7 +211,7 @@ class Server:
                         "to": {"type": "string", "enum": ["all", *peers.roster()], "description": "Who it is for. Default all."},
                         "cwd": cwd,
                     },
-                    "required": ["text"],
+                    "required": ["text", "cwd"],
                 },
             },
             {
@@ -225,6 +228,7 @@ class Server:
                         "wait_seconds": {"type": "integer", "description": f"With after: wait up to this long (at most {self.max_wait}) for a newer message."},
                         "cwd": cwd,
                     },
+                    "required": ["cwd"],
                 },
             },
         ]
@@ -238,8 +242,16 @@ class Server:
         except (TypeError, ValueError):
             return self.max_wait
 
+    def _cwd(self, args: dict) -> str:
+        """The caller's directory. Never this server's own: a harness starts the server once,
+        and the session may since have moved to another checkout, such as a git worktree."""
+        cwd = args.get("cwd")
+        if not isinstance(cwd, str) or not os.path.isabs(cwd):
+            raise jobs.TrioError("pass cwd: the absolute path of the directory you are working in")
+        return os.path.realpath(cwd)
+
     def _room(self, args: dict) -> str:
-        return store.room_for(os.path.realpath(args.get("cwd") or os.getcwd()))
+        return store.room_for(self._cwd(args))
 
     def _sender(self, conn) -> str:
         job = jobs.calling_job(conn)
@@ -250,7 +262,7 @@ class Server:
 
     def _start(self, conn, args, stop, write):
         job = jobs.start(
-            conn, args.get("peer"), args.get("prompt"), caller=self.me, cwd=args.get("cwd"),
+            conn, args.get("peer"), args.get("prompt"), caller=self.me, cwd=self._cwd(args),
             write=write, thread=args.get("thread"), model=args.get("model"), effort=args.get("effort"),
         )
         return render.job_text(jobs.wait(conn, job["id"], self._wait(args), stop))

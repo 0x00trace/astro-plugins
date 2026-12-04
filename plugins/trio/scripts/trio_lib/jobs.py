@@ -50,27 +50,74 @@ def _alive(pid: int | None) -> bool:
     return not (stat and stat[0] == "Z")
 
 
-def _owns(pid: int | None, job_id: int) -> bool:
-    """Whether pid is still this job's runner or peer, and not another process that got its
-    number: the runner's command line ends in _run <id>, and the peer has TRIO_JOB=<id>."""
+def _runner_alive(job) -> bool:
+    """Whether the job's runner still runs. A live process with the runner's number but another
+    command line is a stranger that got the number after the runner died."""
+    pid = job["pid"]
     if not _alive(pid):
         return False
     try:
         with open(f"/proc/{pid}/cmdline", "rb") as f:
             argv = f.read().split(b"\0")
+    except OSError:
+        return True
+    return any(argv[n : n + 2] == [b"_run", str(job["id"]).encode()] for n in range(len(argv)))
+
+
+def _is_peer(pid: int | None, job_id: int) -> bool:
+    """Whether pid provably works for the job: it carries the TRIO_JOB the runner gave its peer."""
+    if not _alive(pid):
+        return False
+    try:
         with open(f"/proc/{pid}/environ", "rb") as f:
-            env = f.read().split(b"\0")
+            return b"TRIO_JOB=" + str(job_id).encode() in f.read().split(b"\0")
     except OSError:
         return False
-    tag = str(job_id).encode()
-    return b"TRIO_JOB=" + tag in env or (b"_run" in argv and argv[argv.index(b"_run") + 1 : argv.index(b"_run") + 2] == [tag])
 
 
-def _kill_group(pgid: int) -> None:
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
+def _session_pids(sid: int) -> list[int]:
+    """The live processes of a session, from /proc."""
+    found = []
+    for name in os.listdir("/proc"):
+        if name.isdigit():
+            stat = _stat(int(name))
+            if len(stat) > 3 and stat[3] == str(sid) and stat[0] != "Z":
+                found.append(int(name))
+    return found
+
+
+def _signal_all(pids: list[int], sig: int) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def _clear_session(sid: int, grace: float) -> None:
+    """Stop whatever still runs in a peer's session: SIGTERM, a grace, then SIGKILL until it is
+    empty. The peer leads a session of its own, so this reaches its shells and what they left
+    in the background. A process that started its own session is left alone: that is how the
+    harnesses' daemons detach, and they serve other sessions too."""
+    _signal_all(_session_pids(sid), signal.SIGTERM)
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline and _session_pids(sid):
+        time.sleep(0.1)
+    for _ in range(40):
+        left = _session_pids(sid)
+        if not left:
+            return
+        _signal_all(left, signal.SIGKILL)
+        time.sleep(0.05)
+
+
+def _stop_orphans(job) -> None:
+    """Stop what a job's peer left when no runner is there to do it. Only a session that is
+    provably the job's is touched: its leader, or one of its members, carries the job's
+    TRIO_JOB. A session number alone could by now belong to someone else."""
+    sid = job["child_pid"]
+    if sid and (_is_peer(sid, job["id"]) or any(_is_peer(pid, job["id"]) for pid in _session_pids(sid))):
+        _clear_session(sid, 0)
 
 
 def get(conn, job_id: int):
@@ -160,16 +207,26 @@ def finalize(
 
 
 def reap(conn) -> None:
-    """Fail the jobs whose runner is gone, so their locks and threads free up. A peer that
-    outlived its runner is stopped first: nothing would record its answer, and its lock is
-    about to go to someone else."""
-    for job in conn.execute(f"SELECT * FROM jobs WHERE {ACTIVE}").fetchall():
-        if _alive(job["pid"]):
-            continue
-        if job["status"] == "running" or time.time() - job["created"] > 20:
-            if _owns(job["child_pid"], job["id"]):
-                _kill_group(job["child_pid"])
-            finalize(conn, job["id"], "failed", error="its runner process died")
+    """Fail the jobs whose runner is gone, so their locks and threads free up. What the peer
+    left running is stopped first: nothing would record its answer, and its lock is about to
+    go to someone else."""
+    for row in conn.execute(f"SELECT id FROM jobs WHERE {ACTIVE}").fetchall():
+        own = not conn.in_transaction
+        if own:
+            conn.execute("BEGIN IMMEDIATE")
+        try:
+            # Read it again here: until this commits, no runner can claim the job.
+            job = get(conn, row["id"])
+            stale = job["status"] == "running" or time.time() - job["created"] > 20
+            if job["status"] not in FINAL and stale and not _runner_alive(job):
+                _stop_orphans(job)
+                finalize(conn, job["id"], "failed", error="its runner process died")
+            if own:
+                conn.execute("COMMIT")
+        except BaseException:
+            if own:
+                conn.execute("ROLLBACK")
+            raise
     conn.execute(f"DELETE FROM locks WHERE job NOT IN (SELECT id FROM jobs WHERE {ACTIVE})")
 
 
@@ -285,27 +342,13 @@ def start(
     return get(conn, job_id)
 
 
-def _stop_group(proc: subprocess.Popen) -> None:
-    """Stop the peer and everything left in its process group, so nothing it started is
-    still writing when the job's lock is freed."""
+def _exited(proc: subprocess.Popen) -> bool:
+    """Whether the peer has exited, without reaping it: while it stays a zombie, its number
+    (which is its session's too) can't go to another process."""
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        pass
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        proc.poll()
-        try:
-            os.killpg(proc.pid, 0)
-        except ProcessLookupError:
-            break  # the group is empty
-        except PermissionError:
-            pass
-        if proc.returncode is not None and time.monotonic() > deadline - 3:
-            break  # the peer is gone and its children had 2 seconds
-        time.sleep(0.1)
-    _kill_group(proc.pid)
-    proc.wait()
+        return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError:
+        return True
 
 
 def run(job_id: int) -> int:
@@ -331,6 +374,9 @@ def run(job_id: int) -> int:
     argv, stdin_text = peers.build(job, peers.roster().get(job["peer"], {}), prompt, str(wrapped))
     env = dict(os.environ, TRIO_JOB=str(job_id))
     timed_out = False
+    if state["cancel"]:
+        finalize(conn, job_id, "cancelled")
+        return 1
     try:
         with open(folder / "stdout.log", "wb") as out, open(folder / "stderr.log", "wb") as err:
             proc = subprocess.Popen(
@@ -341,17 +387,18 @@ def run(job_id: int) -> int:
             if stdin_text is not None:
                 threading.Thread(target=_feed, args=(proc, stdin_text), daemon=True).start()
             deadline = time.monotonic() + job["timeout"]
-            while True:
-                try:
-                    code = proc.wait(timeout=0.25)
-                    break
-                except subprocess.TimeoutExpired:
-                    pass
+            while not _exited(proc):
                 if state["cancel"] or time.monotonic() > deadline:
                     timed_out = not state["cancel"]
-                    _stop_group(proc)
-                    code = proc.returncode if proc.returncode is not None else -9
+                    _signal_all(_session_pids(proc.pid), signal.SIGTERM)
+                    limit = time.monotonic() + 5
+                    while not _exited(proc) and time.monotonic() < limit:
+                        time.sleep(0.1)
                     break
+                time.sleep(0.1)
+            # Also after a normal exit: what the peer left running must not outlive the lock.
+            _clear_session(proc.pid, 2)
+            code = proc.wait()
     except OSError as exc:
         finalize(conn, job_id, "failed", error=f"could not run {argv[0]}: {exc}")
         return 1
@@ -390,7 +437,7 @@ def wait(conn, job_id: int, seconds: float, stop: threading.Event | None = None)
             return job
         if time.monotonic() >= deadline or (stop is not None and stop.is_set()):
             return job
-        if not _alive(job["pid"]):
+        if not _runner_alive(job):
             reap(conn)
         time.sleep(0.2)
 
@@ -407,17 +454,15 @@ def cancel(conn, job_id: int):
     job = get(conn, job_id)  # it started meanwhile: these are its runner and peer now
     if job["status"] in FINAL:
         return job
-    if _alive(job["pid"]):
-        try:
-            os.kill(job["pid"], signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            pass
+    if _runner_alive(job):
+        _signal_all([job["pid"]], signal.SIGTERM)
         job = wait(conn, job_id, 15)
         if job["status"] in FINAL:
             return job
-    for pid in (job["child_pid"], job["pid"]):
-        if _owns(pid, job_id):
-            _kill_group(pid)
+        if _runner_alive(job):
+            _signal_all([job["pid"]], signal.SIGKILL)  # it is stuck: stop it and clean up here
+            job = get(conn, job_id)
+    _stop_orphans(job)
     finalize(conn, job_id, "cancelled")
     return get(conn, job_id)
 

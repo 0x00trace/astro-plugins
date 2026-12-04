@@ -58,9 +58,17 @@ the first. It is a starting point, not a measurement.
   worktree until it ends, and a second `assign` there is refused. Two writers at once each get
   their own worktree as `cwd`.
 - **Read-only, per harness.** Codex runs in its read-only sandbox, and Claude Code in plan mode.
-  Antigravity has its file tools denied (`write_file(*)`), but a shell command it runs can still
-  write: its `--mode plan` writes a plan instead of answering, and its sandbox allows writes in
-  the workspace. An `assign` job runs with the permissions you gave that harness in its own config.
+  Antigravity has no read-only mode that still answers: its `--mode plan` writes a plan, and a
+  deny rule (`write_file(*)`) stops its file tools but not its shell. So trio runs a read-only
+  Antigravity inside bubblewrap, with the checkout mounted read-only. Without `bwrap`, or when the
+  checkout holds your home folder, only the deny rule applies. An `assign` job runs with the
+  permissions you gave that harness in its own config.
+- **Nothing left running.** When a job ends, by itself, by `cancel` or by its time limit, trio
+  stops what still runs in the peer's session, so a build left in the background can't write
+  after the lock is free. A process that started a session of its own is left alone: the
+  harnesses' daemons detach that way, and they serve your other sessions.
+- **`cwd` is required** in the MCP tools. A harness starts the server once, in the directory the
+  session began in, and the session may have moved to a git worktree since.
 - **Read-only sessions can ask.** `ask`, `wait`, `read` and `peers` are marked read-only, so an
   agent in Codex's read-only sandbox or Claude Code's plan mode can still call them. An agent
   that was asked read-only can't `assign`.
@@ -104,8 +112,9 @@ Code before it reads anything, counted against that subscription. Ask for someth
 ## Requirements
 
 Python 3.11 or later with the standard library, `git`, Linux (`/proc` is used to find a caller
-whose harness hides the environment), and whichever of `claude`, `codex` and `agy` you have, each
-logged in.
+whose harness hides the environment, and the processes of a peer's session), and whichever of
+`claude`, `codex` and `agy` you have, each logged in. `bwrap` (bubblewrap) is optional: with it, a
+read-only Antigravity can't write to the checkout.
 
 ## Tests
 
@@ -123,7 +132,9 @@ Checked live on 2026-12-04 with Claude Code 2.1.337, Codex 0.174.0 and Antigravi
   Antigravity, and Antigravity asked Claude Code.
 - An `ask` told to create a file left none behind in any of the three. Codex's sandbox blocked it,
   Claude Code in plan mode did not try, and Antigravity's file tool was denied. Run without the
-  read-only instruction, Antigravity's `touch` still went through.
+  read-only instruction and without bubblewrap, Antigravity's `touch` went through. Inside
+  bubblewrap its `touch` and its file tool both failed with "Read-only file system", and
+  `git log` still ran.
 - With each agent in turn as the one asked, it consulted the third agent, and was refused when it
   asked its caller back. Codex in its read-only sandbox calls MCP tools only when they are marked
   read-only, which is why `ask` and `assign` are separate tools.
