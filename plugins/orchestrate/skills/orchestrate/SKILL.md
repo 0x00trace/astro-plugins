@@ -89,7 +89,7 @@ Run this in a separate script that uses only the main checkout: `git -C <main ch
 1. `git fetch origin`. If the default branch moved since the verification, read the new commits. For a change that can conflict, rebase and verify again.
 2. Wait until `gh pr view N --json mergeStateStatus` shows `CLEAN`, in one loop with a timeout.
 3. Post a review comment with what you checked and the results: `gh pr review N --comment`. GitHub does not let the author approve their own pull request, and all sessions use one account.
-4. `gh pr merge N --squash`. Add `--delete-branch` only for the last part of a stack.
+4. `gh pr merge N` with the merge method the repo's CLAUDE.md or AGENTS.md names. Where they name none, read `gh repo view --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed` and pass `--squash` if it is allowed, else `--merge`, else `--rebase`: GitHub refuses a method the repo turned off. Add `--delete-branch` only for the last part of a stack.
 5. `git fetch origin` and `git -C <main checkout> merge --ff-only origin/<default branch>`, when the main checkout is on the default branch and has no changes.
 6. For a stack, after each part: rebase the next part in the worktree onto the default branch, check that its tree equals the tree that you verified, push with `--force-with-lease`, set its base to the default branch, and wait for `CLEAN`.
 7. Remove the worktree and the local branch of the merged pull request. Delete the remote branch if it remains, and remove the claim label of a closed issue.
