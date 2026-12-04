@@ -261,11 +261,18 @@ class Server:
         return render.peers_text(conn, self.me), False
 
     def _start(self, conn, args, stop, write):
+        if stop.is_set():
+            raise jobs.TrioError("cancelled before it started")
         job = jobs.start(
             conn, args.get("peer"), args.get("prompt"), caller=self.me, cwd=self._cwd(args),
             write=write, thread=args.get("thread"), model=args.get("model"), effort=args.get("effort"),
         )
-        return render.job_text(jobs.wait(conn, job["id"], self._wait(args), stop))
+        job = jobs.wait(conn, job["id"], self._wait(args), stop)
+        if stop.is_set() and job["status"] not in jobs.FINAL:
+            # The caller gave up before it learned the job's id: nobody could wait for it or
+            # stop it, so it must not run on.
+            job = jobs.cancel(conn, job["id"])
+        return render.job_text(job)
 
     def tool_ask(self, conn, args, stop):
         return self._start(conn, args, stop, False)

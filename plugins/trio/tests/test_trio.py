@@ -200,14 +200,20 @@ class LockTest(TrioCase):
 
     def test_cancel_before_the_runner_starts(self):
         marker = self.tmp / "never"
-        began = time.time()
-        job = jobs.start(self.conn, "codex", f"TOUCH={marker}", caller="user", cwd=str(self.work), write=True)
-        self.assertEqual(jobs.cancel(self.conn, job["id"])["status"], "cancelled")
-        self.assertLess(time.time() - began, 5)
+        job_id = self.conn.execute(
+            "INSERT INTO jobs (peer, caller, depth, cwd, root, room, writes, timeout, status, summary,"
+            " created) VALUES ('codex','user',1,?,?,?,1,60,'queued','x',?)",
+            (str(self.work), str(self.work), str(self.work), time.time()),
+        ).lastrowid
+        self.conn.execute("INSERT INTO locks (root, job) VALUES (?,?)", (str(self.work), job_id))
+        store.job_dir(job_id).mkdir(parents=True)
+        (store.job_dir(job_id) / "prompt.txt").write_text(f"TOUCH={marker}")
+        self.assertEqual(jobs.cancel(self.conn, job_id)["status"], "cancelled")
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM locks").fetchone()[0], 0)
-        time.sleep(1)
+        late_runner = subprocess.run([sys.executable, ENTRY, "_run", str(job_id)], check=False)
+        self.assertEqual(late_runner.returncode, 1)
         self.assertFalse(marker.exists(), "a cancelled job still ran its peer")
-        self.assertEqual(jobs.get(self.conn, job["id"])["status"], "cancelled")
+        self.assertEqual(jobs.get(self.conn, job_id)["status"], "cancelled")
 
     def test_timeout_fails_the_job(self):
         os.environ["TRIO_JOB_TIMEOUT"] = "1"
@@ -309,6 +315,14 @@ class GuardTest(TrioCase):
         self.conn.execute("INSERT INTO locks (root, job) VALUES (?,?)", (str(self.work), job_id))
         return job_id
 
+    def running_parent(self):
+        """A running job with a live process that looks like its runner, and no lock."""
+        parent = self.insert_job("running", None)
+        self.conn.execute("DELETE FROM locks")
+        runner = self.bystander("_run", str(parent))
+        self.conn.execute("UPDATE jobs SET pid=? WHERE id=?", (runner.pid, parent))
+        return parent
+
     def bystander(self, *args):
         proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *args])
         self.addCleanup(proc.wait)
@@ -386,6 +400,61 @@ class GuardTest(TrioCase):
         job = self.ask("agy", f"TOUCH={made}", write=True)
         self.assertEqual(job["status"], "done", job["error"])
         self.assertTrue(made.exists())
+
+    def test_the_peer_does_not_start_before_its_pid_is_recorded(self):
+        import signal
+
+        marker = self.tmp / "started"
+        job_id = self.insert_job("queued", None)
+        # agy takes its prompt as an argument, so nothing but the gate holds it back
+        self.conn.execute("UPDATE jobs SET peer='agy' WHERE id=?", (job_id,))
+        store.job_dir(job_id).mkdir(parents=True)
+        (store.job_dir(job_id) / "prompt.txt").write_text(f"TOUCH={marker}")
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        real = store.connect
+
+        class DiesRecordingThePeer:
+            def __init__(self, conn):
+                self.conn = conn
+
+            def __getattr__(self, name):
+                return getattr(self.conn, name)
+
+            def execute(self, sql, *args):
+                if sql.startswith("UPDATE jobs SET child_pid"):
+                    raise RuntimeError("the runner died here")
+                return self.conn.execute(sql, *args)
+
+        store.connect = lambda: DiesRecordingThePeer(real())
+        self.addCleanup(setattr, store, "connect", real)
+        with self.assertRaisesRegex(RuntimeError, "died here"):
+            jobs.run(job_id)
+        time.sleep(1)
+        self.assertFalse(marker.exists(), "the peer ran although its pid was never recorded")
+
+    def test_no_job_starts_under_a_parent_that_has_ended(self):
+        parent = self.running_parent()
+        os.environ["TRIO_JOB"] = str(parent)
+        real = store.worktree_root
+
+        def parent_ends_meanwhile(cwd):
+            jobs.finalize(store.connect(), parent, "cancelled")
+            return real(cwd)
+
+        store.worktree_root = parent_ends_meanwhile
+        self.addCleanup(setattr, store, "worktree_root", real)
+        with self.assertRaisesRegex(jobs.TrioError, "has ended"):
+            jobs.start(self.conn, "agy", "TOUCH=/dev/null", caller="codex", cwd=str(self.work))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM jobs WHERE parent=?", (parent,)).fetchone()[0], 0)
+
+    def test_reap_cancels_a_job_whose_parent_was_stopped(self):
+        parent = self.running_parent()
+        os.environ["TRIO_JOB"] = str(parent)
+        child = jobs.start(self.conn, "agy", "SLEEP=30", caller="codex", cwd=str(self.work))
+        del os.environ["TRIO_JOB"]
+        self.conn.execute("UPDATE jobs SET status='failed', ended=? WHERE id=?", (time.time(), parent))
+        jobs.reap(self.conn)
+        self.assertEqual(jobs.wait(self.conn, child["id"], 10)["status"], "cancelled")
 
     @unittest.skipUnless(shutil.which("bwrap"), "needs bubblewrap")
     def test_a_read_only_agy_cannot_write_a_linked_worktrees_git_data(self):
@@ -752,6 +821,28 @@ class McpTest(TrioCase):
         self.assertIn("claude: Claude Code", text)
         self.assertNotIn("codex: Codex CLI", text)
         self.assertIn("Nothing is running now.", text)
+
+    def test_a_cancelled_call_does_not_leave_its_job_running(self):
+        from trio_lib import mcp
+
+        server = mcp.Server("claude", 20, out=open(os.devnull, "wb"))
+        args = {"peer": "codex", "prompt": "SLEEP=30", "cwd": str(self.work)}
+        stop = threading.Event()
+        stop.set()
+        with self.assertRaisesRegex(jobs.TrioError, "cancelled"):
+            server.tool_assign(self.conn, args, stop)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
+        stop = threading.Event()
+        threading.Timer(1.0, stop.set).start()
+        text, _ = server.tool_assign(self.conn, args, stop)
+        job = self.conn.execute("SELECT * FROM jobs").fetchone()
+        self.assertEqual(job["status"], "cancelled", "the call was cancelled and its job kept running")
+        self.assertIn("was cancelled", text)
+        stop = threading.Event()
+        threading.Timer(1.0, stop.set).start()
+        job = jobs.start(self.conn, "codex", "SLEEP=30", caller="claude", cwd=str(self.work))
+        server.tool_wait(self.conn, {"job": f"j{job['id']}"}, stop)
+        self.assertEqual(jobs.get(self.conn, job["id"])["status"], "running", "a cancelled wait must not stop the job")
 
     def test_cancel_tool(self):
         client = self.client()

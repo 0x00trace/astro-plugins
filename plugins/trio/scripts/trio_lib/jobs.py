@@ -3,6 +3,7 @@
 import os
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -14,6 +15,10 @@ from . import peers, store
 FINAL = ("done", "failed", "cancelled")
 ACTIVE = "status IN ('queued','running')"
 ENTRY = str(Path(__file__).resolve().parent.parent / "trio")
+# The peer starts behind a gate: a shell that waits for "go" on stdin and then becomes the peer.
+# The runner opens it only after recording the process, so a peer never runs untracked, and a
+# runner that dies first closes the pipe and the shell exits without starting anything.
+GATE = 'IFS= read -r go && [ "$go" = go ] || exit 125; exec "$@"'
 
 
 class TrioError(Exception):
@@ -234,6 +239,13 @@ def reap(conn) -> None:
             raise
         if failed:
             _cancel_children(conn, row["id"])
+    # No job runs on under a parent that was stopped, however the two got out of step.
+    abandoned = conn.execute(
+        "SELECT c.id FROM jobs c JOIN jobs p ON p.id=c.parent"
+        " WHERE c.status IN ('queued','running') AND p.status IN ('cancelled','failed')"
+    ).fetchall()
+    for row in abandoned:
+        cancel(conn, row["id"])
     conn.execute(f"DELETE FROM locks WHERE job NOT IN (SELECT id FROM jobs WHERE {ACTIVE})")
 
 
@@ -286,6 +298,8 @@ def start(
 
     conn.execute("BEGIN IMMEDIATE")
     try:
+        if parent and get(conn, parent["id"])["status"] in FINAL:
+            raise TrioError(f"job j{parent['id']}, which you are working for, has ended: stop here")
         running = conn.execute(f"SELECT COUNT(*) FROM jobs WHERE {ACTIVE}").fetchone()[0]
         if running >= max_jobs:
             raise TrioError(
@@ -329,10 +343,10 @@ def start(
         raise
 
     mode = "write" if write else "read"
-    store.post(
-        conn, room, "trio", f"j{job_id} {caller} asked {peer} ({mode}) in {root}: {summary}", kind="job"
-    )
     try:
+        store.post(
+            conn, room, "trio", f"j{job_id} {caller} asked {peer} ({mode}) in {root}: {summary}", kind="job"
+        )
         folder = store.job_dir(job_id)
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "prompt.txt").write_text(str(prompt), encoding="utf-8")
@@ -341,7 +355,7 @@ def start(
                 [sys.executable, ENTRY, "_run", str(job_id)],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
             )
-    except OSError as exc:
+    except (OSError, sqlite3.Error) as exc:
         finalize(conn, job_id, "failed", error=f"could not start the job: {exc}")
         raise TrioError(f"could not start the job: {exc}") from exc
     conn.execute("UPDATE jobs SET pid=? WHERE id=? AND pid IS NULL", (runner.pid, job_id))
@@ -387,12 +401,16 @@ def run(job_id: int) -> int:
     try:
         with open(folder / "stdout.log", "wb") as out, open(folder / "stderr.log", "wb") as err:
             proc = subprocess.Popen(
-                argv, cwd=job["cwd"], env=env, stdout=out, stderr=err, start_new_session=True,
-                stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+                ["/bin/sh", "-c", GATE, "trio-gate", *argv], cwd=job["cwd"], env=env,
+                stdin=subprocess.PIPE, stdout=out, stderr=err, start_new_session=True,
             )
-            conn.execute("UPDATE jobs SET child_pid=? WHERE id=?", (proc.pid, job_id))
-            if stdin_text is not None:
-                threading.Thread(target=_feed, args=(proc, stdin_text), daemon=True).start()
+            try:
+                conn.execute("UPDATE jobs SET child_pid=? WHERE id=?", (proc.pid, job_id))
+            except BaseException:
+                proc.stdin.close()  # the gate stays shut
+                proc.wait()
+                raise
+            threading.Thread(target=_feed, args=(proc, "go\n" + (stdin_text or "")), daemon=True).start()
             deadline = time.monotonic() + job["timeout"]
             while not _exited(proc):
                 if state["cancel"] or time.monotonic() > deadline:
@@ -409,13 +427,14 @@ def run(job_id: int) -> int:
     except OSError as exc:
         finalize(conn, job_id, "failed", error=f"could not run {argv[0]}: {exc}")
         return 1
-    if state["cancel"] or timed_out:
-        _cancel_children(conn, job_id)
+    # Close the job before its children: once it is closed no new child can start under it.
     if state["cancel"]:
         finalize(conn, job_id, "cancelled")
+        _cancel_children(conn, job_id)
         return 1
     if timed_out:
         finalize(conn, job_id, "failed", error=f"timed out after {int(job['timeout'])}s")
+        _cancel_children(conn, job_id)
         return 1
     stdout = (folder / "stdout.log").read_text(encoding="utf-8", errors="replace")
     stderr = (folder / "stderr.log").read_text(encoding="utf-8", errors="replace")
@@ -424,6 +443,8 @@ def run(job_id: int) -> int:
         (folder / "answer.md").write_text(result["answer"], encoding="utf-8")
     status = "failed" if result["error"] else "done"
     finalize(conn, job_id, status, result["answer"], result["session"], result["error"])
+    if status == "failed":
+        _cancel_children(conn, job_id)
     return 0 if status == "done" else 1
 
 
