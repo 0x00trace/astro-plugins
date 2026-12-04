@@ -482,6 +482,25 @@ class GuardTest(TrioCase):
         self.assertEqual(jobs.get(self.conn, job_id)["status"], "cancelled")
         self.assertFalse(marker.exists(), "the peer was started after the job was cancelled")
 
+    def test_a_queued_job_does_not_start_under_a_stopped_parent(self):
+        def queued_child(parent_status, marker):
+            parent = self.insert_job(parent_status, None)
+            self.conn.execute("DELETE FROM locks")
+            child = self.insert_job("queued", None)
+            self.conn.execute("UPDATE jobs SET parent=?, peer='agy' WHERE id=?", (parent, child))
+            store.job_dir(child).mkdir(parents=True)
+            (store.job_dir(child) / "prompt.txt").write_text(f"TOUCH={marker}")
+            subprocess.run([sys.executable, ENTRY, "_run", str(child)], check=False)
+            return jobs.get(self.conn, child)
+
+        stopped = self.tmp / "under-a-stopped-parent"
+        self.assertEqual(queued_child("cancelled", stopped)["status"], "cancelled")
+        self.assertFalse(stopped.exists(), "the job started although its parent had been cancelled")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM locks").fetchone()[0], 0)
+        finished = self.tmp / "under-a-finished-parent"
+        self.assertEqual(queued_child("done", finished)["status"], "done")
+        self.assertTrue(finished.exists(), "a job that its parent left running must still run")
+
     def test_no_job_starts_under_a_parent_that_has_ended(self):
         parent = self.running_parent()
         os.environ["TRIO_JOB"] = str(parent)
@@ -913,6 +932,27 @@ class McpTest(TrioCase):
             jobs.get(self.conn, job["id"])["status"], "cancelled",
             "the caller went away before it got the job's id, and the job ran on",
         )
+
+    def test_a_signalled_server_stops_the_jobs_its_calls_wait_for(self):
+        import signal
+
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            client = Client(dict(os.environ), str(self.work), "--as", "claude", "--max-wait", "60")
+            before = self.conn.execute("SELECT COALESCE(MAX(id), 0) FROM jobs").fetchone()[0]
+            client.send("tools/call", {"name": "assign", "arguments": {"peer": "codex", "prompt": "SLEEP=30", "cwd": str(self.work)}})
+            deadline = time.time() + 15
+            job = None
+            while time.time() < deadline and not (job and job["child_pid"]):
+                job = self.conn.execute("SELECT * FROM jobs WHERE id>?", (before,)).fetchone()
+                time.sleep(0.05)
+            self.assertIsNotNone(job)
+            client.proc.send_signal(sig)
+            client.proc.wait(timeout=40)
+            client.proc.stdout.close()
+            self.assertEqual(
+                jobs.get(self.conn, job["id"])["status"], "cancelled",
+                f"{sig.name} stopped the server and left its job running",
+            )
 
     def test_cancel_tool(self):
         client = self.client()

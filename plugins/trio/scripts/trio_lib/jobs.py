@@ -387,11 +387,16 @@ def run(job_id: int) -> int:
 
     signal.signal(signal.SIGTERM, on_term)
     conn = store.connect()
+    # The claim fails for a job that was cancelled while it was queued, and for one whose
+    # parent was stopped meanwhile. That one is closed here, before any peer starts.
     claimed = conn.execute(
-        "UPDATE jobs SET status='running', pid=?, started=? WHERE id=? AND status='queued'",
+        "UPDATE jobs SET status='running', pid=?, started=? WHERE id=? AND status='queued'"
+        " AND NOT EXISTS (SELECT 1 FROM jobs p WHERE p.id=jobs.parent"
+        " AND p.status IN ('cancelled','failed'))",
         (os.getpid(), time.time(), job_id),
     )
     if claimed.rowcount == 0:
+        finalize(conn, job_id, "cancelled", queued_only=True)
         return 1
     job = get(conn, job_id)
     folder = store.job_dir(job_id)
@@ -479,7 +484,10 @@ def wait(conn, job_id: int, seconds: float, stop: threading.Event | None = None)
             return job
         if not _runner_alive(job):
             reap(conn)
-        time.sleep(0.2)
+        if stop is None:
+            time.sleep(0.2)
+        else:
+            stop.wait(0.2)  # wakes at once when the call is cancelled
 
 
 def cancel(conn, job_id: int):

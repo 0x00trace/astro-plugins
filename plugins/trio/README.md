@@ -71,8 +71,9 @@ the first. It is a starting point, not a measurement.
   stops what still runs in the peer's session, so a build left in the background can't write
   after the lock is free. A job that is cancelled, fails or runs out of time takes the jobs it
   started with it. So does an `ask` or `assign` call that the harness cancels or cuts off, as
-  when you press Esc or quit during it: its job stops, because the caller never got its id. A process that started a session of its own is left alone: the
-  harnesses' daemons detach that way, and they serve your other sessions.
+  when you press Esc or quit during it: its job stops, because the caller never got its id. A
+  process that started a session of its own is left alone: the harnesses' daemons detach that
+  way, and they serve your other sessions.
 - **`cwd` is required** in the MCP tools. A harness starts the server once, in the directory the
   session began in, and the session may have moved to a git worktree since.
 - **Read-only sessions can ask.** `ask`, `wait`, `read` and `peers` are marked read-only, so an
@@ -106,8 +107,8 @@ Pressing Ctrl-C while `trio ask` or `trio assign` waits cancels its job. An agen
 command instead of the MCP tools passes `--as` with its own name (`--as claude`), so trio knows
 who is asking.
 
-`trio ask` and `trio assign` exit 0 with the answer, 1 when the job failed, 2 when trio refused it, and 3 when
-`--wait` ran out first.
+`trio ask` and `trio assign` exit 0 with the answer, 1 when the job failed, 2 when trio refused
+it, and 3 when `--wait` ran out first.
 
 ## State
 

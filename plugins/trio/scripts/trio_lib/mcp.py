@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import sys
 import threading
 
@@ -18,6 +19,7 @@ class Server:
         self.write_lock = threading.Lock()
         self.stops: dict = {}
         self.workers: set = set()
+        self.quitting = False
 
     # --- protocol ---
 
@@ -27,19 +29,29 @@ class Server:
             self.out.write(data)
             self.out.flush()
 
+    def quit(self, _sig=None, _frame=None) -> None:
+        """Signal handler: end serve() once, and ignore the signals a harness sends after."""
+        if not self.quitting:
+            self.quitting = True
+            raise KeyboardInterrupt
+
     def serve(self, inp=None) -> None:
-        for raw in inp or sys.stdin.buffer:
-            raw = raw.strip()
-            if not raw:
-                continue
-            try:
-                message = json.loads(raw)
-            except ValueError:
-                self.send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
-                continue
-            for one in message if isinstance(message, list) else [message]:
-                if isinstance(one, dict):
-                    self.dispatch(one)
+        try:
+            for raw in inp or sys.stdin.buffer:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    message = json.loads(raw)
+                except ValueError:
+                    self.send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
+                    continue
+                for one in message if isinstance(message, list) else [message]:
+                    if isinstance(one, dict):
+                        self.dispatch(one)
+        except KeyboardInterrupt:
+            pass  # told to stop by a signal: the same as a closed connection
+        self.quitting = True
         # The client is gone, and the calls still waiting can't deliver their result. Stop
         # them: an ask or assign whose job id never reached the caller must not run on.
         for stop in list(self.stops.values()):
@@ -321,5 +333,9 @@ def serve(me: str, max_wait: int) -> int:
     conn = store.connect()
     store.prune(conn)
     conn.close()
-    Server(me, max_wait).serve()
+    server = Server(me, max_wait)
+    # A harness may stop its MCP servers with a signal instead of closing the pipe.
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, server.quit)
+    server.serve()
     return 0
