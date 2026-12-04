@@ -1,0 +1,9 @@
+{
+  "name": "codex-review",
+  "version": "0.1.0",
+  "description": "/codex-review:codex-review is Claude Code's /code-review with Codex as the reviewer: the same levels, targets and flags (--fix, --comment, --max-findings) and the same review recipes, rendered from Claude Code's own source. Codex runs the review, and Claude reports, posts and fixes the findings as /code-review does.",
+  "author": {
+    "name": "astrosteveo"
+  },
+  "license": "MIT"
+}
