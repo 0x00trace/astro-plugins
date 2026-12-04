@@ -1,8 +1,8 @@
 ---
 name: orchestrate
-description: "Runs this session as an orchestrator: hands issues to subagents with a model and effort chosen per task, verifies each pull request, merges it and fast-forwards the default branch. Use when the user types /orchestrate:orchestrate, optionally with issue numbers."
+description: "Runs this session as an orchestrator: hands issues to subagents with a model and effort chosen per task, at most 3 at a time unless the user sets another limit, verifies each pull request, merges it and fast-forwards the default branch. Use when the user types /orchestrate:orchestrate, optionally with issue numbers and --max N."
 disable-model-invocation: true
-argument-hint: "[issue numbers]"
+argument-hint: "[issue numbers] [--max N]"
 ---
 
 # Orchestrate subagents
@@ -11,18 +11,31 @@ The user started this skill. For this session it is their go-ahead to merge the 
 
 Do the work through subagents. Write code yourself only for a small fix to a pull request under review, or when the user asks.
 
-This skill holds the general procedure. The repository's instructions (`AGENTS.md`, `CLAUDE.md` and the documents they list) hold its own rules: how to claim an issue, name a branch, build, test and check a change, and which model and effort fit its kinds of tasks. Where the repository has a rule, it comes before the rule here.
+The repository's instructions (`AGENTS.md`, `CLAUDE.md` and the documents they list) come before the rules here: how to claim an issue, name a branch, build, test and check a change, and which model and effort fit its tasks.
+
+## Limit and tokens
+
+Run at most N sessions at a time: the limit in $ARGUMENTS (such as `--max 2`) or one the user gives later, and 3 otherwise. Count each subagent and Codex run that this session started and that has not reported yet, authors woken with SendMessage included. Queue the rest. When a place frees, give it first to work that finishes an open pull request (a verifier or a fix), then to a new issue. Each running session adds reports that wake this thread and changes that the others must rebase onto: a run with up to 11 subagents at a time read 1.47 billion tokens in 15 hours.
+
+Each turn of this thread reads its whole context again, so it costs the context's size times the number of turns. Keep both small:
+
+- Wait for a subagent's report: don't read its output or check its status while it runs. Wait for a condition, such as `CLEAN` or a finished check, with one command or script that loops until it holds or times out, not with a check in each turn.
+- Keep diffs, logs and long output out of this thread. Send them to a file and read only the lines you need.
+- Keep the state of the work in a file in the scratchpad: the queue, each running session with its task, model and effort, and each pull request with its verification. Update it when something changes, and read it after a compaction.
+- Put the steps that a rule asks of every change, such as an outside review before the pull request, in the author's prompt, so that they run in the author's context and not here.
+
+A subagent's turns cost the same way. Use `subagent_type: "long-run:worker"` when the agent list has it: it compacts before 100k tokens, keeps long output in files, and ends with a short report. Otherwise use `general-purpose` and put those rules in the prompt. Give each subagent one issue, and split an issue that needs more than one context.
 
 ## Start
 
-1. Read the repository's instructions and the documents they list. Note the repository's rules for models and effort, if it has them.
-2. Run `git fetch origin`, `gh issue list --state open`, `gh pr list --state open` and `git worktree list`. Check with ListAgents for other sessions in the repository.
-3. If $ARGUMENTS names issues, take those. Otherwise propose the open issues that no session claims (no `in progress` label, no open pull request and no unreleased claim comment), and ask the user which to start with. Ask before taking over an issue that another session has claimed.
-4. Before you run issues at the same time, check which files each one changes. Run two at the same time only when their files differ, or tell each subagent which shared files to avoid.
+1. Read the repository's instructions and the documents they list.
+2. Run `git fetch origin`, `gh issue list --state open`, `gh pr list --state open` and `git worktree list`, and check with ListAgents for other sessions in the repository.
+3. If $ARGUMENTS names issues, take those. Otherwise propose the open issues that no session claims (no `in progress` label, no open pull request and no unreleased claim comment), and ask the user which to start with. Ask before taking over an issue that another session has claimed. Say which limit you use.
+4. Run two issues at the same time only when they change different files, or tell each subagent which shared files to avoid.
 
 ## Choose a model and effort
 
-Use the repository's rules first. Where it has none for a task, use this table. Choose by how hard the task is and by what a wrong result costs, not by the size of the diff. Use xhigh and max when the task needs them: a wrong rule, a wrong diagnosis or a wrong design costs more than the tokens of a higher level.
+Where the repository has no rule for a task, use this table. Choose by how hard the task is and by what a wrong result costs, not by the size of the diff. Use xhigh and max when the task needs them: a wrong rule, a wrong diagnosis or a wrong design costs more than the tokens of a higher level.
 
 | Model and effort | Tasks |
 | --- | --- |
@@ -40,32 +53,32 @@ Raise the level when a task fails. When a subagent reports a task as unresolved,
 ## Start a subagent
 
 - Run `git fetch origin` right before each start.
-- Use `tools.Agent` with `isolation: "worktree"`, `subagent_type: "general-purpose"`, and the model and effort from the section above.
+- Use `tools.Agent` with `isolation: "worktree"`, the subagent type from "Limit and tokens", and the model and effort from the table.
 - The prompt is self-contained. It tells the subagent to:
   - read the repository's instructions and the documents of the topic
   - run `git fetch origin`, reset to `origin/<default branch>` before the first edit if HEAD is elsewhere, and rename the branch by the repository's rule
   - run the repository's setup for a new worktree, and claim the issue as the repository describes
-  - name the files of parallel work to avoid
+  - avoid the files of parallel work, which the prompt names
   - run the formatter, the linters, the build and the tests that the repository names, and any run that shows the effect of the change, before and after where it applies. A defect counts as reproduced only when at least 3 runs show it. A fix counts as working only when enough runs show the defect gone that a defect at the measured rate would show in one of them with 95 % probability: ln 0.05 / ln (1 − rate) runs, and at least 3. Use a fast, repeatable reproduction (a replay, a unit test) while looking for the cause, and full runs to confirm. Look at the output that the change affects, such as pictures, and not only at logs
   - commit and open a pull request with `Closes #N` or `Part of #N`, and not merge it
-  - end with a report: the pull request, worktree, branch, commands with results, the effect of the change as the repository measures it, and open questions
+  - end with a short report, since it goes into this thread's context: the pull request, worktree, branch, commands with results, the effect of the change as the repository measures it, and open questions. Name the file that holds a log or a diff instead of pasting it
 - For work in Codex, run `codex exec`, not the Codex plugin.
-- While subagents run, pass news to them with SendMessage: for example when the default branch moves or another session changes a shared file. Answer messages from other sessions.
+- Pass news to running subagents with SendMessage, such as when the default branch moves or another session changes a shared file. Answer messages from other sessions.
 
 ## Verify a pull request
 
-A verifier subagent verifies each pull request: a new subagent that did not write the change and has not seen the author's reasoning. It reads the change without the author's assumptions, and the diffs and logs stay out of this thread.
+A new subagent verifies each pull request: one that did not write the change and has not seen the author's reasoning.
 
-1. Run `git fetch origin` and start the verifier with `tools.Agent`, `isolation: "worktree"`, and at least the model and effort of the author's task: Opus, high for a code change, and Sonnet, medium for documentation, unless the repository's rules say otherwise.
+1. Run `git fetch origin` and start the verifier with `tools.Agent` and `isolation: "worktree"`, with Opus, high for a code change and Sonnet, medium for documentation, unless the repository's rules say otherwise. For a task that the table puts at Fable, use the author's model and effort.
 2. The prompt gives the pull request number, the issue and its acceptance list, and the claims of the author's report: the commands and their results, and the effects that the pull request names. It does not give the author's explanations. It tells the verifier to:
    - read the repository's instructions, check out the pull request's branch in its own worktree, and run the repository's setup
    - check that the branch contains the default branch and that the local commit equals the remote branch
    - read the diff and check it against the acceptance list, and check that the evidence supports each claim
    - search the diff, the commit messages and the pull request text for what the repository's rules keep out, such as private names or paths
-   - run the repository's checks, build and tests, and each run whose result the pull request reports, under `timeout -k 5`, and compare the results with the claims. A run whose result can vary (timing, threads, pictures) is repeated as often as the repository says, and at least 3 times
+   - run the repository's checks, build and tests, and each run whose result the pull request reports, under `timeout -k 5`, and compare the results with the claims. Repeat a run whose result can vary (timing, threads, pictures) as often as the repository says, and at least 3 times
    - not edit, commit or push, and not comment on the pull request
-   - end with a report: each check with its command and result, each claim as confirmed or not confirmed, and each finding with the file and line
-3. Read the report. If a check fails or a claim is not confirmed, send the finding to the author with SendMessage, or fix it yourself if it is small, and start a new verifier for the new commit. Do not merge a pull request that fails a check.
+   - end with a short report: each check with its command and result, each claim as confirmed or not confirmed, and each finding with the file and line
+3. If a check fails or a claim is not confirmed, send the finding to the author with SendMessage, or fix it yourself if it is small, and start a new verifier for the new commit. Do not merge a pull request that fails a check.
 4. Remove the verifier's worktree after its report: it has no changes of its own.
 
 ## Merge
@@ -73,7 +86,7 @@ A verifier subagent verifies each pull request: a new subagent that did not writ
 Run this in a separate script that uses only the main checkout: `git -C <main checkout>` and `gh ... --repo OWNER/REPO`.
 
 1. `git fetch origin`. If the default branch moved since the verification, read the new commits. For a change that can conflict, rebase and verify again.
-2. Wait until `gh pr view N --json mergeStateStatus` shows `CLEAN`.
+2. Wait until `gh pr view N --json mergeStateStatus` shows `CLEAN`, in one loop with a timeout.
 3. Post a review comment with what you checked and the results: `gh pr review N --comment`. GitHub does not let the author approve their own pull request, and all sessions use one account.
 4. `gh pr merge N --squash`. Add `--delete-branch` only for the last part of a stack.
 5. `git fetch origin` and `git -C <main checkout> merge --ff-only origin/<default branch>`, when the main checkout is on the default branch and has no changes.
