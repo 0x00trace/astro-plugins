@@ -32,7 +32,7 @@ The session runs at most 3 subagents and Codex runs at a time, or the number aft
 A 15-hour run of an earlier version on 2026-12-02 read 1.47 billion tokens with up to 11 subagents at a time. Most of it came from contexts that grew past 200k tokens and were read again each turn: the main thread took 656 turns, many of them checking on subagents and Codex runs. So the skill also keeps each turn small:
 
 - The main thread waits for each subagent's report instead of checking on it, waits for a pull request to become mergeable in one loop, keeps diffs and logs in files, and keeps the state of the work in a file that it reads after a compaction.
-- Steps that a rule asks of every change, such as a Codex review, run in the author's context.
+- Each author reviews its commits with the `codex-review` skill (`/codex-review`) before it opens the pull request, so the review runs in the author's context. Without that skill, it uses the review that the user's or the repository's rules name.
 - Subagents run as `long-run:worker` when the [long-run](../long-run) plugin is installed. It compacts before 100k tokens and keeps long output in files. Otherwise they run as `general-purpose` with the same rules in their prompt.
 - Verifiers run at Opus, high for code and Sonnet, medium for documentation, and at the author's level only for a task that the skill's table puts at Fable.
 
@@ -53,4 +53,4 @@ claude plugin validate plugins/orchestrate
 
 The plugin has no scripts, so it has no unit tests. The skill was checked in a live session: `/orchestrate:orchestrate` appears in the command menu with its description, and running it loads the skill from the plugin and starts its first step.
 
-The limit was checked on 2026-12-03 in a live session on a sandbox repository with a local stand-in for `gh`: `/orchestrate:orchestrate 1 2 3 --max 2`. It started the authors of issues 1 and 2, then the verifiers of both pull requests before the author of issue 3, never ran more than 2 subagents at a time, and merged all three. Its subagents ran as `long-run:worker`, and its main thread took 19 turns and peaked at 73k tokens of context.
+The limit was checked on 2026-12-03 in a live session on a sandbox repository with a local stand-in for `gh`: `/orchestrate:orchestrate 1 2 3 --max 2`. It started the authors of issues 1 and 2, then the verifiers of both pull requests before the author of issue 3, never ran more than 2 subagents at a time, and merged all three. Its subagents ran as `long-run:worker`, and its main thread took 19 turns and peaked at 73k tokens of context. A second run, `/orchestrate:orchestrate 1 3 --max 1`, ran one subagent at a time, and each author reviewed its commits with the `codex-review` skill before opening its pull request (with a stand-in for the Codex CLI).

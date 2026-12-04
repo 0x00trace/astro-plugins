@@ -15,14 +15,14 @@ The repository's instructions (`AGENTS.md`, `CLAUDE.md` and the documents they l
 
 ## Limit and tokens
 
-Run at most N sessions at a time: the limit in $ARGUMENTS (such as `--max 2`) or one the user gives later, and 3 otherwise. Count each subagent and Codex run that this session started and that has not reported yet, authors woken with SendMessage included. Queue the rest. When a place frees, give it first to work that finishes an open pull request (a verifier or a fix), then to a new issue. Each running session adds reports that wake this thread and changes that the others must rebase onto: a run with up to 11 subagents at a time read 1.47 billion tokens in 15 hours.
+Run at most N sessions at a time: the limit in $ARGUMENTS (such as `--max 2`) or one the user gives later, and 3 otherwise. Count each subagent and Codex run that this session started and that has not reported yet, authors woken with SendMessage included. A review that an author runs is part of the author's place. Queue the rest. When a place frees, give it first to work that finishes an open pull request (a verifier or a fix), then to a new issue. Each running session adds reports that wake this thread and changes that the others must rebase onto: a run with up to 11 subagents at a time read 1.47 billion tokens in 15 hours.
 
 Each turn of this thread reads its whole context again, so it costs the context's size times the number of turns. Keep both small:
 
 - Wait for a subagent's report: don't read its output or check its status while it runs. Wait for a condition, such as `CLEAN` or a finished check, with one command or script that loops until it holds or times out, not with a check in each turn.
 - Keep diffs, logs and long output out of this thread. Send them to a file and read only the lines you need.
 - Keep the state of the work in a file in the scratchpad: the queue, each running session with its task, model and effort, and each pull request with its verification. Update it when something changes, and read it after a compaction.
-- Put the steps that a rule asks of every change, such as an outside review before the pull request, in the author's prompt, so that they run in the author's context and not here.
+- Put the steps that a rule asks of every change, such as the Codex review before the pull request, in the author's prompt, so that they run in the author's context and not here.
 
 A subagent's turns cost the same way. Use `subagent_type: "long-run:worker"` when the agent list has it: it compacts before 100k tokens, keeps long output in files, and ends with a short report. Otherwise use `general-purpose` and put those rules in the prompt. Give each subagent one issue, and split an issue that needs more than one context.
 
@@ -60,9 +60,10 @@ Raise the level when a task fails. When a subagent reports a task as unresolved,
   - run the repository's setup for a new worktree, and claim the issue as the repository describes
   - avoid the files of parallel work, which the prompt names
   - run the formatter, the linters, the build and the tests that the repository names, and any run that shows the effect of the change, before and after where it applies. A defect counts as reproduced only when at least 3 runs show it. A fix counts as working only when enough runs show the defect gone that a defect at the measured rate would show in one of them with 95 % probability: ln 0.05 / ln (1 − rate) runs, and at least 3. Use a fast, repeatable reproduction (a replay, a unit test) while looking for the cause, and full runs to confirm. Look at the output that the change affects, such as pictures, and not only at logs
-  - commit and open a pull request with `Closes #N` or `Part of #N`, and not merge it
+  - commit, then review the commits with the codex-review skill (the Skill tool, skill `codex-review`, no arguments: it reviews the branch against the default branch at the level the user chose last), and handle its findings as the user's and the repository's rules say. If this session's skill list has no `codex-review`, name the review that those rules ask for instead
+  - open a pull request with `Closes #N` or `Part of #N`, and not merge it
   - end with a short report, since it goes into this thread's context: the pull request, worktree, branch, commands with results, the effect of the change as the repository measures it, and open questions. Name the file that holds a log or a diff instead of pasting it
-- For work in Codex, run `codex exec`, not the Codex plugin.
+- To hand an implementation task to Codex, run `codex exec`, not the Codex plugin.
 - Pass news to running subagents with SendMessage, such as when the default branch moves or another session changes a shared file. Answer messages from other sessions.
 
 ## Verify a pull request
