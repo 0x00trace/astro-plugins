@@ -26,7 +26,9 @@ const R_family = /sol/.test(R_model) ? 'claude-opus-5' : /terra/.test(R_model) ?
 const dummy = new Proxy(function () {}, { get: (t, k) => (k === Symbol.toPrimitive ? () => '' : dummy), apply: () => dummy, construct: () => dummy });
 const keep = new Set(['JSON','process','Object','Math','String','Number','Array','Set','Map','Boolean','RegExp','undefined','console','Symbol','Error','Promise','parseInt','isNaN','Infinity','NaN','globalThis','Reflect','Date']);
 // wt: the subagent tool the recipes name; Codex spawns its own. hC: the findings tool, which only Claude has.
-const store = { P: (n, one, many) => (n === 1 ? one : (many ?? one + 's')), wt: 'subagent', hC: 'ReportFindings' };
+// uKn, qQ: the host and owner/repo patterns of the pull request URL regex, defined outside the source kept here.
+const store = { P: (n, one, many) => (n === 1 ? one : (many ?? one + 's')), wt: 'subagent', hC: 'ReportFindings',
+  uKn: '[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+', qQ: '[A-Za-z0-9_.-]+' };
 const scope = new Proxy(store, {
   has: (t, k) => typeof k === 'string' && !keep.has(k) && !k.startsWith('R_'),
   get: (t, k) => (k === Symbol.unscopables ? undefined : (k in t ? t[k] : dummy)),
@@ -697,16 +699,17 @@ var Fe=32;function zo({maxFindings:e},o,s,h){let g=ye().codeReviewLastMaxFinding
   const cellInfo = le[R_family][R_level];
   if (!cellInfo) throw new Error('unknown level ' + R_level);
   const cell = cellInfo.cell;
-  const maxFindings = R_maxArg === undefined ? undefined : R_maxArg === 'all' || R_maxArg === 'default' ? R_maxArg : Number(R_maxArg) > 0 ? Number(R_maxArg) : undefined;
+  const maxFindings = R_maxArg === undefined ? undefined : R_maxArg === 'all' || R_maxArg === 'default' ? R_maxArg : /^\d+$/.test(R_maxArg) && Number(R_maxArg) > 0 ? Number(R_maxArg) : undefined;
   const ignored = R_maxArg !== undefined && maxFindings === undefined;
   // The reviewer answers in the forked reviewer's JSON contract (_o); Claude holds the findings tool.
   const U = zo({ maxFindings }, cell, false, undefined);
   const notice = Jo({ ...U, ignored }, 'the user');
 
   let budget = '';
-  if (cellInfo.finderBudgetHint) {
+  // A target that isn't a range (a pull request, branch or path) can't be measured here, so it gets no budget.
+  if (cellInfo.finderBudgetHint && (!R_target || /\.\./.test(R_target))) {
     try {
-      const range = R_target && /\.\./.test(target) ? target : '@{upstream}...HEAD';
+      const range = R_target || '@{upstream}...HEAD';
       const out = R_execFileSync('git', ['diff', '--numstat', range], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
       let lines = 0;
       for (const l of out.split('\n')) { const m = l.match(/^(\d+)\t(\d+)\t/); if (m) lines += Number(m[1]) + Number(m[2]); }
