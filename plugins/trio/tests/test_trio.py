@@ -236,6 +236,116 @@ class LockTest(TrioCase):
             jobs.start(self.conn, "agy", "x", caller="user", cwd=str(self.work))
 
 
+class GuardTest(TrioCase):
+    """The lock must not outlive its promise: no writer left running once it is free."""
+
+    def running(self, prompt, **kw):
+        job = jobs.start(self.conn, "codex", prompt, caller="user", cwd=str(self.work), write=True, **kw)
+        deadline = time.time() + 10
+        while not jobs.get(self.conn, job["id"])["child_pid"] and time.time() < deadline:
+            time.sleep(0.05)
+        return jobs.get(self.conn, job["id"])
+
+    def test_reaping_a_dead_runner_stops_its_peer(self):
+        marker = self.tmp / "late"
+        job = self.running(f"SLEEP=2 TOUCH={marker}")
+        os.kill(job["pid"], 9)
+        time.sleep(0.3)
+        second = self.ask("agy", "edit", write=True)
+        self.assertEqual(second["status"], "done", second["error"])
+        self.assertEqual(jobs.get(self.conn, job["id"])["status"], "failed")
+        time.sleep(2.5)
+        self.assertFalse(marker.exists(), "the first writer kept running after its lock was given away")
+
+    def test_cancel_rereads_a_job_that_started_meanwhile(self):
+        marker = self.tmp / "late"
+        job = self.running(f"SLEEP=2 TOUCH={marker}")
+        stale = dict(job, status="queued", pid=None, child_pid=None)
+        real, calls = jobs.get, []
+
+        def get_stale_once(conn, job_id):
+            calls.append(job_id)
+            return stale if len(calls) == 1 else real(conn, job_id)
+
+        jobs.get = get_stale_once
+        self.addCleanup(setattr, jobs, "get", real)
+        self.assertEqual(jobs.cancel(self.conn, job["id"])["status"], "cancelled")
+        time.sleep(2.5)
+        self.assertFalse(marker.exists(), "cancel reported success and the peer kept running")
+
+    def test_cancel_stops_the_peers_children(self):
+        marker = self.tmp / "helper"
+        job = self.running(f"HELPER={marker} SLEEP=30")
+        time.sleep(0.5)
+        self.assertEqual(jobs.cancel(self.conn, job["id"])["status"], "cancelled")
+        time.sleep(4.5)
+        self.assertFalse(marker.exists(), "a child of the peer outlived the cancelled job")
+
+    def test_a_job_and_its_thread_close_together(self):
+        job_id = self.conn.execute(
+            "INSERT INTO jobs (peer, caller, depth, cwd, root, room, writes, thread, timeout, status,"
+            " pid, summary, created) VALUES ('codex','user',1,?,?,?,0,'t',60,'running',?,'x',?)",
+            (str(self.work), str(self.work), str(self.work), os.getpid(), time.time()),
+        ).lastrowid
+        watch = store.connect()
+        self.addCleanup(watch.close)
+        seen = []
+
+        class Spy:
+            def __init__(self, conn):
+                self.conn = conn
+
+            def __getattr__(self, name):
+                return getattr(self.conn, name)
+
+            def execute(self, sql, *args):
+                cur = self.conn.execute(sql, *args)
+                if sql.startswith("UPDATE jobs SET status=?"):
+                    status = watch.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()[0]
+                    thread = watch.execute("SELECT COUNT(*) FROM threads").fetchone()[0]
+                    seen.append((status, thread))
+                return cur
+
+        jobs.finalize(Spy(self.conn), job_id, "done", "answer", "session-9")
+        self.assertEqual(seen, [("running", 0)], "another process saw the job done before its thread was saved")
+        row = watch.execute("SELECT session FROM threads WHERE name='t'").fetchone()
+        self.assertEqual(row["session"], "session-9")
+
+    def test_a_job_that_cannot_be_set_up_frees_its_lock(self):
+        (store.home() / "jobs").write_text("in the way")
+        with self.assertRaisesRegex(jobs.TrioError, "could not start"):
+            jobs.start(self.conn, "codex", "edit", caller="user", cwd=str(self.work), write=True)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM locks").fetchone()[0], 0)
+        self.assertEqual(self.conn.execute("SELECT status FROM jobs").fetchone()[0], "failed")
+
+    def test_state_is_private(self):
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        os.environ["TRIO_HOME"] = str(self.tmp / "fresh")
+        store.connect().close()
+        self.assertEqual((self.tmp / "fresh").stat().st_mode & 0o077, 0)
+        os.chmod(self.tmp / "fresh", 0o755)
+        store.connect().close()
+        self.assertEqual((self.tmp / "fresh").stat().st_mode & 0o077, 0)
+
+    def test_old_jobs_are_dropped_without_the_mcp_server(self):
+        long_ago = time.time() - 40 * 86400
+        old = self.conn.execute(
+            "INSERT INTO jobs (peer, caller, depth, cwd, root, room, writes, timeout, status, summary,"
+            " created, ended) VALUES ('codex','user',1,'/x','/x','/x',0,60,'done','x',?,?)",
+            (long_ago, long_ago),
+        ).lastrowid
+        store.job_dir(old).mkdir(parents=True)
+        self.conn.execute(
+            "INSERT INTO messages (room, sender, recipient, kind, text, ts) VALUES ('/x','a','all','msg','old',?)",
+            (long_ago,),
+        )
+        self.ask("codex", "hello")
+        self.assertIsNone(jobs.get(self.conn, old))
+        self.assertFalse(store.job_dir(old).exists())
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM messages WHERE text='old'").fetchone()[0], 0)
+
+
 class ChainTest(TrioCase):
     def test_a_peer_may_consult_the_third_agent(self):
         job = self.ask("codex", "NEST=agy", caller="claude")

@@ -50,6 +50,29 @@ def _alive(pid: int | None) -> bool:
     return not (stat and stat[0] == "Z")
 
 
+def _owns(pid: int | None, job_id: int) -> bool:
+    """Whether pid is still this job's runner or peer, and not another process that got its
+    number: the runner's command line ends in _run <id>, and the peer has TRIO_JOB=<id>."""
+    if not _alive(pid):
+        return False
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            argv = f.read().split(b"\0")
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            env = f.read().split(b"\0")
+    except OSError:
+        return False
+    tag = str(job_id).encode()
+    return b"TRIO_JOB=" + tag in env or (b"_run" in argv and argv[argv.index(b"_run") + 1 : argv.index(b"_run") + 2] == [tag])
+
+
+def _kill_group(pgid: int) -> None:
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def get(conn, job_id: int):
     return conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
 
@@ -95,38 +118,57 @@ def _callers(conn, job) -> set[str]:
     return seen
 
 
-def finalize(conn, job_id: int, status: str, answer=None, session=None, error=None) -> None:
-    """Close a job once: record its outcome, free its lock, remember its thread, tell the board."""
-    cur = conn.execute(
-        f"UPDATE jobs SET status=?, answer=?, session=?, error=?, ended=? WHERE id=? AND {ACTIVE}",
-        (status, answer, session, error, time.time(), job_id),
-    )
-    if cur.rowcount == 0:
-        return
-    conn.execute("DELETE FROM locks WHERE job=?", (job_id,))
-    job = get(conn, job_id)
-    if job["thread"] and session:
-        conn.execute(
-            "INSERT OR REPLACE INTO threads (cwd, peer, name, session, updated) VALUES (?,?,?,?,?)",
-            (job["cwd"], job["peer"], job["thread"], session, time.time()),
+def finalize(
+    conn, job_id: int, status: str, answer=None, session=None, error=None, queued_only=False
+) -> bool:
+    """Close a job once, in one transaction, so no other process sees it half closed: record
+    its outcome, free its lock, remember its thread, tell the board. False when another
+    process closed it first (or, with queued_only, when it has started)."""
+    own = not conn.in_transaction
+    if own:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        open_states = "status='queued'" if queued_only else ACTIVE
+        cur = conn.execute(
+            f"UPDATE jobs SET status=?, answer=?, session=?, error=?, ended=? WHERE id=? AND {open_states}",
+            (status, answer, session, error, time.time(), job_id),
         )
-    took = int(job["ended"] - (job["started"] or job["created"]))
-    if status == "done":
-        note = f"answered in {took}s"
-    elif status == "cancelled":
-        note = "was cancelled"
-    else:
-        first = ((error or "").strip().splitlines() or [""])[0][:200]
-        note = f"failed: {first}" if first else "failed"
-    store.post(conn, job["room"], "trio", f"j{job_id} {job['peer']} {note}", kind="job")
+        if cur.rowcount:
+            conn.execute("DELETE FROM locks WHERE job=?", (job_id,))
+            job = get(conn, job_id)
+            if job["thread"] and session:
+                conn.execute(
+                    "INSERT OR REPLACE INTO threads (cwd, peer, name, session, updated) VALUES (?,?,?,?,?)",
+                    (job["cwd"], job["peer"], job["thread"], session, time.time()),
+                )
+            took = int(job["ended"] - (job["started"] or job["created"]))
+            if status == "done":
+                note = f"answered in {took}s"
+            elif status == "cancelled":
+                note = "was cancelled"
+            else:
+                first = ((error or "").strip().splitlines() or [""])[0][:200]
+                note = f"failed: {first}" if first else "failed"
+            store.post(conn, job["room"], "trio", f"j{job_id} {job['peer']} {note}", kind="job")
+        if own:
+            conn.execute("COMMIT")
+        return bool(cur.rowcount)
+    except BaseException:
+        if own:
+            conn.execute("ROLLBACK")
+        raise
 
 
 def reap(conn) -> None:
-    """Fail the jobs whose runner is gone, so their locks and threads free up."""
+    """Fail the jobs whose runner is gone, so their locks and threads free up. A peer that
+    outlived its runner is stopped first: nothing would record its answer, and its lock is
+    about to go to someone else."""
     for job in conn.execute(f"SELECT * FROM jobs WHERE {ACTIVE}").fetchall():
         if _alive(job["pid"]):
             continue
         if job["status"] == "running" or time.time() - job["created"] > 20:
+            if _owns(job["child_pid"], job["id"]):
+                _kill_group(job["child_pid"])
             finalize(conn, job["id"], "failed", error="its runner process died")
     conn.execute(f"DELETE FROM locks WHERE job NOT IN (SELECT id FROM jobs WHERE {ACTIVE})")
 
@@ -173,13 +215,9 @@ def start(
     root = store.worktree_root(cwd)
     room = store.room_for(cwd)
     resume = None
-    if thread:
-        row = conn.execute(
-            "SELECT session FROM threads WHERE cwd=? AND peer=? AND name=?", (cwd, peer, thread)
-        ).fetchone()
-        resume = row["session"] if row else None
     summary = " ".join(str(prompt).split())[:140]
     max_jobs = _limit("TRIO_MAX_JOBS", 4)
+    store.prune(conn)
 
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -194,6 +232,12 @@ def start(
             (cwd, peer, thread),
         ).fetchone():
             raise TrioError(f"thread {thread!r} with {peer} is busy: wait for its job first")
+        if thread:
+            # Read after the busy check: a job closes together with its thread's session.
+            row = conn.execute(
+                "SELECT session FROM threads WHERE cwd=? AND peer=? AND name=?", (cwd, peer, thread)
+            ).fetchone()
+            resume = row["session"] if row else None
         if write:
             held = conn.execute(
                 "SELECT j.id, j.peer FROM locks l JOIN jobs j ON j.id=l.job WHERE l.root=?", (root,)
@@ -220,38 +264,48 @@ def start(
         conn.execute("ROLLBACK")
         raise
 
-    folder = store.job_dir(job_id)
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "prompt.txt").write_text(str(prompt), encoding="utf-8")
     mode = "write" if write else "read"
     store.post(
         conn, room, "trio", f"j{job_id} {caller} asked {peer} ({mode}) in {root}: {summary}", kind="job"
     )
     try:
+        folder = store.job_dir(job_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "prompt.txt").write_text(str(prompt), encoding="utf-8")
         with open(folder / "runner.log", "ab") as log:
             runner = subprocess.Popen(
                 [sys.executable, ENTRY, "_run", str(job_id)],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
             )
     except OSError as exc:
-        finalize(conn, job_id, "failed", error=f"could not start the runner: {exc}")
-        raise TrioError(f"could not start the runner: {exc}") from exc
+        finalize(conn, job_id, "failed", error=f"could not start the job: {exc}")
+        raise TrioError(f"could not start the job: {exc}") from exc
     conn.execute("UPDATE jobs SET pid=? WHERE id=? AND pid IS NULL", (runner.pid, job_id))
     threading.Thread(target=runner.wait, daemon=True).start()
     return get(conn, job_id)
 
 
 def _stop_group(proc: subprocess.Popen) -> None:
-    for sig, grace in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
+    """Stop the peer and everything left in its process group, so nothing it started is
+    still writing when the job's lock is freed."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        proc.poll()
         try:
-            os.killpg(proc.pid, sig)
-        except (ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, 0)
+        except ProcessLookupError:
+            break  # the group is empty
+        except PermissionError:
             pass
-        try:
-            proc.wait(timeout=grace)
-            return
-        except subprocess.TimeoutExpired:
-            continue
+        if proc.returncode is not None and time.monotonic() > deadline - 3:
+            break  # the peer is gone and its children had 2 seconds
+        time.sleep(0.1)
+    _kill_group(proc.pid)
+    proc.wait()
 
 
 def run(job_id: int) -> int:
@@ -348,14 +402,11 @@ def cancel(conn, job_id: int):
     if job["status"] in FINAL:
         return job
     # A queued job has no peer yet: close it here, and its runner finds nothing to claim.
-    closed = conn.execute(
-        "UPDATE jobs SET status='cancelled', ended=? WHERE id=? AND status='queued'",
-        (time.time(), job_id),
-    )
-    if closed.rowcount:
-        conn.execute("DELETE FROM locks WHERE job=?", (job_id,))
-        store.post(conn, job["room"], "trio", f"j{job_id} {job['peer']} was cancelled", kind="job")
+    if finalize(conn, job_id, "cancelled", queued_only=True):
         return get(conn, job_id)
+    job = get(conn, job_id)  # it started meanwhile: these are its runner and peer now
+    if job["status"] in FINAL:
+        return job
     if _alive(job["pid"]):
         try:
             os.kill(job["pid"], signal.SIGTERM)
@@ -365,11 +416,8 @@ def cancel(conn, job_id: int):
         if job["status"] in FINAL:
             return job
     for pid in (job["child_pid"], job["pid"]):
-        if _alive(pid):
-            try:
-                os.killpg(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+        if _owns(pid, job_id):
+            _kill_group(pid)
     finalize(conn, job_id, "cancelled")
     return get(conn, job_id)
 

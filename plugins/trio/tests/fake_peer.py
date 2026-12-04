@@ -1,6 +1,7 @@
 """A stand-in for codex, claude and agy: prints what each prints, and obeys words in the prompt.
 
-SLEEP=<seconds> waits first, FAIL exits 1 with no answer, TOUCH=<path> makes a file, and
+SLEEP=<seconds> waits first, FAIL exits 1 with no answer, TOUCH=<path> makes a file,
+HELPER=<path> leaves a child that ignores SIGTERM and makes a file 4 seconds later, and
 NEST=<peer> asks that peer through the trio command (ASSIGN makes it an assign, and NOENV
 hides TRIO_JOB from it first).
 """
@@ -22,6 +23,10 @@ with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as log:
     record = {"kind": kind, "argv": argv, "prompt": prompt, "cwd": os.getcwd(), "job": os.environ.get("TRIO_JOB")}
     log.write(json.dumps(record) + "\n")
 
+found = re.search(r"HELPER=(\S+)", prompt)
+if found:
+    helper = "import signal,sys,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(4); open(sys.argv[1], 'w').close()"
+    subprocess.Popen([sys.executable, "-c", helper, found.group(1)])
 found = re.search(r"SLEEP=([\d.]+)", prompt)
 if found:
     time.sleep(float(found.group(1)))

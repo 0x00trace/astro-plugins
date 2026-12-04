@@ -64,8 +64,8 @@ the first. It is a starting point, not a measurement.
 - **Read-only sessions can ask.** `ask`, `wait`, `read` and `peers` are marked read-only, so an
   agent in Codex's read-only sandbox or Claude Code's plan mode can still call them. An agent
   that was asked read-only can't `assign`.
-- **No loops.** A peer asked through trio can consult the third agent once, and can't ask its
-  caller back or itself. `TRIO_MAX_DEPTH` (2) sets the depth.
+- **No loops.** A peer asked through trio can consult the third agent, and can't ask its caller
+  back or itself. `TRIO_MAX_DEPTH` (2) sets how deep a chain of asks goes.
 - **Limits.** At most `TRIO_MAX_JOBS` (4) jobs run at once, and a job is stopped after
   `TRIO_JOB_TIMEOUT` (1800) seconds.
 - **One board per repository.** All worktrees of a repository share it, and other repositories

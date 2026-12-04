@@ -46,7 +46,10 @@ def job_dir(job_id: int) -> Path:
 
 
 def connect() -> sqlite3.Connection:
-    home().mkdir(parents=True, exist_ok=True)
+    # Prompts and answers can quote private code: keep the folder to its owner.
+    home().mkdir(parents=True, exist_ok=True, mode=0o700)
+    if home().stat().st_mode & 0o077:
+        os.chmod(home(), 0o700)
     conn = sqlite3.connect(home() / "trio.db", timeout=30, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=30000")
