@@ -12,7 +12,8 @@ You lead. The other two agents work for this task through trio's tools (`ask`, `
 If the tools are missing, run `"${CLAUDE_PLUGIN_ROOT}/scripts/trio" doctor`. When it reports trio
 as not registered, run `"${CLAUDE_PLUGIN_ROOT}/scripts/trio" install` and tell the user that open
 sessions get the tools after a restart. Until then the `trio` command does the same from a shell:
-`trio ask codex --cwd "$PWD" "..."`, `trio read`, `trio --help`.
+`trio ask codex --as claude --cwd "$PWD" "..."`, `trio read`, `trio --help`. Always pass
+`--as claude` there: it tells trio who is asking, which is what stops the peer from asking you back.
 
 ## 1. Read the roster
 

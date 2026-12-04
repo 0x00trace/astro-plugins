@@ -102,6 +102,10 @@ trio post --as steve "main is frozen until the release tag"
 trio read --after 12 --wait 600
 ```
 
+Pressing Ctrl-C while `trio ask` or `trio assign` waits cancels its job. An agent that uses the
+command instead of the MCP tools passes `--as` with its own name (`--as claude`), so trio knows
+who is asking.
+
 `trio ask` and `trio assign` exit 0 with the answer, 1 when the job failed, 2 when trio refused it, and 3 when
 `--wait` ran out first.
 

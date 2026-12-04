@@ -946,6 +946,28 @@ class CliTest(TrioCase):
         self.assertIn("j2 failed", listing)
         self.assertEqual(self.run_cli("jobs").stdout.strip(), "No jobs.")
 
+    def test_ctrl_c_stops_the_job_it_was_waiting_for(self):
+        import signal
+
+        cli = subprocess.Popen(
+            [sys.executable, ENTRY, "assign", "codex", "SLEEP=30"], cwd=self.work,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        deadline = time.time() + 15
+        job = None
+        while time.time() < deadline and not (job and job["child_pid"]):
+            job = self.conn.execute("SELECT * FROM jobs").fetchone()
+            time.sleep(0.05)
+        self.assertIsNotNone(job)
+        cli.send_signal(signal.SIGINT)
+        _, err = cli.communicate(timeout=30)
+        self.assertEqual(
+            jobs.get(self.conn, job["id"])["status"], "cancelled",
+            "Ctrl-C ended the command and left its job running",
+        )
+        self.assertEqual(cli.returncode, 130)
+        self.assertIn("was cancelled", err)
+
     def test_board(self):
         self.assertIn("Posted #1", self.run_cli("post", "hi", "all", "--as", "steve").stdout)
         self.assertIn("steve: hi all", self.run_cli("read").stdout)

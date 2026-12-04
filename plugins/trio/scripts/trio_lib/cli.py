@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import signal
 import sys
 
 from . import install, jobs, mcp, render, store, version
@@ -96,7 +97,16 @@ def _run(args) -> int:
             conn, args.peer, _prompt(args.prompt), caller=_me(args), cwd=args.cwd,
             write=args.cmd == "assign", thread=args.thread, model=args.model, effort=args.effort,
         )
-        return _show(jobs.wait(conn, job["id"], forever if args.wait is None else args.wait))
+        # Ctrl-C, a hangup or a kill ends this command before it has shown the job's id, so
+        # stop the job too instead of leaving it to run unattended.
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, _interrupt)
+        try:
+            return _show(jobs.wait(conn, job["id"], forever if args.wait is None else args.wait))
+        except KeyboardInterrupt:
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            print(render.job_text(jobs.cancel(conn, job["id"]))[0], file=sys.stderr)
+            return 130
     if args.cmd == "wait":
         job_id = jobs.parse_id(args.job)
         return _show(jobs.wait(conn, job_id, forever if args.wait is None else args.wait))
@@ -122,6 +132,10 @@ def _run(args) -> int:
         print(render.board_text(store.read(conn, room, args.after), room))
         return 0
     return 2
+
+
+def _interrupt(_sig, _frame):
+    raise KeyboardInterrupt
 
 
 def _show(job) -> int:
