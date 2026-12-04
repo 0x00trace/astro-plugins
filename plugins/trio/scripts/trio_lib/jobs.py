@@ -206,27 +206,34 @@ def finalize(
         raise
 
 
+def _cancel_children(conn, job_id: int) -> None:
+    """Cancel the jobs that a stopped job had started: nobody is left to read their answers,
+    and one that writes would go on unattended."""
+    rows = conn.execute(f"SELECT id FROM jobs WHERE parent=? AND {ACTIVE}", (job_id,)).fetchall()
+    for row in rows:
+        cancel(conn, row["id"])
+
+
 def reap(conn) -> None:
     """Fail the jobs whose runner is gone, so their locks and threads free up. What the peer
     left running is stopped first: nothing would record its answer, and its lock is about to
     go to someone else."""
     for row in conn.execute(f"SELECT id FROM jobs WHERE {ACTIVE}").fetchall():
-        own = not conn.in_transaction
-        if own:
-            conn.execute("BEGIN IMMEDIATE")
+        failed = False
+        conn.execute("BEGIN IMMEDIATE")
         try:
             # Read it again here: until this commits, no runner can claim the job.
             job = get(conn, row["id"])
             stale = job["status"] == "running" or time.time() - job["created"] > 20
             if job["status"] not in FINAL and stale and not _runner_alive(job):
                 _stop_orphans(job)
-                finalize(conn, job["id"], "failed", error="its runner process died")
-            if own:
-                conn.execute("COMMIT")
+                failed = finalize(conn, job["id"], "failed", error="its runner process died")
+            conn.execute("COMMIT")
         except BaseException:
-            if own:
-                conn.execute("ROLLBACK")
+            conn.execute("ROLLBACK")
             raise
+        if failed:
+            _cancel_children(conn, row["id"])
     conn.execute(f"DELETE FROM locks WHERE job NOT IN (SELECT id FROM jobs WHERE {ACTIVE})")
 
 
@@ -275,10 +282,10 @@ def start(
     summary = " ".join(str(prompt).split())[:140]
     max_jobs = _limit("TRIO_MAX_JOBS", 4)
     store.prune(conn)
+    reap(conn)
 
     conn.execute("BEGIN IMMEDIATE")
     try:
-        reap(conn)
         running = conn.execute(f"SELECT COUNT(*) FROM jobs WHERE {ACTIVE}").fetchone()[0]
         if running >= max_jobs:
             raise TrioError(
@@ -402,6 +409,8 @@ def run(job_id: int) -> int:
     except OSError as exc:
         finalize(conn, job_id, "failed", error=f"could not run {argv[0]}: {exc}")
         return 1
+    if state["cancel"] or timed_out:
+        _cancel_children(conn, job_id)
     if state["cancel"]:
         finalize(conn, job_id, "cancelled")
         return 1
@@ -464,6 +473,7 @@ def cancel(conn, job_id: int):
             job = get(conn, job_id)
     _stop_orphans(job)
     finalize(conn, job_id, "cancelled")
+    _cancel_children(conn, job_id)
     return get(conn, job_id)
 
 

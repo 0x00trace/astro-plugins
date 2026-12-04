@@ -387,6 +387,31 @@ class GuardTest(TrioCase):
         self.assertEqual(job["status"], "done", job["error"])
         self.assertTrue(made.exists())
 
+    @unittest.skipUnless(shutil.which("bwrap"), "needs bubblewrap")
+    def test_a_read_only_agy_cannot_write_a_linked_worktrees_git_data(self):
+        repo = self.repo()
+        git(repo, "worktree", "add", "-q", str(self.tmp / "wt"), "-b", "other")
+        probe = repo / ".git" / "trio-probe"
+        job = self.ask("agy", f"TOUCH={probe}", cwd=str(self.tmp / "wt"))
+        self.assertFalse(probe.exists(), "a read-only ask changed the repository's git data")
+        job = self.ask("agy", "git works", cwd=str(self.tmp / "wt"))
+        self.assertEqual(job["status"], "done", job["error"])
+
+    def test_cancelling_a_job_cancels_the_jobs_it_started(self):
+        marker = self.tmp / "nested"
+        os.environ["FAKE_NESTED"] = f"SLEEP=3 TOUCH={marker}"
+        parent = jobs.start(self.conn, "codex", "NEST=agy", caller="claude", cwd=str(self.work), write=True)
+        deadline = time.time() + 15
+        child = None
+        while time.time() < deadline and not (child and child["child_pid"]):
+            child = self.conn.execute("SELECT * FROM jobs WHERE parent=?", (parent["id"],)).fetchone()
+            time.sleep(0.05)
+        self.assertIsNotNone(child, "the nested job never started")
+        self.assertEqual(jobs.cancel(self.conn, parent["id"])["status"], "cancelled")
+        self.assertEqual(jobs.wait(self.conn, child["id"], 10)["status"], "cancelled")
+        time.sleep(3.5)
+        self.assertFalse(marker.exists(), "a delegated job kept running after its parent was cancelled")
+
     def test_a_job_and_its_thread_close_together(self):
         job_id = self.conn.execute(
             "INSERT INTO jobs (peer, caller, depth, cwd, root, room, writes, thread, timeout, status,"
@@ -529,6 +554,15 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(peers.parse("codex", out, "", 0), {"answer": "pong", "session": "abc", "error": None})
         failed = '{"type":"thread.started","thread_id":"abc"}\n{"type":"turn.failed","error":{"message":"quota"}}'
         self.assertEqual(peers.parse("codex", failed, "", 1)["error"], "quota")
+
+    def test_codex_answer_with_unicode_line_separators(self):
+        final = "line one\u2028line two\u2029line three\x85end"
+        out = "\n".join([
+            json.dumps({"type": "thread.started", "thread_id": "abc"}),
+            json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "progress"}}),
+            json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": final}}, ensure_ascii=False),
+        ])
+        self.assertEqual(peers.parse("codex", out, "", 0)["answer"], final)
 
     def test_claude(self):
         out = '{"type":"result","subtype":"success","is_error":false,"result":"pong","session_id":"s1"}'

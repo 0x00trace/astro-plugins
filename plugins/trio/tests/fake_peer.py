@@ -3,7 +3,7 @@
 SLEEP=<seconds> waits first, FAIL exits 1 with no answer, TOUCH=<path> makes a file,
 HELPER=<path> leaves a child that ignores SIGTERM and makes a file 4 seconds later, and
 NEST=<peer> asks that peer through the trio command (ASSIGN makes it an assign, and NOENV
-hides TRIO_JOB from it first).
+hides TRIO_JOB from it first; $FAKE_NESTED replaces the nested prompt).
 """
 
 import json
@@ -45,7 +45,7 @@ if found:
         env.pop("TRIO_JOB", None)
     run = subprocess.run(
         [sys.executable, os.environ["TRIO_ENTRY"], "assign" if "ASSIGN" in prompt else "ask",
-         found.group(1), "nested question", "--as", kind],
+         found.group(1), os.environ.get("FAKE_NESTED", "nested question"), "--as", kind],
         capture_output=True, text=True, env=env, check=False,
     )
     answer = f"nested rc={run.returncode}: {(run.stdout + run.stderr).strip()}"

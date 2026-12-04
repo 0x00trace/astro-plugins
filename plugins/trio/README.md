@@ -25,7 +25,8 @@ trio doctor                           # checks all three
 sets `tool_timeout_sec = 600` on Codex's entry so one `wait` can outlast Codex's 60-second default.
 One call waits at most 300 seconds in Claude Code and Codex and 150 in Antigravity, which stops an
 MCP call at 180. A job that runs longer returns its id, and `wait` picks it up.
-Open sessions get the tools after a restart. `trio uninstall` removes all of it.
+Open sessions get the tools after a restart. `trio uninstall` removes all of it. The link points
+at the copy of the plugin that ran `install`, so run it again after you move or replace that copy.
 
 In Claude Code the plugin adds `/trio:trio [task]`, which has Claude lead a task with the other
 two:
@@ -60,12 +61,14 @@ the first. It is a starting point, not a measurement.
 - **Read-only, per harness.** Codex runs in its read-only sandbox, and Claude Code in plan mode.
   Antigravity has no read-only mode that still answers: its `--mode plan` writes a plan, and a
   deny rule (`write_file(*)`) stops its file tools but not its shell. So trio runs a read-only
-  Antigravity inside bubblewrap, with the checkout mounted read-only. Without `bwrap`, or when the
-  checkout holds your home folder, only the deny rule applies. An `assign` job runs with the
+  Antigravity inside bubblewrap, with the checkout and the repository's git data mounted
+  read-only. Folders outside them stay writable. Without `bwrap`, or when the checkout holds your
+  home folder, only the deny rule applies. An `assign` job runs with the
   permissions you gave that harness in its own config.
 - **Nothing left running.** When a job ends, by itself, by `cancel` or by its time limit, trio
   stops what still runs in the peer's session, so a build left in the background can't write
-  after the lock is free. A process that started a session of its own is left alone: the
+  after the lock is free. A job that is cancelled or runs out of time takes the jobs it started
+  with it. A process that started a session of its own is left alone: the
   harnesses' daemons detach that way, and they serve your other sessions.
 - **`cwd` is required** in the MCP tools. A harness starts the server once, in the directory the
   session began in, and the session may have moved to a git worktree since.

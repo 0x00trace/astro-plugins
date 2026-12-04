@@ -94,15 +94,20 @@ def wrap(job, prompt: str) -> str:
 
 
 def seal(root: str) -> list[str]:
-    """A bubblewrap prefix that shows root as a read-only mount, or [] when that can't be done:
-    bwrap is missing, or root holds a folder the peer itself must write (its home, trio's state)."""
+    """A bubblewrap prefix that shows the checkout at root as read-only, with the repository's
+    git data when a linked worktree keeps that elsewhere. [] when it can't be done: bwrap is
+    missing, or root holds a folder the peer itself must write (its home, trio's state)."""
     if os.environ.get("TRIO_NO_BWRAP") or shutil.which("bwrap") is None:
         return []
     inside = os.path.join(os.path.realpath(root), "")
     for needed in (os.path.expanduser("~"), str(store.home())):
         if os.path.join(os.path.realpath(needed), "").startswith(inside):
             return []
-    return ["bwrap", "--dev-bind", "/", "/", "--ro-bind", root, root, "--"]
+    argv = ["bwrap", "--dev-bind", "/", "/", "--ro-bind", root, root]
+    git_data = store.git_common_dir(root)
+    if git_data and not os.path.join(git_data, "").startswith(inside):
+        argv += ["--ro-bind", git_data, git_data]
+    return argv + ["--"]
 
 
 def build(job, cfg: dict, prompt: str, prompt_path: str) -> tuple[list[str], str | None]:
@@ -154,8 +159,10 @@ def build(job, cfg: dict, prompt: str, prompt_path: str) -> tuple[list[str], str
 
 
 def _objects(text: str):
-    for line in text.splitlines():
-        line = line.strip()
+    # Split on "\n" only: splitlines() also breaks at U+2028 and its kin, which JSON allows
+    # unescaped inside a string, and would cut an answer that contains one in two.
+    for line in text.split("\n"):
+        line = line.strip(" \t\r")
         if line.startswith("{"):
             try:
                 obj = json.loads(line)

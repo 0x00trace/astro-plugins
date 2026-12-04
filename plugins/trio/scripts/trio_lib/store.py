@@ -75,12 +75,17 @@ def worktree_root(cwd: str) -> str:
     return os.path.realpath(top) if top else cwd
 
 
+def git_common_dir(cwd: str) -> str | None:
+    """The repository's own .git folder, which every worktree of it shares."""
+    common = _git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return os.path.realpath(common) if common else None
+
+
 def room_for(cwd: str) -> str:
     """The board for cwd: one per repository, shared by all of its worktrees."""
-    common = _git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    common = git_common_dir(cwd)
     if not common:
         return cwd
-    common = os.path.realpath(common)
     return os.path.dirname(common) if os.path.basename(common) == ".git" else common
 
 
