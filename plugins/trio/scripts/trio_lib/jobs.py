@@ -1,0 +1,382 @@
+"""Jobs: one headless run of a peer, started by ask and carried out by a detached runner."""
+
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from . import peers, store
+
+FINAL = ("done", "failed", "cancelled")
+ACTIVE = "status IN ('queued','running')"
+ENTRY = str(Path(__file__).resolve().parent.parent / "trio")
+
+
+class TrioError(Exception):
+    """A refusal or a failure, worded for the agent that asked."""
+
+
+def _limit(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+def _stat(pid: int) -> list[str]:
+    """/proc/<pid>/stat after the command name: [state, ppid, ...]; empty when unreadable."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        return text[text.rindex(")") + 2 :].split()
+    except (OSError, ValueError):
+        return []
+
+
+def _alive(pid: int | None) -> bool:
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    stat = _stat(pid)
+    return not (stat and stat[0] == "Z")
+
+
+def get(conn, job_id: int):
+    return conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+
+
+def parse_id(value) -> int:
+    text = str(value).strip().lower().lstrip("j")
+    if not text.isdigit():
+        raise TrioError(f"{value!r} is not a job id: they look like j12")
+    return int(text)
+
+
+def calling_job(conn):
+    """The running trio job this process works for, if any: named in TRIO_JOB, or found by
+    walking up the process tree to a job's runner (some harnesses start MCP servers with a
+    clean environment)."""
+    named = os.environ.get("TRIO_JOB", "")
+    if named.isdigit():
+        job = get(conn, int(named))
+        if job and job["status"] not in FINAL:
+            return job
+    by_pid = {}
+    for job in conn.execute(f"SELECT * FROM jobs WHERE {ACTIVE}"):
+        for pid in (job["pid"], job["child_pid"]):
+            if pid:
+                by_pid[pid] = job
+    pid = os.getpid()
+    for _ in range(64):
+        stat = _stat(pid)
+        pid = int(stat[1]) if len(stat) > 1 and stat[1].isdigit() else 0
+        if pid <= 1:
+            return None
+        if pid in by_pid:
+            return by_pid[pid]
+    return None
+
+
+def _callers(conn, job) -> set[str]:
+    """Every agent waiting on the chain of asks that leads to job."""
+    seen = set()
+    while job:
+        seen.add(job["caller"])
+        job = get(conn, job["parent"]) if job["parent"] else None
+    return seen
+
+
+def finalize(conn, job_id: int, status: str, answer=None, session=None, error=None) -> None:
+    """Close a job once: record its outcome, free its lock, remember its thread, tell the board."""
+    cur = conn.execute(
+        f"UPDATE jobs SET status=?, answer=?, session=?, error=?, ended=? WHERE id=? AND {ACTIVE}",
+        (status, answer, session, error, time.time(), job_id),
+    )
+    if cur.rowcount == 0:
+        return
+    conn.execute("DELETE FROM locks WHERE job=?", (job_id,))
+    job = get(conn, job_id)
+    if job["thread"] and session:
+        conn.execute(
+            "INSERT OR REPLACE INTO threads (cwd, peer, name, session, updated) VALUES (?,?,?,?,?)",
+            (job["cwd"], job["peer"], job["thread"], session, time.time()),
+        )
+    took = int(job["ended"] - (job["started"] or job["created"]))
+    if status == "done":
+        note = f"answered in {took}s"
+    elif status == "cancelled":
+        note = "was cancelled"
+    else:
+        first = ((error or "").strip().splitlines() or [""])[0][:200]
+        note = f"failed: {first}" if first else "failed"
+    store.post(conn, job["room"], "trio", f"j{job_id} {job['peer']} {note}", kind="job")
+
+
+def reap(conn) -> None:
+    """Fail the jobs whose runner is gone, so their locks and threads free up."""
+    for job in conn.execute(f"SELECT * FROM jobs WHERE {ACTIVE}").fetchall():
+        if _alive(job["pid"]):
+            continue
+        if job["status"] == "running" or time.time() - job["created"] > 20:
+            finalize(conn, job["id"], "failed", error="its runner process died")
+    conn.execute(f"DELETE FROM locks WHERE job NOT IN (SELECT id FROM jobs WHERE {ACTIVE})")
+
+
+def start(
+    conn, peer, prompt, *, caller, cwd=None, write=False, thread=None, model=None, effort=None
+):
+    """Check an ask against the rules, record it as a job, and start its runner."""
+    roster = peers.roster()
+    if peer not in roster:
+        raise TrioError(f"no peer named {peer!r}: the peers are {', '.join(roster)}")
+    if not prompt or not str(prompt).strip():
+        raise TrioError("the prompt is empty")
+    binary = peers.exe(peer, roster[peer])
+    if shutil.which(binary) is None:
+        raise TrioError(f"{peer} is not installed: {binary!r} is not on PATH")
+
+    parent = calling_job(conn)
+    if parent:
+        caller = parent["peer"]
+    if peer == caller:
+        raise TrioError(f"you are {peer}: use your own subagents instead of asking yourself")
+    depth = parent["depth"] + 1 if parent else 1
+    max_depth = _limit("TRIO_MAX_DEPTH", 2)
+    if depth > max_depth:
+        raise TrioError(
+            f"this chain of asks is {depth - 1} deep, the limit ({max_depth}): "
+            f"answer your caller instead of asking {peer}"
+        )
+    if parent and write and not parent["writes"]:
+        raise TrioError(
+            "you were asked read-only, so you can't have another agent change files: "
+            "use ask, or say in your answer what should change"
+        )
+    if parent and peer in _callers(conn, parent):
+        raise TrioError(
+            f"{peer} is already waiting on this chain of asks: "
+            "say what you need from it in your answer instead"
+        )
+
+    cwd = os.path.realpath(cwd or os.getcwd())
+    if not os.path.isdir(cwd):
+        raise TrioError(f"cwd {cwd} is not a directory")
+    root = store.worktree_root(cwd)
+    room = store.room_for(cwd)
+    resume = None
+    if thread:
+        row = conn.execute(
+            "SELECT session FROM threads WHERE cwd=? AND peer=? AND name=?", (cwd, peer, thread)
+        ).fetchone()
+        resume = row["session"] if row else None
+    summary = " ".join(str(prompt).split())[:140]
+    max_jobs = _limit("TRIO_MAX_JOBS", 4)
+
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        reap(conn)
+        running = conn.execute(f"SELECT COUNT(*) FROM jobs WHERE {ACTIVE}").fetchone()[0]
+        if running >= max_jobs:
+            raise TrioError(
+                f"{running} trio jobs are running, the limit ({max_jobs}): wait for one to finish"
+            )
+        if thread and conn.execute(
+            f"SELECT 1 FROM jobs WHERE cwd=? AND peer=? AND thread=? AND {ACTIVE}",
+            (cwd, peer, thread),
+        ).fetchone():
+            raise TrioError(f"thread {thread!r} with {peer} is busy: wait for its job first")
+        if write:
+            held = conn.execute(
+                "SELECT j.id, j.peer FROM locks l JOIN jobs j ON j.id=l.job WHERE l.root=?", (root,)
+            ).fetchone()
+            if held:
+                raise TrioError(
+                    f"{held['peer']} (job j{held['id']}) is changing files in {root}. Wait for it, "
+                    f"ask read-only, or give {peer} its own git worktree and pass that as cwd"
+                )
+        job_id = conn.execute(
+            "INSERT INTO jobs (peer, caller, parent, depth, cwd, root, room, writes, thread, resume,"
+            " model, effort, timeout, status, summary, created)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?)",
+            (
+                peer, caller, parent["id"] if parent else None, depth, cwd, root, room,
+                int(bool(write)), thread or None, resume, model or None, effort or None,
+                _limit("TRIO_JOB_TIMEOUT", 1800), summary, time.time(),
+            ),
+        ).lastrowid
+        if write:
+            conn.execute("INSERT INTO locks (root, job) VALUES (?,?)", (root, job_id))
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+    folder = store.job_dir(job_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "prompt.txt").write_text(str(prompt), encoding="utf-8")
+    mode = "write" if write else "read"
+    store.post(
+        conn, room, "trio", f"j{job_id} {caller} asked {peer} ({mode}) in {root}: {summary}", kind="job"
+    )
+    try:
+        with open(folder / "runner.log", "ab") as log:
+            runner = subprocess.Popen(
+                [sys.executable, ENTRY, "_run", str(job_id)],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+            )
+    except OSError as exc:
+        finalize(conn, job_id, "failed", error=f"could not start the runner: {exc}")
+        raise TrioError(f"could not start the runner: {exc}") from exc
+    conn.execute("UPDATE jobs SET pid=? WHERE id=? AND pid IS NULL", (runner.pid, job_id))
+    threading.Thread(target=runner.wait, daemon=True).start()
+    return get(conn, job_id)
+
+
+def _stop_group(proc: subprocess.Popen) -> None:
+    for sig, grace in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            proc.wait(timeout=grace)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def run(job_id: int) -> int:
+    """The runner: run the peer for one queued job and record how it ended."""
+    state = {"cancel": False}
+
+    def on_term(_sig, _frame):
+        state["cancel"] = True
+
+    signal.signal(signal.SIGTERM, on_term)
+    conn = store.connect()
+    claimed = conn.execute(
+        "UPDATE jobs SET status='running', pid=?, started=? WHERE id=? AND status='queued'",
+        (os.getpid(), time.time(), job_id),
+    )
+    if claimed.rowcount == 0:
+        return 1
+    job = get(conn, job_id)
+    folder = store.job_dir(job_id)
+    prompt = peers.wrap(job, (folder / "prompt.txt").read_text(encoding="utf-8"))
+    wrapped = folder / "prompt.wrapped.txt"
+    wrapped.write_text(prompt, encoding="utf-8")
+    argv, stdin_text = peers.build(job, peers.roster().get(job["peer"], {}), prompt, str(wrapped))
+    env = dict(os.environ, TRIO_JOB=str(job_id))
+    timed_out = False
+    try:
+        with open(folder / "stdout.log", "wb") as out, open(folder / "stderr.log", "wb") as err:
+            proc = subprocess.Popen(
+                argv, cwd=job["cwd"], env=env, stdout=out, stderr=err, start_new_session=True,
+                stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+            )
+            conn.execute("UPDATE jobs SET child_pid=? WHERE id=?", (proc.pid, job_id))
+            if stdin_text is not None:
+                threading.Thread(target=_feed, args=(proc, stdin_text), daemon=True).start()
+            deadline = time.monotonic() + job["timeout"]
+            while True:
+                try:
+                    code = proc.wait(timeout=0.25)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                if state["cancel"] or time.monotonic() > deadline:
+                    timed_out = not state["cancel"]
+                    _stop_group(proc)
+                    code = proc.returncode if proc.returncode is not None else -9
+                    break
+    except OSError as exc:
+        finalize(conn, job_id, "failed", error=f"could not run {argv[0]}: {exc}")
+        return 1
+    if state["cancel"]:
+        finalize(conn, job_id, "cancelled")
+        return 1
+    if timed_out:
+        finalize(conn, job_id, "failed", error=f"timed out after {int(job['timeout'])}s")
+        return 1
+    stdout = (folder / "stdout.log").read_text(encoding="utf-8", errors="replace")
+    stderr = (folder / "stderr.log").read_text(encoding="utf-8", errors="replace")
+    result = peers.parse(job["peer"], stdout, stderr, code)
+    if result["answer"]:
+        (folder / "answer.md").write_text(result["answer"], encoding="utf-8")
+    status = "failed" if result["error"] else "done"
+    finalize(conn, job_id, status, result["answer"], result["session"], result["error"])
+    return 0 if status == "done" else 1
+
+
+def _feed(proc: subprocess.Popen, text: str) -> None:
+    try:
+        proc.stdin.write(text.encode("utf-8"))
+        proc.stdin.close()
+    except (BrokenPipeError, OSError):
+        pass
+
+
+def wait(conn, job_id: int, seconds: float, stop: threading.Event | None = None):
+    """Block until the job ends, the time is up or stop is set; return the job as it is then."""
+    deadline = time.monotonic() + max(0.0, seconds)
+    while True:
+        job = get(conn, job_id)
+        if job is None:
+            raise TrioError(f"there is no job j{job_id}")
+        if job["status"] in FINAL:
+            return job
+        if time.monotonic() >= deadline or (stop is not None and stop.is_set()):
+            return job
+        if not _alive(job["pid"]):
+            reap(conn)
+        time.sleep(0.2)
+
+
+def cancel(conn, job_id: int):
+    job = get(conn, job_id)
+    if job is None:
+        raise TrioError(f"there is no job j{job_id}")
+    if job["status"] in FINAL:
+        return job
+    # A queued job has no peer yet: close it here, and its runner finds nothing to claim.
+    closed = conn.execute(
+        "UPDATE jobs SET status='cancelled', ended=? WHERE id=? AND status='queued'",
+        (time.time(), job_id),
+    )
+    if closed.rowcount:
+        conn.execute("DELETE FROM locks WHERE job=?", (job_id,))
+        store.post(conn, job["room"], "trio", f"j{job_id} {job['peer']} was cancelled", kind="job")
+        return get(conn, job_id)
+    if _alive(job["pid"]):
+        try:
+            os.kill(job["pid"], signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+        job = wait(conn, job_id, 15)
+        if job["status"] in FINAL:
+            return job
+    for pid in (job["child_pid"], job["pid"]):
+        if _alive(pid):
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+    finalize(conn, job_id, "cancelled")
+    return get(conn, job_id)
+
+
+def wait_message(conn, room: str, after: int, seconds: float, stop=None) -> None:
+    deadline = time.monotonic() + max(0.0, seconds)
+    while store.last_id(conn, room) <= after:
+        if time.monotonic() >= deadline or (stop is not None and stop.is_set()):
+            return
+        time.sleep(0.3)

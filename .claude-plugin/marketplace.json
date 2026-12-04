@@ -51,6 +51,11 @@
       "name": "codex-review",
       "source": "./plugins/codex-review",
       "description": "/codex-review:codex-review is Claude Code's /code-review with Codex as the reviewer: the same levels, targets and flags, and the same review recipes, rendered from Claude Code's own source. Claude reports, posts and fixes the findings as /code-review does."
+    },
+    {
+      "name": "trio",
+      "source": "./plugins/trio",
+      "description": "Links Claude Code, Codex and Antigravity on one machine: an MCP server gives each the same tools to hand another agent a task (ask), and a message board the agents in a repository share. A write lock per git worktree keeps two agents out of one checkout, and /trio:trio runs a task with all three."
     }
   ]
 }

@@ -1,0 +1,521 @@
+"""Tests for trio, run against stand-ins for the three harnesses (fake_peer.py)."""
+
+import json
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "scripts"))
+
+from trio_lib import install, jobs, peers, render, store  # noqa: E402
+
+ENTRY = str(HERE.parent / "scripts" / "trio")
+
+
+def git(cwd, *args):
+    subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True)
+
+
+class TrioCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="trio-test-")))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.saved = dict(os.environ)
+        self.addCleanup(self.restore_env)
+        self.log = self.tmp / "fake.log"
+        bins = self.tmp / "bin"
+        bins.mkdir()
+        for kind in ("codex", "claude", "agy"):
+            script = bins / kind
+            script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "fake_peer.py"}" {kind} "$@"\n')
+            script.chmod(0o755)
+            os.environ[f"TRIO_{kind.upper()}_BIN"] = str(script)
+        os.environ.update(
+            TRIO_HOME=str(self.tmp / "state"), XDG_CONFIG_HOME=str(self.tmp / "config"),
+            FAKE_LOG=str(self.log), TRIO_ENTRY=ENTRY,
+        )
+        for name in ("TRIO_JOB", "TRIO_MAX_DEPTH", "TRIO_MAX_JOBS", "TRIO_JOB_TIMEOUT", "TRIO_AS"):
+            os.environ.pop(name, None)
+        self.work = self.tmp / "work"
+        self.work.mkdir()
+        self.conn = store.connect()
+        self.addCleanup(self.conn.close)
+        self.addCleanup(self.stop_jobs)
+
+    def restore_env(self):
+        os.environ.clear()
+        os.environ.update(self.saved)
+
+    def stop_jobs(self):
+        for job in self.conn.execute(f"SELECT id FROM jobs WHERE {jobs.ACTIVE}").fetchall():
+            jobs.cancel(self.conn, job["id"])
+
+    def repo(self):
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init")
+        return repo
+
+    def ask(self, peer, prompt, wait=20, caller="user", **kw):
+        kw.setdefault("cwd", str(self.work))
+        job = jobs.start(self.conn, peer, prompt, caller=caller, **kw)
+        return jobs.wait(self.conn, job["id"], wait)
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+
+class AskTest(TrioCase):
+    def test_each_peer_answers_read_only(self):
+        expect = {
+            "codex": ["-c", 'sandbox_mode="read-only"'],
+            "claude": ["--permission-mode", "plan"],
+            "agy": ["--settings", '{"permissions": {"deny": ["write_file(*)"]}}'],
+        }
+        for peer, flags in expect.items():
+            job = self.ask(peer, "what is 2+2?")
+            self.assertEqual(job["status"], "done", job["error"])
+            self.assertEqual(job["answer"], f"{peer} got: what is 2+2?")
+            self.assertEqual(job["session"], f"{peer}-session-1")
+            call = self.calls()[-1]
+            self.assertEqual(call["cwd"], str(self.work))
+            self.assertEqual(call["job"], str(job["id"]))
+            self.assertIn("read-only request", call["prompt"])
+            self.assertIn("user is asking you", call["prompt"])
+            joined = " ".join(call["argv"])
+            self.assertIn(" ".join(flags), joined)
+
+    def test_write_mode_drops_the_read_only_flags(self):
+        for peer in ("codex", "claude", "agy"):
+            job = self.ask(peer, "change it", write=True)
+            self.assertEqual(job["status"], "done", job["error"])
+            call = self.calls()[-1]
+            joined = " ".join(call["argv"])
+            for word in ("read-only", "plan", "deny"):
+                self.assertNotIn(word, joined)
+            self.assertIn("only writer", call["prompt"])
+
+    def test_model_and_effort_reach_each_peer(self):
+        self.ask("codex", "x", model="m1", effort="low")
+        self.assertIn('-m m1 -c model_reasoning_effort="low"', " ".join(self.calls()[-1]["argv"]))
+        self.ask("claude", "x", model="m1", effort="low")
+        self.assertIn("--model m1 --effort low", " ".join(self.calls()[-1]["argv"]))
+        self.ask("agy", "x", model="m1", effort="low")
+        self.assertIn("--model m1 --effort low", " ".join(self.calls()[-1]["argv"]))
+
+    def test_thread_continues_the_peers_session(self):
+        for peer in ("codex", "claude", "agy"):
+            first = self.ask(peer, "one", thread="t")
+            self.assertIsNone(first["resume"])
+            second = self.ask(peer, "two", thread="t")
+            self.assertEqual(second["answer"], f"{peer} got: two (resumed)")
+            self.assertIn(f"{peer}-session-1", self.calls()[-1]["argv"])
+        other = self.tmp / "elsewhere"
+        other.mkdir()
+        self.assertIsNone(self.ask("codex", "three", thread="t", cwd=str(other))["resume"])
+
+    def test_busy_thread_is_refused(self):
+        job = jobs.start(self.conn, "codex", "SLEEP=5", caller="user", cwd=str(self.work), thread="t")
+        with self.assertRaisesRegex(jobs.TrioError, "busy"):
+            jobs.start(self.conn, "codex", "again", caller="user", cwd=str(self.work), thread="t")
+        jobs.cancel(self.conn, job["id"])
+
+    def test_a_failing_peer_fails_the_job(self):
+        job = self.ask("codex", "FAIL")
+        self.assertEqual(job["status"], "failed")
+        self.assertIn("boom", job["error"])
+        text, is_error = render.job_text(job)
+        self.assertTrue(is_error)
+        self.assertIn("failed", text)
+
+    def test_refusals(self):
+        with self.assertRaisesRegex(jobs.TrioError, "no peer named"):
+            self.ask("gemini", "x")
+        with self.assertRaisesRegex(jobs.TrioError, "ask" + "ing yourself"):
+            self.ask("codex", "x", caller="codex")
+        with self.assertRaisesRegex(jobs.TrioError, "empty"):
+            self.ask("codex", "  ")
+        with self.assertRaisesRegex(jobs.TrioError, "not a directory"):
+            self.ask("codex", "x", cwd=str(self.tmp / "missing"))
+        os.environ["TRIO_AGY_BIN"] = str(self.tmp / "no-such-binary")
+        with self.assertRaisesRegex(jobs.TrioError, "not installed"):
+            self.ask("agy", "x")
+
+    def test_long_agy_prompt_goes_by_file(self):
+        job = self.ask("agy", "x" * (peers.AGY_ARG_LIMIT + 10))
+        self.assertEqual(job["status"], "done", job["error"])
+        sent = self.calls()[-1]["prompt"]
+        self.assertIn("prompt.wrapped.txt", sent)
+        path = store.job_dir(job["id"]) / "prompt.wrapped.txt"
+        self.assertIn("x" * 1000, path.read_text())
+
+    def test_long_answer_is_cut_with_a_pointer(self):
+        job = dict(self.ask("codex", "hello"))
+        job["answer"] = "y" * (render.ANSWER_LIMIT + 5)
+        text, _ = render.job_text(job)
+        self.assertIn("answer.md", text)
+        self.assertLess(len(text), render.ANSWER_LIMIT + 400)
+
+
+class LockTest(TrioCase):
+    def test_one_writer_per_worktree(self):
+        repo = self.repo()
+        sub = repo / "sub"
+        sub.mkdir()
+        git(repo, "worktree", "add", "-q", str(self.tmp / "wt"), "-b", "other")
+        first = jobs.start(self.conn, "codex", "SLEEP=4", caller="claude", cwd=str(repo), write=True)
+        with self.assertRaisesRegex(jobs.TrioError, rf"codex \(job j{first['id']}\) is changing files"):
+            jobs.start(self.conn, "agy", "edit", caller="claude", cwd=str(sub), write=True)
+        reader = self.ask("agy", "look", caller="claude", cwd=str(repo))
+        self.assertEqual(reader["status"], "done", reader["error"])
+        elsewhere = self.ask("agy", "edit", caller="claude", cwd=str(self.tmp / "wt"), write=True)
+        self.assertEqual(elsewhere["status"], "done", elsewhere["error"])
+        self.assertEqual(jobs.wait(self.conn, first["id"], 20)["status"], "done")
+        after = self.ask("agy", "edit", caller="claude", cwd=str(repo), write=True)
+        self.assertEqual(after["status"], "done", after["error"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM locks").fetchone()[0], 0)
+
+    def test_cancel_stops_the_peer_and_frees_the_lock(self):
+        marker = self.tmp / "late"
+        job = jobs.start(
+            self.conn, "codex", f"SLEEP=3 TOUCH={marker}", caller="user", cwd=str(self.work), write=True
+        )
+        deadline = time.time() + 10
+        while not jobs.get(self.conn, job["id"])["child_pid"] and time.time() < deadline:
+            time.sleep(0.05)
+        done = jobs.cancel(self.conn, job["id"])
+        self.assertEqual(done["status"], "cancelled")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM locks").fetchone()[0], 0)
+        time.sleep(3.5)
+        self.assertFalse(marker.exists(), "the peer kept running after cancel")
+
+    def test_cancel_before_the_runner_starts(self):
+        marker = self.tmp / "never"
+        began = time.time()
+        job = jobs.start(self.conn, "codex", f"TOUCH={marker}", caller="user", cwd=str(self.work), write=True)
+        self.assertEqual(jobs.cancel(self.conn, job["id"])["status"], "cancelled")
+        self.assertLess(time.time() - began, 5)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM locks").fetchone()[0], 0)
+        time.sleep(1)
+        self.assertFalse(marker.exists(), "a cancelled job still ran its peer")
+        self.assertEqual(jobs.get(self.conn, job["id"])["status"], "cancelled")
+
+    def test_timeout_fails_the_job(self):
+        os.environ["TRIO_JOB_TIMEOUT"] = "1"
+        job = self.ask("codex", "SLEEP=30", write=True)
+        self.assertEqual(job["status"], "failed")
+        self.assertIn("timed out", job["error"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM locks").fetchone()[0], 0)
+
+    def test_a_dead_runner_is_reaped(self):
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        job_id = self.conn.execute(
+            "INSERT INTO jobs (peer, caller, depth, cwd, root, room, writes, timeout, status, pid,"
+            " summary, created) VALUES ('codex','user',1,?,?,?,1,60,'running',?,'x',?)",
+            (str(self.work), str(self.work), str(self.work), gone.pid, time.time()),
+        ).lastrowid
+        self.conn.execute("INSERT INTO locks (root, job) VALUES (?,?)", (str(self.work), job_id))
+        job = self.ask("agy", "edit", write=True)
+        self.assertEqual(job["status"], "done", job["error"])
+        self.assertEqual(jobs.get(self.conn, job_id)["status"], "failed")
+
+    def test_job_limit(self):
+        os.environ["TRIO_MAX_JOBS"] = "1"
+        jobs.start(self.conn, "codex", "SLEEP=5", caller="user", cwd=str(self.work))
+        with self.assertRaisesRegex(jobs.TrioError, "limit"):
+            jobs.start(self.conn, "agy", "x", caller="user", cwd=str(self.work))
+
+
+class ChainTest(TrioCase):
+    def test_a_peer_may_consult_the_third_agent(self):
+        job = self.ask("codex", "NEST=agy", caller="claude")
+        self.assertEqual(job["status"], "done", job["error"])
+        self.assertIn("nested rc=0: agy got: nested question", job["answer"])
+        nested = self.conn.execute("SELECT * FROM jobs WHERE peer='agy'").fetchone()
+        self.assertEqual((nested["caller"], nested["depth"], nested["parent"]), ("codex", 2, job["id"]))
+
+    def test_a_peer_cannot_ask_its_caller_back(self):
+        job = self.ask("codex", "NEST=claude", caller="claude")
+        self.assertIn("nested rc=2", job["answer"])
+        self.assertIn("already waiting", job["answer"])
+
+    def test_the_caller_is_found_without_the_environment(self):
+        job = self.ask("codex", "NEST=claude NOENV", caller="claude")
+        self.assertIn("already waiting", job["answer"])
+
+    def test_a_read_only_job_cannot_assign(self):
+        job = self.ask("codex", "NEST=agy ASSIGN", caller="claude")
+        self.assertIn("nested rc=2", job["answer"])
+        self.assertIn("asked read-only", job["answer"])
+        job = self.ask("codex", "NEST=agy ASSIGN", caller="claude", write=True)
+        self.assertNotIn("asked read-only", job["answer"])
+        self.assertIn(f"codex (job j{job['id']}) is changing files", job["answer"])
+
+    def test_depth_limit(self):
+        os.environ["TRIO_MAX_DEPTH"] = "1"
+        job = self.ask("codex", "NEST=agy", caller="claude")
+        self.assertIn("nested rc=2", job["answer"])
+        self.assertIn("deep", job["answer"])
+
+
+class BoardTest(TrioCase):
+    def test_post_and_read(self):
+        room = store.room_for(str(self.work))
+        first = store.post(self.conn, room, "claude", "taking the parser")
+        store.post(self.conn, room, "codex", "found a bug in lexer.py", to="claude")
+        text = render.board_text(store.read(self.conn, room), room)
+        self.assertIn("claude: taking the parser", text)
+        self.assertIn("codex -> claude: found a bug", text)
+        newer = store.read(self.conn, room, after=first)
+        self.assertEqual([row["sender"] for row in newer], ["codex"])
+        self.assertEqual(store.read(self.conn, "/another/room"), [])
+
+    def test_worktrees_share_a_room_and_jobs_are_announced(self):
+        repo = self.repo()
+        git(repo, "worktree", "add", "-q", str(self.tmp / "wt"), "-b", "other")
+        self.assertEqual(store.room_for(str(self.tmp / "wt")), str(repo))
+        self.assertEqual(store.worktree_root(str(self.tmp / "wt")), str(self.tmp / "wt"))
+        job = self.ask("codex", "check the diff", caller="claude", cwd=str(self.tmp / "wt"))
+        lines = [row["text"] for row in store.read(self.conn, str(repo))]
+        self.assertIn(f"j{job['id']} claude asked codex (read) in {self.tmp / 'wt'}: check the diff", lines[0])
+        self.assertRegex(lines[1], rf"j{job['id']} codex answered in \d+s")
+
+    def test_waiting_for_a_message(self):
+        room = str(self.work)
+        last = store.post(self.conn, room, "claude", "one")
+        threading.Timer(0.5, lambda: store.post(store.connect(), room, "codex", "two")).start()
+        began = time.time()
+        jobs.wait_message(self.conn, room, last, 10)
+        self.assertLess(time.time() - began, 5)
+        self.assertEqual(store.read(self.conn, room, after=last)[0]["text"], "two")
+
+
+class ParseTest(unittest.TestCase):
+    def test_codex(self):
+        out = "\n".join([
+            "Reading additional input from stdin...",
+            '{"type":"thread.started","thread_id":"abc"}',
+            '{"type":"item.completed","item":{"id":"i0","type":"error","message":"clamping hook timeout"}}',
+            '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"I will look."}}',
+            '{"type":"item.completed","item":{"id":"i3","type":"agent_message","text":"pong"}}',
+            '{"type":"turn.completed","usage":{"input_tokens":1}}',
+        ])
+        self.assertEqual(peers.parse("codex", out, "", 0), {"answer": "pong", "session": "abc", "error": None})
+        failed = '{"type":"thread.started","thread_id":"abc"}\n{"type":"turn.failed","error":{"message":"quota"}}'
+        self.assertEqual(peers.parse("codex", failed, "", 1)["error"], "quota")
+
+    def test_claude(self):
+        out = '{"type":"result","subtype":"success","is_error":false,"result":"pong","session_id":"s1"}'
+        self.assertEqual(peers.parse("claude", out, "", 0), {"answer": "pong", "session": "s1", "error": None})
+        bad = '{"type":"result","subtype":"error_max_turns","is_error":true,"result":"","session_id":"s1"}'
+        self.assertEqual(peers.parse("claude", bad, "", 1)["error"], "error_max_turns")
+
+    def test_agy(self):
+        out = '{"conversation_id":"c1","status":"SUCCESS","response":"pong\\n","num_turns":1}'
+        self.assertEqual(peers.parse("agy", out, "", 0), {"answer": "pong", "session": "c1", "error": None})
+        self.assertIn("ERROR", peers.parse("agy", '{"conversation_id":"c1","status":"ERROR"}', "", 1)["error"])
+
+    def test_no_output(self):
+        self.assertIn("not logged in", peers.parse("codex", "", "not logged in", 1)["error"])
+
+    def test_roster_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = os.environ.get("XDG_CONFIG_HOME")
+            os.environ["XDG_CONFIG_HOME"] = tmp
+            try:
+                (Path(tmp) / "trio").mkdir()
+                (Path(tmp) / "trio" / "peers.json").write_text(
+                    json.dumps({"agy": {"disabled": True}, "codex": {"model": "m9"}})
+                )
+                roster = peers.roster()
+            finally:
+                if saved is None:
+                    del os.environ["XDG_CONFIG_HOME"]
+                else:
+                    os.environ["XDG_CONFIG_HOME"] = saved
+        self.assertNotIn("agy", roster)
+        self.assertEqual(roster["codex"]["model"], "m9")
+
+
+class InstallTest(unittest.TestCase):
+    def test_codex_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text('model = "x"\n\n[mcp_servers.trio]\ncommand = "trio"\nargs = ["mcp"]\n\n[other]\na = 1\n')
+            self.assertTrue(install.set_codex_timeout(path, 600))
+            self.assertIn('[mcp_servers.trio]\ntool_timeout_sec = 600\ncommand = "trio"', path.read_text())
+            self.assertTrue(install.set_codex_timeout(path, 300))
+            text = path.read_text()
+            self.assertEqual(text.count("tool_timeout_sec"), 1)
+            self.assertIn("tool_timeout_sec = 300", text)
+            self.assertIn("[other]\na = 1", text)
+            path.write_text('model = "x"\n')
+            self.assertFalse(install.set_codex_timeout(path, 600))
+
+
+class Client:
+    """Talks to a trio MCP server over its pipes."""
+
+    def __init__(self, env, cwd, *args):
+        self.proc = subprocess.Popen(
+            [sys.executable, ENTRY, "mcp", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            env=env, cwd=cwd,
+        )
+        self.inbox: queue.Queue = queue.Queue()
+        threading.Thread(target=self._pump, daemon=True).start()
+        self.next_id = 0
+
+    def _pump(self):
+        for line in self.proc.stdout:
+            self.inbox.put(json.loads(line))
+
+    def send(self, method, params=None, notify=False):
+        message = {"jsonrpc": "2.0", "method": method, "params": params or {}}
+        if not notify:
+            self.next_id += 1
+            message["id"] = self.next_id
+        self.proc.stdin.write((json.dumps(message) + "\n").encode())
+        self.proc.stdin.flush()
+        return self.next_id
+
+    def call(self, method, params=None, timeout=30):
+        rid = self.send(method, params)
+        while True:
+            reply = self.inbox.get(timeout=timeout)
+            if reply.get("id") == rid:
+                return reply
+
+    def tool(self, name, **arguments):
+        result = self.call("tools/call", {"name": name, "arguments": arguments})["result"]
+        return result["content"][0]["text"], result["isError"]
+
+    def close(self):
+        self.proc.stdin.close()
+        self.proc.wait(timeout=10)
+        self.proc.stdout.close()
+
+
+class McpTest(TrioCase):
+    def client(self, me="claude", max_wait="20"):
+        client = Client(dict(os.environ), str(self.work), "--as", me, "--max-wait", max_wait)
+        self.addCleanup(client.close)
+        return client
+
+    def test_handshake_and_tools(self):
+        client = self.client()
+        hello = client.call("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}})["result"]
+        self.assertEqual(hello["protocolVersion"], "2025-03-26")
+        self.assertEqual(hello["serverInfo"]["name"], "trio")
+        self.assertIn("codex and agy", hello["instructions"])
+        client.send("notifications/initialized", notify=True)
+        self.assertEqual(client.call("ping")["result"], {})
+        tools = {tool["name"]: tool for tool in client.call("tools/list")["result"]["tools"]}
+        self.assertEqual(sorted(tools), ["ask", "assign", "cancel", "peers", "post", "read", "wait"])
+        self.assertEqual(tools["ask"]["inputSchema"]["properties"]["peer"]["enum"], ["codex", "agy"])
+        self.assertTrue(tools["ask"]["annotations"]["readOnlyHint"])
+        self.assertFalse(tools["assign"]["annotations"]["readOnlyHint"])
+        self.assertNotIn("write", tools["ask"]["inputSchema"]["properties"])
+        self.assertEqual(client.call("resources/list")["error"]["code"], -32601)
+        newer = client.call("initialize", {"protocolVersion": "2099-01-01"})["result"]
+        self.assertEqual(newer["protocolVersion"], "2025-06-18")
+
+    def test_ask_then_wait(self):
+        client = self.client()
+        text, is_error = client.tool("ask", peer="codex", prompt="hello there", cwd=str(self.work))
+        self.assertFalse(is_error, text)
+        self.assertIn("codex got: hello there", text)
+        self.assertRegex(text, r"-- codex, job j\d+, \d+s")
+        text, is_error = client.tool("ask", peer="agy", prompt="SLEEP=2 slow", cwd=str(self.work), wait_seconds=0)
+        self.assertFalse(is_error, text)
+        self.assertIn("still running", text)
+        job = text.split()[1]
+        text, is_error = client.tool("wait", job=job)
+        self.assertIn("agy got: SLEEP=2 slow", text)
+
+    def test_errors_come_back_as_tool_errors(self):
+        client = self.client()
+        for name, arguments, expect in (
+            ("ask", {"peer": "claude", "prompt": "x"}, "yourself"),
+            ("ask", {"peer": "codex", "prompt": "FAIL"}, "failed"),
+            ("wait", {"job": "nope"}, "not a job id"),
+            ("wait", {"job": "j999"}, "no job j999"),
+            ("nothing", {}, "no tool named"),
+            ("post", {"text": " "}, "empty"),
+        ):
+            text, is_error = client.tool(name, **arguments)
+            self.assertTrue(is_error, text)
+            self.assertIn(expect, text)
+
+    def test_board_and_peers(self):
+        claude, codex = self.client("claude"), self.client("codex")
+        text, _ = claude.tool("post", text="I own src/parser", cwd=str(self.work))
+        self.assertIn("Posted #1", text)
+        text, _ = codex.tool("read", cwd=str(self.work))
+        self.assertIn("#1", text)
+        self.assertIn("claude: I own src/parser", text)
+        began = time.time()
+        text, _ = codex.tool("read", cwd=str(self.work), after=1, wait_seconds=2)
+        self.assertGreater(time.time() - began, 1.5)
+        self.assertIn("No messages", text)
+        text, _ = codex.tool("peers")
+        self.assertIn("You are codex.", text)
+        self.assertIn("claude: Claude Code", text)
+        self.assertNotIn("codex: Codex CLI", text)
+        self.assertIn("Nothing is running now.", text)
+
+    def test_cancel_tool(self):
+        client = self.client()
+        text, _ = client.tool("ask", peer="codex", prompt="quick", cwd=str(self.work), write=True)
+        self.assertIn("read-only", " ".join(self.calls()[-1]["argv"]), "ask must ignore write")
+        text, _ = client.tool("assign", peer="codex", prompt="SLEEP=30", cwd=str(self.work), wait_seconds=0)
+        self.assertIn("don't change files", text)
+        deadline = time.time() + 10
+        while len(self.calls()) < 2 and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertNotIn("read-only", " ".join(self.calls()[-1]["argv"]))
+        text, is_error = client.tool("cancel", job=text.split()[1])
+        self.assertFalse(is_error)
+        self.assertIn("was cancelled", text)
+
+
+class CliTest(TrioCase):
+    def run_cli(self, *args):
+        return subprocess.run(
+            [sys.executable, ENTRY, *args], capture_output=True, text=True, cwd=self.work, check=False
+        )
+
+    def test_ask_and_jobs(self):
+        run = self.run_cli("ask", "codex", "hello", "world")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("codex got: hello world", run.stdout)
+        self.assertEqual(self.run_cli("ask", "codex", "FAIL").returncode, 1)
+        self.assertEqual(self.run_cli("ask", "nobody", "x").returncode, 2)
+        listing = self.run_cli("jobs", "--all").stdout
+        self.assertIn("j1 done user -> codex (read)", listing)
+        self.assertIn("j2 failed", listing)
+        self.assertEqual(self.run_cli("jobs").stdout.strip(), "No jobs.")
+
+    def test_board(self):
+        self.assertIn("Posted #1", self.run_cli("post", "hi", "all", "--as", "steve").stdout)
+        self.assertIn("steve: hi all", self.run_cli("read").stdout)
+
+    def test_assign_lets_the_peer_write(self):
+        run = self.run_cli("assign", "agy", "fix it")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertNotIn("deny", " ".join(self.calls()[-1]["argv"]))
+        self.assertIn("j1 done user -> agy (write)", self.run_cli("jobs", "--all").stdout)
+        self.assertIn("You are user, outside the trio.", self.run_cli("peers").stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
