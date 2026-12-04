@@ -17,6 +17,7 @@ class Server:
         self.out = out or sys.stdout.buffer
         self.write_lock = threading.Lock()
         self.stops: dict = {}
+        self.workers: set = set()
 
     # --- protocol ---
 
@@ -39,6 +40,12 @@ class Server:
             for one in message if isinstance(message, list) else [message]:
                 if isinstance(one, dict):
                     self.dispatch(one)
+        # The client is gone, and the calls still waiting can't deliver their result. Stop
+        # them: an ask or assign whose job id never reached the caller must not run on.
+        for stop in list(self.stops.values()):
+            stop.set()
+        for worker in list(self.workers):
+            worker.join(timeout=30)
 
     def dispatch(self, message: dict) -> None:
         method, rid, params = message.get("method"), message.get("id"), message.get("params") or {}
@@ -47,7 +54,9 @@ class Server:
         if method == "tools/call":
             stop = threading.Event()
             self.stops[rid] = stop
-            threading.Thread(target=self.call, args=(rid, params, stop), daemon=True).start()
+            worker = threading.Thread(target=self.call, args=(rid, params, stop), daemon=True)
+            self.workers.add(worker)
+            worker.start()
             return
         if method == "notifications/cancelled":
             stop = self.stops.get(params.get("requestId"))
@@ -90,10 +99,14 @@ class Server:
             if conn is not None:
                 conn.close()
             self.stops.pop(rid, None)
-        self.send({
-            "jsonrpc": "2.0", "id": rid,
-            "result": {"content": [{"type": "text", "text": text}], "isError": is_error},
-        })
+            self.workers.discard(threading.current_thread())
+        try:
+            self.send({
+                "jsonrpc": "2.0", "id": rid,
+                "result": {"content": [{"type": "text", "text": text}], "isError": is_error},
+            })
+        except (OSError, ValueError):
+            pass  # the client closed the pipe
 
     # --- what the agent is told ---
 

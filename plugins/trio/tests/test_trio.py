@@ -184,6 +184,22 @@ class LockTest(TrioCase):
         self.assertEqual(after["status"], "done", after["error"])
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM locks").fetchone()[0], 0)
 
+    def test_a_checkout_inside_another_shares_its_lock(self):
+        repo = self.repo()
+        inner, sibling = repo / ".claude" / "worktrees" / "a", repo / ".claude" / "worktrees" / "b"
+        git(repo, "worktree", "add", "-q", str(inner), "-b", "a")
+        git(repo, "worktree", "add", "-q", str(sibling), "-b", "b")
+        outer = jobs.start(self.conn, "codex", "SLEEP=4", caller="claude", cwd=str(repo), write=True)
+        with self.assertRaisesRegex(jobs.TrioError, "which overlaps"):
+            jobs.start(self.conn, "agy", "edit", caller="claude", cwd=str(inner), write=True)
+        jobs.cancel(self.conn, outer["id"])
+        nested = jobs.start(self.conn, "codex", "SLEEP=4", caller="claude", cwd=str(inner), write=True)
+        with self.assertRaisesRegex(jobs.TrioError, "which overlaps"):
+            jobs.start(self.conn, "agy", "edit", caller="claude", cwd=str(repo), write=True)
+        beside = self.ask("agy", "edit", caller="claude", cwd=str(sibling), write=True)
+        self.assertEqual(beside["status"], "done", beside["error"])
+        jobs.cancel(self.conn, nested["id"])
+
     def test_cancel_stops_the_peer_and_frees_the_lock(self):
         marker = self.tmp / "late"
         job = jobs.start(
@@ -432,6 +448,40 @@ class GuardTest(TrioCase):
         time.sleep(1)
         self.assertFalse(marker.exists(), "the peer ran although its pid was never recorded")
 
+    def test_a_cancel_while_the_peer_is_recorded_keeps_the_gate_shut(self):
+        import signal
+
+        marker = self.tmp / "started"
+        quick = self.tmp / "bin" / "quick"
+        quick.write_text(f'#!/bin/sh\n: > "{marker}"\necho \'{{"status":"SUCCESS","response":"x"}}\'\n')
+        quick.chmod(0o755)
+        os.environ["TRIO_AGY_BIN"] = str(quick)
+        job_id = self.insert_job("queued", None)
+        self.conn.execute("UPDATE jobs SET peer='agy' WHERE id=?", (job_id,))
+        store.job_dir(job_id).mkdir(parents=True)
+        (store.job_dir(job_id) / "prompt.txt").write_text("go")
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        real = store.connect
+
+        class CancelledWhileRecording:
+            def __init__(self, conn):
+                self.conn = conn
+
+            def __getattr__(self, name):
+                return getattr(self.conn, name)
+
+            def execute(self, sql, *args):
+                if sql.startswith("UPDATE jobs SET child_pid"):
+                    os.kill(os.getpid(), signal.SIGTERM)
+                return self.conn.execute(sql, *args)
+
+        store.connect = lambda: CancelledWhileRecording(real())
+        self.addCleanup(setattr, store, "connect", real)
+        jobs.run(job_id)
+        time.sleep(0.5)
+        self.assertEqual(jobs.get(self.conn, job_id)["status"], "cancelled")
+        self.assertFalse(marker.exists(), "the peer was started after the job was cancelled")
+
     def test_no_job_starts_under_a_parent_that_has_ended(self):
         parent = self.running_parent()
         os.environ["TRIO_JOB"] = str(parent)
@@ -477,7 +527,10 @@ class GuardTest(TrioCase):
             time.sleep(0.05)
         self.assertIsNotNone(child, "the nested job never started")
         self.assertEqual(jobs.cancel(self.conn, parent["id"])["status"], "cancelled")
-        self.assertEqual(jobs.wait(self.conn, child["id"], 10)["status"], "cancelled")
+        self.assertEqual(
+            jobs.get(self.conn, child["id"])["status"], "cancelled",
+            "cancel returned while a job the parent had started was still running",
+        )
         time.sleep(3.5)
         self.assertFalse(marker.exists(), "a delegated job kept running after its parent was cancelled")
 
@@ -843,6 +896,23 @@ class McpTest(TrioCase):
         job = jobs.start(self.conn, "codex", "SLEEP=30", caller="claude", cwd=str(self.work))
         server.tool_wait(self.conn, {"job": f"j{job['id']}"}, stop)
         self.assertEqual(jobs.get(self.conn, job["id"])["status"], "running", "a cancelled wait must not stop the job")
+
+    def test_a_call_cut_off_by_a_closed_connection_stops_its_job(self):
+        client = Client(dict(os.environ), str(self.work), "--as", "claude", "--max-wait", "60")
+        client.send("tools/call", {"name": "assign", "arguments": {"peer": "codex", "prompt": "SLEEP=30", "cwd": str(self.work)}})
+        deadline = time.time() + 15
+        job = None
+        while time.time() < deadline and not (job and job["child_pid"]):
+            job = self.conn.execute("SELECT * FROM jobs").fetchone()
+            time.sleep(0.05)
+        self.assertIsNotNone(job)
+        client.proc.stdin.close()
+        client.proc.wait(timeout=40)
+        client.proc.stdout.close()
+        self.assertEqual(
+            jobs.get(self.conn, job["id"])["status"], "cancelled",
+            "the caller went away before it got the job's id, and the job ran on",
+        )
 
     def test_cancel_tool(self):
         client = self.client()

@@ -317,14 +317,20 @@ def start(
             ).fetchone()
             resume = row["session"] if row else None
         if write:
-            held = conn.execute(
-                "SELECT j.id, j.peer FROM locks l JOIN jobs j ON j.id=l.job WHERE l.root=?", (root,)
-            ).fetchone()
-            if held:
-                raise TrioError(
-                    f"{held['peer']} (job j{held['id']}) is changing files in {root}. Wait for it, "
-                    f"ask read-only, or give {peer} its own git worktree and pass that as cwd"
-                )
+            # A checkout inside another shares its lock: a writer at the outer root can reach
+            # the inner files too, as with a worktree kept under .claude/worktrees.
+            mine = os.path.join(root, "")
+            for held in conn.execute(
+                "SELECT j.id, j.peer, l.root FROM locks l JOIN jobs j ON j.id=l.job"
+            ).fetchall():
+                theirs = os.path.join(held["root"], "")
+                if mine.startswith(theirs) or theirs.startswith(mine):
+                    where = root if held["root"] == root else f"{held['root']}, which overlaps {root}"
+                    raise TrioError(
+                        f"{held['peer']} (job j{held['id']}) is changing files in {where}. Wait for "
+                        f"it, ask read-only, or give {peer} a git worktree of its own that is "
+                        "outside that folder, and pass it as cwd"
+                    )
         job_id = conn.execute(
             "INSERT INTO jobs (peer, caller, parent, depth, cwd, root, room, writes, thread, resume,"
             " model, effort, timeout, status, summary, created)"
@@ -410,7 +416,11 @@ def run(job_id: int) -> int:
                 proc.stdin.close()  # the gate stays shut
                 proc.wait()
                 raise
-            threading.Thread(target=_feed, args=(proc, "go\n" + (stdin_text or "")), daemon=True).start()
+            if state["cancel"]:
+                proc.stdin.close()  # cancelled while the peer was being recorded: never open
+            else:
+                opener = threading.Thread(target=_feed, args=(proc, "go\n" + (stdin_text or "")), daemon=True)
+                opener.start()
             deadline = time.monotonic() + job["timeout"]
             while not _exited(proc):
                 if state["cancel"] or time.monotonic() > deadline:
@@ -473,29 +483,26 @@ def wait(conn, job_id: int, seconds: float, stop: threading.Event | None = None)
 
 
 def cancel(conn, job_id: int):
+    """Stop a job, and the jobs it started, before returning."""
     job = get(conn, job_id)
     if job is None:
         raise TrioError(f"there is no job j{job_id}")
-    if job["status"] in FINAL:
-        return job
     # A queued job has no peer yet: close it here, and its runner finds nothing to claim.
-    if finalize(conn, job_id, "cancelled", queued_only=True):
-        return get(conn, job_id)
-    job = get(conn, job_id)  # it started meanwhile: these are its runner and peer now
-    if job["status"] in FINAL:
-        return job
-    if _runner_alive(job):
-        _signal_all([job["pid"]], signal.SIGTERM)
-        job = wait(conn, job_id, 15)
-        if job["status"] in FINAL:
-            return job
-        if _runner_alive(job):
-            _signal_all([job["pid"]], signal.SIGKILL)  # it is stuck: stop it and clean up here
-            job = get(conn, job_id)
-    _stop_orphans(job)
-    finalize(conn, job_id, "cancelled")
-    _cancel_children(conn, job_id)
-    return get(conn, job_id)
+    if job["status"] not in FINAL and not finalize(conn, job_id, "cancelled", queued_only=True):
+        job = get(conn, job_id)  # it started meanwhile
+        if job["status"] not in FINAL and _runner_alive(job):
+            _signal_all([job["pid"]], signal.SIGTERM)
+            job = wait(conn, job_id, 15)
+            if job["status"] not in FINAL and _runner_alive(job):
+                _signal_all([job["pid"]], signal.SIGKILL)  # it is stuck: clean up here
+        job = get(conn, job_id)  # as it is now, with the peer its runner recorded
+        if job["status"] not in FINAL:
+            _stop_orphans(job)
+            finalize(conn, job_id, "cancelled")
+    job = get(conn, job_id)
+    if job["status"] != "done":
+        _cancel_children(conn, job_id)
+    return job
 
 
 def wait_message(conn, room: str, after: int, seconds: float, stop=None) -> None:

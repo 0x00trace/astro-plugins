@@ -57,7 +57,9 @@ the first. It is a starting point, not a measurement.
 
 - **One writer per checkout.** `ask` is read-only. An `assign` job holds a lock on its git
   worktree until it ends, and a second `assign` there is refused. Two writers at once each get
-  their own worktree as `cwd`.
+  their own worktree as `cwd`. A checkout inside another shares its lock, so a writer in the main
+  checkout and one in a worktree under `.claude/worktrees` don't run together, and two such
+  worktrees do.
 - **Read-only, per harness.** Codex runs in its read-only sandbox, and Claude Code in plan mode.
   Antigravity has no read-only mode that still answers: its `--mode plan` writes a plan, and a
   deny rule (`write_file(*)`) stops its file tools but not its shell. So trio runs a read-only
@@ -67,8 +69,9 @@ the first. It is a starting point, not a measurement.
   permissions you gave that harness in its own config.
 - **Nothing left running.** When a job ends, by itself, by `cancel` or by its time limit, trio
   stops what still runs in the peer's session, so a build left in the background can't write
-  after the lock is free. A job that is cancelled or runs out of time takes the jobs it started
-  with it. A process that started a session of its own is left alone: the
+  after the lock is free. A job that is cancelled, fails or runs out of time takes the jobs it
+  started with it. So does an `ask` or `assign` call that the harness cancels or cuts off, as
+  when you press Esc or quit during it: its job stops, because the caller never got its id. A process that started a session of its own is left alone: the
   harnesses' daemons detach that way, and they serve your other sessions.
 - **`cwd` is required** in the MCP tools. A harness starts the server once, in the directory the
   session began in, and the session may have moved to a git worktree since.
