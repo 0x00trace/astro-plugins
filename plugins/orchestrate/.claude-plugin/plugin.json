@@ -1,7 +1,7 @@
 {
   "name": "orchestrate",
-  "version": "0.1.1",
-  "description": "/orchestrate:orchestrate runs a session as an orchestrator for a repository's GitHub issues. It hands each issue to a subagent in its own worktree, with a model and effort chosen for the task, has a second subagent that did not write the change verify each pull request, and then merges it and fast-forwards the default branch.",
+  "version": "0.2.0",
+  "description": "/orchestrate:orchestrate runs a session as an orchestrator for a repository's GitHub issues. It hands each issue to a subagent in its own worktree, with a model and effort chosen for the task and at most 3 at a time by default, has a second subagent that did not write the change verify each pull request, and then merges it and fast-forwards the default branch.",
   "author": {
     "name": "astrosteveo"
   },
