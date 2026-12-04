@@ -32,7 +32,7 @@ The session runs at most 3 subagents and Codex runs at a time, or the number aft
 A 15-hour run of an earlier version on 2026-12-02 read 1.47 billion tokens with up to 11 subagents at a time. Most of it came from contexts that grew past 200k tokens and were read again each turn: the main thread took 656 turns, many of them checking on subagents and Codex runs. So the skill also keeps each turn small:
 
 - The main thread waits for each subagent's report instead of checking on it, waits for a pull request to become mergeable in one loop, keeps diffs and logs in files, and keeps the state of the work in a file that it reads after a compaction.
-- Each author reviews its commits with the `codex-review` skill (`/codex-review`) before it opens the pull request, so the review runs in the author's context. Without that skill, it uses the review that the user's or the repository's rules name.
+- Each author reviews its commits with the [codex-review](../codex-review) plugin's skill (`/codex-review:codex-review`) before it opens the pull request, so the review runs in the author's context. Without that skill, it uses the review that the user's or the repository's rules name.
 - Subagents run as `long-run:worker` when the [long-run](../long-run) plugin is installed. It compacts before 100k tokens and keeps long output in files. Otherwise they run as `general-purpose` with the same rules in their prompt.
 - Verifiers run at Opus, high for code and Sonnet, medium for documentation, and at the author's level only for a task that the skill's table puts at Fable.
 
