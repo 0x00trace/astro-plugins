@@ -46,6 +46,11 @@
       "name": "long-run",
       "source": "./plugins/long-run",
       "description": "Keeps the tokens down in a session that works toward one goal for hours or days, beside Claude Code's /goal: /long-run:start sets up the plan and compaction at 100k tokens, each step goes to a worker subagent with a small context, and /long-run:usage reports where a session's tokens went."
+    },
+    {
+      "name": "codex-review",
+      "source": "./plugins/codex-review",
+      "description": "/codex-review:codex-review is Claude Code's /code-review with Codex as the reviewer: the same levels, targets and flags, and the same review recipes, rendered from Claude Code's own source. Claude reports, posts and fixes the findings as /code-review does."
     }
   ]
 }
