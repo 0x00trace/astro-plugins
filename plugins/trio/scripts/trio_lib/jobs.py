@@ -454,6 +454,18 @@ def run(job_id: int) -> int:
     stdout = (folder / "stdout.log").read_text(encoding="utf-8", errors="replace")
     stderr = (folder / "stderr.log").read_text(encoding="utf-8", errors="replace")
     result = peers.parse(job["peer"], stdout, stderr, code)
+    if job["resume"] and result["error"] and peers.session_lost(job["peer"], result["error"]):
+        # The harness no longer has the session this thread resumed. Forget it, so the next
+        # ask on the thread starts fresh instead of failing the same way every time.
+        conn.execute(
+            "DELETE FROM threads WHERE cwd=? AND peer=? AND name=? AND session=?",
+            (job["cwd"], job["peer"], job["thread"], job["resume"]),
+        )
+        result["session"] = None
+        result["error"] += (
+            f"\ntrio forgot the saved session of thread {job['thread']!r}, which {job['peer']} no"
+            " longer has. Ask again to start the thread fresh: the peer won't remember the earlier turns."
+        )
     if result["answer"]:
         (folder / "answer.md").write_text(result["answer"], encoding="utf-8")
     status = "failed" if result["error"] else "done"

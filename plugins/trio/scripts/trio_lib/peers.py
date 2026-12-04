@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -170,6 +171,20 @@ def _objects(text: str):
                 continue
             if isinstance(obj, dict):
                 yield obj
+
+
+# What each harness says when the session it was told to resume no longer exists, as seen
+# on 2026-12-04. Claude Code deletes old sessions by itself.
+LOST = {
+    "claude": r"no conversation found",
+    "codex": r"no rollout found",
+    "agy": r"conversation \S+ not found",
+}
+
+
+def session_lost(peer: str, error: str | None) -> bool:
+    """True when a failed run says the session it should resume is gone."""
+    return bool(peer in LOST and re.search(LOST[peer], error or "", re.IGNORECASE))
 
 
 def parse(peer: str, stdout: str, stderr: str, returncode: int) -> dict:

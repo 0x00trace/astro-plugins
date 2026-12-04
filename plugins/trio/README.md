@@ -90,7 +90,8 @@ the first. It is a starting point, not a measurement.
 
 `thread` names a conversation with a peer. Asking the same peer again with the same `thread` and
 `cwd` resumes its session (`codex exec resume`, `claude --resume`, `agy --conversation`), so it
-keeps what it already read.
+keeps what it already read. When the harness no longer has that session (Claude Code deletes old
+ones), the ask fails once and says so, and the next ask on the thread starts fresh.
 
 ## From a shell
 

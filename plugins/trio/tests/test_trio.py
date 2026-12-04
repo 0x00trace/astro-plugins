@@ -123,6 +123,23 @@ class AskTest(TrioCase):
         other.mkdir()
         self.assertIsNone(self.ask("codex", "three", thread="t", cwd=str(other))["resume"])
 
+    def test_a_thread_whose_session_is_gone_starts_fresh(self):
+        for peer in ("codex", "claude", "agy"):
+            self.assertEqual(self.ask(peer, "zero", thread="old")["status"], "done")
+            self.conn.execute("UPDATE threads SET session='gone-1' WHERE peer=? AND name='old'", (peer,))
+            lost = self.ask(peer, "one", thread="old")
+            self.assertEqual(lost["status"], "failed")
+            again = self.ask(peer, "two", thread="old")
+            self.assertEqual(
+                again["status"], "done",
+                f"{peer}: the thread stayed tied to a session that is gone: {again['error']}",
+            )
+            self.assertIsNone(again["resume"])
+            self.assertIn("forgot the saved session", lost["error"])
+        # Any other failure keeps the session: the conversation is still there to resume.
+        self.assertEqual(self.ask("codex", "FAIL", thread="old")["status"], "failed")
+        self.assertIsNotNone(self.ask("codex", "three", thread="old")["resume"])
+
     def test_busy_thread_is_refused(self):
         job = jobs.start(self.conn, "codex", "SLEEP=5", caller="user", cwd=str(self.work), thread="t")
         with self.assertRaisesRegex(jobs.TrioError, "busy"):

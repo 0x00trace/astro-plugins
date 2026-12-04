@@ -3,7 +3,8 @@
 SLEEP=<seconds> waits first, FAIL exits 1 with no answer, TOUCH=<path> makes a file,
 HELPER=<path> leaves a child that ignores SIGTERM and makes a file 4 seconds later, and
 NEST=<peer> asks that peer through the trio command (ASSIGN makes it an assign, and NOENV
-hides TRIO_JOB from it first; $FAKE_NESTED replaces the nested prompt).
+hides TRIO_JOB from it first; $FAKE_NESTED replaces the nested prompt). Told to resume a
+session whose id starts with "gone", it fails the way the real CLI does for a missing session.
 """
 
 import json
@@ -22,6 +23,17 @@ session = resumed or f"{kind}-session-1"
 with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as log:
     record = {"kind": kind, "argv": argv, "prompt": prompt, "cwd": os.getcwd(), "job": os.environ.get("TRIO_JOB")}
     log.write(json.dumps(record) + "\n")
+
+if resumed and resumed.startswith("gone"):
+    if kind == "codex":
+        print(f"Error: thread/resume: thread/resume failed: no rollout found for thread id {resumed} (code -32600)", file=sys.stderr)
+    elif kind == "claude":
+        print(f"No conversation found with session ID: {resumed}")
+    else:
+        missing = f'conversation "{resumed}" not found'
+        print(f"error: {missing}", file=sys.stderr)
+        print(json.dumps({"conversation_id": resumed, "status": "ERROR", "response": "", "error": missing}))
+    sys.exit(1)
 
 found = re.search(r"HELPER=(\S+)", prompt)
 if found:
