@@ -78,7 +78,11 @@ class FakeGh:
         fields=FIELDS,
         owner=("User", "o"),
         refuse=(),
+        permission="ADMIN",
+        fork_of=None,
     ):
+        self.permission = permission
+        self.fork_of = fork_of
         self.boards = [project()] if boards is None else list(boards)
         self.views = (
             [view(v["name"]) for v in board.VIEWS] if views is None else list(views)
@@ -118,7 +122,19 @@ class FakeGh:
             return json.dumps(self.milestones)
         query = args[3].removeprefix("query=")
         vars = dict(a.split("=", 1) for a in args[5::2])
-        if "projectsV2" in query:
+        if "viewerPermission" in query:
+            permission = self.permission
+            if isinstance(permission, dict):
+                permission = permission.get(f"{vars['owner']}/{vars['name']}", "ADMIN")
+            data = {
+                "repository": {
+                    "viewerPermission": permission,
+                    "isFork": self.fork_of is not None,
+                    "parent": self.fork_of and {"nameWithOwner": self.fork_of},
+                    "owner": {"login": "o"},
+                }
+            }
+        elif "projectsV2" in query:
             data = {"repository": {"projectsV2": {"nodes": self.boards}}}
         elif "issueOrPullRequest" in query:
             found = self.contents.get(int(vars["number"]))
@@ -454,6 +470,94 @@ class Show(BoardTest):
             board.show("o/r", None).splitlines()[1],
             "Views missing: Open work, Recently done",
         )
+
+
+class NotYours(BoardTest):
+    """A repo the user contributes to, or a fork, keeps its own process for issues and its board."""
+
+    WRITES = (
+        ["move", "7", "Done"],
+        ["sub", "7", "8"],
+        ["update", "on-track", "-"],
+        ["views"],
+    )
+
+    def test_show_says_whose_it_is_and_leaves_its_settings_to_its_owner(self):
+        self.use(
+            FakeGh(
+                permission="TRIAGE",
+                workflows=[{"name": "Item closed", "enabled": False}],
+                views=[view("Board")],
+            )
+        )
+        code, out, err = self.run_main("show")
+        self.assertEqual(code, 0, err)
+        lines = out.splitlines()
+        self.assertEqual(
+            lines[0],
+            "Not yours: o/r belongs to o, and your permission on it is triage. Follow its own "
+            "process for issues and its board, and change nothing on GitHub that the user "
+            "didn't ask for.",
+        )
+        self.assertTrue(lines[1].startswith("Printborn (board 20"))
+        self.assertNotIn("Workflows off", out)
+        self.assertNotIn("Views missing", out)
+
+    def test_a_fork_is_not_yours_even_as_its_admin(self):
+        # Work in a fork goes to its parent, so the fork's own board isn't where it's tracked.
+        self.use(FakeGh(fork_of="up/r"))
+        _, out, _ = self.run_main("show")
+        self.assertTrue(out.startswith("Not yours: o/r is a fork of up/r."), out)
+
+    def test_with_no_board_show_says_so_and_offers_no_setup(self):
+        self.use(FakeGh(boards=[], permission="WRITE"))
+        code, out, err = self.run_main("show")
+        self.assertEqual(code, 0, err)
+        self.assertIn("No board is linked to o/r.", out)
+        self.assertNotIn("init", out + err)
+
+    def test_each_command_that_changes_github_refuses_without_not_mine(self):
+        for argv in self.WRITES:
+            with self.subTest(argv[0]):
+                fake = self.use(FakeGh(permission="READ", views=[]))
+                code, _, err = self.run_main(*argv, stdin="on track")
+                self.assertEqual(code, 1)
+                self.assertIn("o/r belongs to o, and your permission on it is read", err)
+                self.assertIn("add --not-mine", err)
+                self.assertEqual(
+                    [c for c in fake.calls if "mutation" in " ".join(c)], []
+                )
+                self.assertEqual(fake.posted, [])
+
+    def test_not_mine_lets_the_user_s_own_request_through(self):
+        fake = self.use(FakeGh(permission="TRIAGE"))
+        code, out, err = self.run_main("move", "7", "Done", "--not-mine")
+        self.assertEqual((code, out), (0, "#7 is Done on Printborn\n"), err)
+        self.assertEqual(len(fake.mutations("updateProjectV2ItemFieldValue")), 1)
+
+    def test_sub_checks_the_repo_of_the_parent_it_changes(self):
+        # A parent given by URL can be in another repo than the checkout, and that's the one changed.
+        fake = self.use(FakeGh(permission={"x/y": "TRIAGE"}))
+        code, _, err = self.run_main(
+            "sub", "https://github.com/x/y/issues/7", "https://github.com/x/y/issues/8"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("x/y belongs to o, and your permission on it is triage", err)
+        self.assertEqual(fake.mutations("addSubIssue"), [])
+
+    def test_show_says_whose_it_is_even_when_it_can_t_pick_a_board(self):
+        self.use(FakeGh(permission="WRITE", boards=[project(20, "A"), project(21, "B")]))
+        code, out, err = self.run_main("show")
+        self.assertEqual(code, 1)
+        self.assertTrue(out.startswith("Not yours: o/r belongs to o"), out)
+        self.assertIn("several boards", err)
+
+    def test_the_user_s_own_repo_needs_no_flag(self):
+        self.use(FakeGh())
+        code, out, err = self.run_main("move", "7", "Done")
+        self.assertEqual(code, 0, err)
+        code, out, err = self.run_main("show")
+        self.assertFalse(out.startswith("Not yours"), out)
 
 
 class Views(BoardTest):

@@ -20,6 +20,16 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13         # 11, 12 
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track FILE    # a status update, its body from FILE or - for stdin
 ```
 
+Run `show` first in a repo, before you act on the rules below: its first line says whether the repo is the user's.
+
+## A repo that isn't the user's
+
+`board.py` counts a repo as the user's when they're its admin and it isn't a fork. Any other repo is one they contribute to: someone else's, or a fork whose work goes to its parent. There `show` starts with `Not yours:`, and:
+
+- Follow the repo's own process for issues, labels, PRs and its board: its CONTRIBUTING, CLAUDE.md, issue forms and the way its maintainers use the board. The rules for issues below are the user's, for their own repos.
+- Change nothing on GitHub that the user didn't ask for: file no issue, make no label, move nothing on the board, and don't offer `/github-tracking:init`. How the board is set up, such as workflows that are off, is its maintainers' choice.
+- When the user asks for a change there, make only that change, by the repo's process. `/github-tracking:track file` files the issue by the repo's issue forms and leaves putting it on the board to the maintainers, unless the user asks for that too. Add `--not-mine` to a `board.py` command the user asked for: without it, `move`, `sub`, `update` and `views` refuse a repo that isn't the user's.
+
 ## Run it with an argument
 
 When the first word of the skill's argument is one of these operations, do what its row says. The argument is the user's request, so don't ask before changing GitHub, except where a row says to.
@@ -35,7 +45,7 @@ With no argument, or one whose first word isn't an operation, do what the user a
 
 ## Which work gets an issue, and how to write one
 
-These are the user's rules in every repo. Where a repo's own rules say otherwise, such as its CLAUDE.md or its issue forms, follow the repo.
+These are the user's rules in every repo of theirs. Where a repo's own rules say otherwise, such as its CLAUDE.md or its issue forms, follow the repo.
 
 - Every change you commit gets an issue, except a trivial fix such as a typo or a one-line change. Move it to In Progress on the board when you start it.
 - Keep one issue in progress at a time: finish it, or move it back to Todo, before starting another.
@@ -80,7 +90,7 @@ Branches, commits, merges and status updates follow the user's own rules and the
 
 ## A repo with no board
 
-When `board.py` says no board is linked to the repo, offer to set one up. If the user says yes, set it up with the init skill (`/github-tracking:init`). If they say no, save that in the project's memory, and don't offer again in that repo.
+When `board.py` says no board is linked to the user's own repo, offer to set one up. If the user says yes, set it up with the init skill (`/github-tracking:init`). If they say no, save that in the project's memory, and don't offer again in that repo.
 
 ## A repo with corkboard's .project/ folder
 

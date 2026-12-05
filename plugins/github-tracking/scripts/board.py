@@ -64,6 +64,10 @@ class Fail(Exception):
     """A problem the caller can fix; main prints it without a traceback."""
 
 
+class NoBoard(Fail):
+    """No open board is linked to the repo."""
+
+
 # Errors after which GitHub made no change, so the same call can be made again.
 TRANSIENT = re.compile(
     r"temporary conflict|try again|secondary rate limit|HTTP 50[23]", re.IGNORECASE
@@ -102,6 +106,26 @@ def this_repo() -> str:
     ).strip()
 
 
+STANDING = """query($owner:String!,$name:String!){repository(owner:$owner,name:$name){
+  viewerPermission isFork parent{nameWithOwner} owner{login}}}"""
+
+
+def not_mine(repo: str) -> str | None:
+    """Why repo isn't the user's, or None when it is: they're its admin and it isn't a fork.
+
+    A fork's work goes to its parent, and a repo someone else runs keeps its own process, so
+    neither is the user's to track by their rules."""
+    owner, name = repo.split("/")
+    found = graphql(STANDING, owner=owner, name=name)["repository"]
+    if found["isFork"]:
+        parent = (found["parent"] or {}).get("nameWithOwner") or "another repo"
+        return f"{repo} is a fork of {parent}"
+    if found["viewerPermission"] != "ADMIN":
+        permission = (found["viewerPermission"] or "none").lower()
+        return f"{repo} belongs to {found['owner']['login']}, and your permission on it is {permission}"
+    return None
+
+
 def board(repo: str, number: int | None) -> dict:
     """The open board linked to repo, with its Status field: the one with that number, or its only one."""
     owner, name = repo.split("/")
@@ -117,7 +141,7 @@ def board(repo: str, number: int | None) -> dict:
         if not boards:
             raise Fail(f"no open board numbered {number} is linked to {repo}")
     if not boards:
-        raise Fail(
+        raise NoBoard(
             f"no board is linked to {repo}: set one up with /github-tracking:init, "
             f"or link it with gh project link NUMBER --owner {owner} --repo {repo}"
         )
@@ -129,6 +153,12 @@ def board(repo: str, number: int | None) -> dict:
     if not boards[0]["field"]:
         raise Fail(f"the board {boards[0]['title']} has no Status field")
     return boards[0]
+
+
+def repo_of(repo: str, ref: str) -> str:
+    """The repo an issue or PR given by number or URL is in."""
+    match = URL.fullmatch(ref.strip())
+    return f"{match[1]}/{match[2]}" if match else repo
 
 
 def content(repo: str, ref: str) -> tuple[str, str, int]:
@@ -295,8 +325,21 @@ ITEMS = """query($id:ID!,$after:String){node(id:$id){... on ProjectV2{
     content{__typename ... on Issue{number title state} ... on PullRequest{number title state} ... on DraftIssue{title}}}}}}}"""
 
 
-def show(repo: str, project: int | None) -> str:
-    b = board(repo, project)
+def notice(theirs: str) -> str:
+    return (
+        f"Not yours: {theirs}. Follow its own process for issues and its board, "
+        "and change nothing on GitHub that the user didn't ask for."
+    )
+
+
+def show(repo: str, project: int | None, theirs: str | None = None) -> str:
+    """Where the board stands. theirs, from not_mine, says why the repo isn't the user's."""
+    try:
+        b = board(repo, project)
+    except NoBoard:
+        if not theirs:
+            raise
+        return f"No board is linked to {repo}."
     items, after, page = [], None, None
     while True:
         page = graphql(ITEMS, id=b["id"], **({"after": after} if after else {}))["node"]
@@ -309,12 +352,13 @@ def show(repo: str, project: int | None) -> str:
     )
 
     lines = [f"{b['title']} (board {b['number']}, linked to {repo}): {b['url']}"]
+    # How the board is set up is its owner's choice, so it's out of step only on the user's own.
     off = [w["name"] for w in page["workflows"]["nodes"] if not w["enabled"]]
-    if off:
+    if off and not theirs:
         lines.append("Workflows off: " + ", ".join(off))
     have = {v["name"] for v in page["views"]["nodes"]}
     missing = [v["name"] for v in VIEWS if v["name"] not in have]
-    if missing:
+    if missing and not theirs:
         lines.append("Views missing: " + ", ".join(missing))
     lines.append(
         "Open milestones: "
@@ -382,6 +426,14 @@ def main(argv: list[str] | None = None) -> int:
             default=default,
             help="the board's number, when the repo has several",
         )
+    # The commands that change GitHub refuse a repo that isn't the user's without --not-mine.
+    writes = argparse.ArgumentParser(add_help=False)
+    writes.add_argument(
+        "--not-mine",
+        action="store_true",
+        help="change a repo that isn't yours, such as a fork or one you contribute to; "
+        "only when the user asked for the change",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser(
         "show",
@@ -389,7 +441,7 @@ def main(argv: list[str] | None = None) -> int:
         help="the board's open milestones, items not done and latest status update",
     )
     m = commands.add_parser(
-        "move", parents=[options], help="put an issue or PR on the board, at a status"
+        "move", parents=[options, writes], help="put an issue or PR on the board, at a status"
     )
     m.add_argument("item", help="its number or URL")
     m.add_argument(
@@ -397,18 +449,18 @@ def main(argv: list[str] | None = None) -> int:
         help="one of the board's statuses, such as Todo, 'In Progress' or Done",
     )
     s = commands.add_parser(
-        "sub", parents=[options], help="make issues sub-issues of a parent issue"
+        "sub", parents=[options, writes], help="make issues sub-issues of a parent issue"
     )
     s.add_argument("parent", help="the parent's number or URL")
     s.add_argument("children", nargs="+", help="each sub-issue's number or URL")
     u = commands.add_parser(
-        "update", parents=[options], help="post a status update on the board"
+        "update", parents=[options, writes], help="post a status update on the board"
     )
     u.add_argument("status", choices=UPDATE_STATUSES)
     u.add_argument("file", help="a Markdown file with its body, or - for stdin")
     commands.add_parser(
         "views",
-        parents=[options],
+        parents=[options, writes],
         help="give the board views of its open work, milestones and recently done issues",
     )
     args = parser.parse_args(argv)
@@ -417,8 +469,21 @@ def main(argv: list[str] | None = None) -> int:
         if args.repo and not re.fullmatch(r"[^/\s]+/[^/\s]+", args.repo):
             raise Fail(f"--repo is OWNER/NAME, not {args.repo}")
         repo = args.repo or this_repo()
+        # sub changes the issues it links, which a URL can put in another repo than this one.
+        changed = [repo]
+        if args.command == "sub":
+            changed = sorted({repo_of(repo, ref) for ref in (args.parent, *args.children)})
+        theirs = next(filter(None, map(not_mine, changed)), None)
+        if theirs and args.command != "show" and not args.not_mine:
+            raise Fail(
+                f"{theirs}, so its issues and board follow its own process. Change them only "
+                "when the user asks, and then add --not-mine"
+            )
         if args.command == "show":
-            print(show(repo, args.project))
+            if theirs:
+                # Said first, so it's there even when the board can't be found.
+                print(notice(theirs), flush=True)
+            print(show(repo, args.project, theirs))
         elif args.command == "move":
             print(move(repo, args.project, args.item, args.status))
         elif args.command == "sub":
