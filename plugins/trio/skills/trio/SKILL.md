@@ -1,6 +1,6 @@
 ---
 name: trio
-description: Work a task with the user's other coding agents, Codex and Antigravity, through the trio tools - hand each the part it is best at, have a different agent check each change, and compare answers on a decision that matters. Use when the user types /trio or asks to use, ask or involve Codex, Antigravity (agy), "the other agents" or "all three".
+description: Work a task with the user's other coding agents, Codex and Antigravity, through the trio tools - hand each the part it is best at, have a different agent check each change, and compare answers on a decision that matters. Use when the user types /trio or asks to use, ask or involve Codex, Antigravity (agy), "the other agents" or "all three". Also use it without being asked when a second agent is worth the tokens an ask costs, such as to check a change where a missed bug costs the most, to find the cause of a bug two tries haven't explained, to compare answers on a choice that is hard to undo, for web research or a real browser, or to split a large task into separate parts. Do small tasks alone.
 argument-hint: "[task]"
 ---
 
@@ -14,6 +14,8 @@ as not registered, run `"${CLAUDE_PLUGIN_ROOT}/scripts/trio" install` and tell t
 sessions get the tools after a restart. Until then the `trio` command does the same from a shell:
 `trio ask codex --as claude --cwd "$PWD" "..."`, `trio read`, `trio --help`. Always pass
 `--as claude` there: it tells trio who is asking, which is what stops the peer from asking you back.
+If the user didn't ask for trio and `doctor` reports it as not registered, don't install it: do
+the task alone and mention that trio isn't set up.
 
 ## 1. Read the roster
 
