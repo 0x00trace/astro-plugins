@@ -51,10 +51,12 @@ const R_reviewMd = (() => {
   const yS = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=', '-c', 'safe.bareRepository=explicit', '-c', 'protocol.file.allow=never'];
   const Ele = 2000;
   const dropped = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_CEILING_DIRECTORIES', 'GIT_DISCOVERY_ACROSS_FILESYSTEM', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_SHALLOW_FILE', 'GIT_NAMESPACE', 'GIT_IMPLICIT_WORK_TREE', 'GIT_REFERENCE_BACKEND', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG']);
+  // Only absolute PATH entries, so no command is found in the checkout.
+  const absolutePath = (p) => p.split(':').filter((d) => d.startsWith('/')).join(':') || '/dev/null';
+  const hostEnv = () => (process.env.PATH === undefined ? { ...process.env } : { ...process.env, PATH: absolutePath(process.env.PATH) });
   const baseEnv = () => {
-    const env = { ...process.env };
+    const env = hostEnv();
     for (const k of Object.keys(env)) if (dropped.has(k.toUpperCase()) || /^GIT_CONFIG_(KEY|VALUE)_\d+$/i.test(k)) delete env[k];
-    if (env.PATH !== undefined) env.PATH = env.PATH.split(':').filter((p) => p.startsWith('/')).join(':') || '/dev/null';
     return { ...env, GIT_ALLOW_PROTOCOL: '/', GIT_CONFIG_PARAMETERS: "'alias.remote-none=version' 'alias.remote-none.command=version' 'alias.remote-/.command=version' 'fetch.bundleURI=' 'help.autocorrect=0'",
       GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1', LC_ALL: 'C', LANGUAGE: 'C', GIT_SSH_COMMAND: 'false' };
   };
@@ -81,7 +83,7 @@ const R_reviewMd = (() => {
     if (!pid || !/^\d+$/.test(pid)) return { dir: null, startMs: 0 };
     let dir = null, startMs = 0;
     try { dir = fs.readlinkSync(`/proc/${pid}/cwd`); } catch {
-      const r = spawnSync('lsof', ['-a', '-p', pid, '-d', 'cwd', '-Fn'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const r = spawnSync('lsof', ['-a', '-p', pid, '-d', 'cwd', '-Fn'], { env: hostEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
       const m = /^n(\/.*)$/m.exec(r.stdout || '');
       if (m) dir = m[1];
     }
@@ -90,10 +92,10 @@ const R_reviewMd = (() => {
       const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
       const ticks = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
       const uptime = Number(fs.readFileSync('/proc/uptime', 'utf8').split(' ')[0]);
-      const hz = Number(spawnSync('getconf', ['CLK_TCK'], { encoding: 'utf8' }).stdout?.trim()) || 100;
+      const hz = Number(spawnSync('getconf', ['CLK_TCK'], { env: hostEnv(), encoding: 'utf8' }).stdout?.trim()) || 100;
       if (Number.isFinite(ticks) && Number.isFinite(uptime) && uptime > 0) startMs = Date.now() - (uptime - ticks / hz) * 1000;
     } catch {
-      const t = Date.parse((spawnSync('ps', ['-o', 'lstart=', '-p', pid], { encoding: 'utf8' }).stdout || '').trim());
+      const t = Date.parse((spawnSync('ps', ['-o', 'lstart=', '-p', pid], { env: hostEnv(), encoding: 'utf8' }).stdout || '').trim());
       if (!Number.isNaN(t)) startMs = t;
     }
     return { dir, startMs };

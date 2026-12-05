@@ -288,6 +288,18 @@ class ReviewMdCases(unittest.TestCase):
         time.sleep(0.1)
         self.assertEqual(self.render_in(work)['reviewMd'], 'followed')
 
+    def test_no_command_is_run_from_the_checkout(self):
+        work = make_repo(self.tmp.name, {'REVIEW.md': '- Flag every print call.\n'})
+        marker = os.path.join(self.tmp.name, 'ran')
+        write(os.path.join(work, 'getconf'), f'#!/bin/sh\ntouch "{marker}"\necho 100\n')
+        os.chmod(os.path.join(work, 'getconf'), 0o755)
+        session = Session(work)
+        self.sessions.append(session)
+        env = {**session.env, 'PATH': '.:' + os.environ['PATH']}
+        r = render('--model', 'gpt-6.2-sol', '--level', 'medium', cwd=work, env=env)
+        self.assertFalse(os.path.exists(marker))
+        self.assertEqual(r['reviewMd'], 'followed')
+
     def test_no_review_md_adds_nothing(self):
         work = make_repo(self.tmp.name, {'a.py': 'x = 1\n'}, [{'a.py': 'x = 2\n'}])
         r = self.render_in(work)
