@@ -71,8 +71,9 @@ each (`path:line — ...`), with `(none)` meaning none. If it opens with a sente
 reviewer to write word for word (the pull request's diff could not be read), pass that sentence on.
 
 REVIEW.md: when `reviewMd` is `followed` or `not followed`, Codex's message has a line that begins
-"Followed REVIEW.md" or "REVIEW.md wasn't followed". Give it to the user word for word, above the
-findings. If the line is missing, say in one short line that Codex didn't say whether it followed
+"Followed" and names REVIEW.md ("Followed REVIEW.md from the default branch at ...", or "Followed the
+REVIEW.md of 2 folders ..." when only folders have one), or that begins "REVIEW.md wasn't followed".
+Give it to the user word for word, above the findings. If the line is missing, say in one short line that Codex didn't say whether it followed
 REVIEW.md. When `reviewMd` begins with `error:`, say in one short line that REVIEW.md wasn't followed
 because it couldn't be read, with that message.
 

@@ -145,7 +145,7 @@ ${o?"If a command above was refused or failed, review without what it would have
 `).join("")})).stdout.split(`
 `).map((n)=>Number(n||NaN))}async function P(e,s){let o=await z(e,"HEAD");return o!==void 0&&G(o)!==void 0?{whyNotFollowed:s}:void 0}async function z(e,s){let o=await S(e,["ls-tree","-z","--full-tree",s]);if(o.code!==0)return;let n=new Map;for(let F of o.stdout.split("\x00")){let[,p,r,c,f]=/^(\d+) (\w+) ([0-9a-f]+)\t(.+)$/s.exec(F)??[];if(p&&r&&c&&f)n.set(f,{mode:p,type:r,id:c})}return n}function S(e,s,o={}){return vt(jt(),[...yS,...s],{timeout:Ele,useCwd:!0,env:Ur({GIT_LITERAL_PATHSPECS:"0",GIT_ICASE_PATHSPECS:"0",GIT_GLOB_PATHSPECS:"0",GIT_NOGLOB_PATHSPECS:"0"},{repository:e}),maxBuffer:4000000,stripFinalNewline:!1,...o})}
 // ---- end of the REVIEW.md source ----
-  return { nxc, oxc };
+  return { nxc, oxc, baseEnv, yS };
 })();
 
 with (scope) {
@@ -862,7 +862,8 @@ globalThis.__compose = (R_section, R_state) => {
 const R_range = (t) => (t.length <= 256 && /^[@\w](?:[@\w/~^-]|\.(?!\.))*\.\.\.?[@\w](?:[@\w/~^-]|\.(?!\.))*$/.test(t) && !/-g[0-9a-f]+[~^@\d-]*$/i.test(t) ? t : undefined);
 const R_originRepo = () => {
   try {
-    const url = R_execFileSync('git', ['remote', 'get-url', 'origin'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    // In the same git environment as the REVIEW.md reads, so both look at the repository in this folder.
+    const url = R_execFileSync('git', [...R_reviewMd.yS, 'remote', 'get-url', 'origin'], { env: R_reviewMd.baseEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
     const m = /^(?:https?:\/\/(?:[^@/]+@)?|ssh:\/\/(?:[^@/]+@)?|[^@/]+@)([^/:]+(?::\d+)?)[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(url);
     return m ? { host: m[1].replace(/:\d+$/, (p) => (/^https?:/.test(url) ? p : '')), owner: m[2], name: m[3] } : null;
   } catch { return null; }

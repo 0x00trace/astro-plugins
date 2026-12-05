@@ -39,7 +39,9 @@ The level and `--max-findings` are kept in `state.json` in the plugin's data fol
 
 Like `/code-review`, the review follows the repository's `REVIEW.md`: `render.js` adds `/code-review`'s own REVIEW.md section to Codex's prompt, from Claude Code 2.1.337's source. It reads `REVIEW.md` from the default branch (`origin/HEAD`), never from the working tree or the diff, plus the files its `@` lines name and, for a review of a range or of the current branch, the `REVIEW.md` files of the folders above the changes. It may add checks and raise severity, and the root file may also lower severity, leave out paths or kinds of finding, and cap minor findings, but never for a security problem. Codex's reply, and Claude's report, open with "Followed REVIEW.md from the default branch at <commit>" or "REVIEW.md wasn't followed: <why>".
 
-It is followed only where `/code-review` would follow it: in the repository that the Claude Code session started in, and only if that repository was there before the session began. The skill learns both from the session's process (`CLAUDE_PID`, which Claude Code gives its commands). Two things differ from `/code-review`:
+It is followed only where `/code-review` would follow it: in the repository that the Claude Code session started in, and only if that repository was there before the session began. The skill learns both from the session's process (`CLAUDE_PID`, which Claude Code gives its commands). Three things differ from `/code-review`:
+
+- `/code-review` doesn't follow `REVIEW.md` in a session that loads no project settings or CLAUDE.md. A skill's script can't see which settings the session loads, so the skill follows it there too.
 
 - Claude Code's Read deny rules don't keep any `@` file out. Codex runs with the access `~/.codex/config.toml` gives and isn't bound by them.
 - `REVIEW.md` is read in chunks of 16,000 bytes, since Codex shows the model at most 10,000 tokens of a command's output. `/code-review` uses chunks that fit Claude Code's Bash output limit.

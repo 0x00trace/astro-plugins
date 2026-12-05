@@ -223,6 +223,23 @@ class ReviewMd(unittest.TestCase):
         self.assertEqual(r['reviewMd'], 'not followed')
         self.assertNotIn('git show', section(r['codexPrompt']))
 
+    def test_pull_request_url_is_checked_against_this_folder_s_repository(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, 'a'))
+            os.makedirs(os.path.join(root, 'b'))
+            work = make_repo(os.path.join(root, 'a'), {'REVIEW.md': '- Flag every print call.\n'})
+            git(work, 'remote', 'set-url', 'origin', 'https://github.com/owner/repo.git')
+            other = make_repo(os.path.join(root, 'b'), {'a.txt': 'a\n'})
+            git(other, 'remote', 'set-url', 'origin', 'https://github.com/someone/else.git')
+            session = Session(work)
+            try:
+                r = render('--model', 'gpt-6.2-sol', '--level', 'medium', '--target',
+                           'https://github.com/owner/repo/pull/7', cwd=work,
+                           env={**session.env, 'GIT_DIR': os.path.join(other, '.git')})
+            finally:
+                session.close()
+        self.assertEqual(r['reviewMd'], 'followed')
+
     def test_pull_request_url_follows_it_only_for_this_repository(self):
         with tempfile.TemporaryDirectory() as root:
             work = make_repo(root, {'REVIEW.md': '- Flag every print call.\n'})
@@ -254,6 +271,14 @@ class ReviewMdCases(unittest.TestCase):
         session = Session(work)
         self.sessions.append(session)
         return render('--model', 'gpt-6.2-sol', '--level', 'medium', *target, cwd=work, env=session.env)
+
+    def test_only_a_folder_s_review_md_names_the_folders_in_its_line(self):
+        work = make_repo(self.tmp.name, {'sub/REVIEW.md': '- Flag every global.\n', 'sub/a.py': 'x = 1\n'},
+                         [{'sub/a.py': 'x = 2\n'}])
+        r = self.render_in(work)
+        self.assertEqual(r['reviewMd'], 'followed')
+        main = head(work, 'origin/main')
+        self.assertIn(f'"Followed the REVIEW.md of 1 folder from the default branch at {main[:12]}.', section(r['codexPrompt']))
 
     def test_no_review_md_adds_nothing(self):
         work = make_repo(self.tmp.name, {'a.py': 'x = 1\n'}, [{'a.py': 'x = 2\n'}])
