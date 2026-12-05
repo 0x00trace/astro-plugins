@@ -232,7 +232,10 @@ def reap(conn) -> None:
             stale = job["status"] == "running" or time.time() - job["created"] > 20
             if job["status"] not in FINAL and stale and not _runner_alive(job):
                 _stop_orphans(job)
-                failed = finalize(conn, job["id"], "failed", error="its runner process died")
+                failed = finalize(
+                    conn, job["id"], "failed", session=_resumed_session(job, store.job_dir(job["id"])),
+                    error="its runner process died",
+                )
             conn.execute("COMMIT")
         except BaseException:
             conn.execute("ROLLBACK")
@@ -444,11 +447,14 @@ def run(job_id: int) -> int:
         return 1
     # Close the job before its children: once it is closed no new child can start under it.
     if state["cancel"]:
-        finalize(conn, job_id, "cancelled")
+        finalize(conn, job_id, "cancelled", session=_resumed_session(job, folder))
         _cancel_children(conn, job_id)
         return 1
     if timed_out:
-        finalize(conn, job_id, "failed", error=f"timed out after {int(job['timeout'])}s")
+        finalize(
+            conn, job_id, "failed", session=_resumed_session(job, folder),
+            error=f"timed out after {int(job['timeout'])}s",
+        )
         _cancel_children(conn, job_id)
         return 1
     stdout = (folder / "stdout.log").read_text(encoding="utf-8", errors="replace")
@@ -473,6 +479,19 @@ def run(job_id: int) -> int:
     if status == "failed":
         _cancel_children(conn, job_id)
     return 0 if status == "done" else 1
+
+
+def _resumed_session(job, folder: Path) -> str | None:
+    """The session a job that continued a thread was in when it was cut short. A codex write
+    forks the thread's session into a new one, which holds what the job already did, so the
+    thread goes on from there. None for a job that began a thread: it stays as it was."""
+    if not job["resume"]:
+        return None
+    try:
+        stdout = (folder / "stdout.log").read_text(encoding="utf-8", errors="replace")
+        return peers.parse(job["peer"], stdout, "", 1)["session"]
+    except Exception:  # a log cut off mid-line must not keep the job from closing
+        return None
 
 
 def _feed(proc: subprocess.Popen, text: str) -> None:
@@ -518,7 +537,7 @@ def cancel(conn, job_id: int):
         job = get(conn, job_id)  # as it is now, with the peer its runner recorded
         if job["status"] not in FINAL:
             _stop_orphans(job)
-            finalize(conn, job_id, "cancelled")
+            finalize(conn, job_id, "cancelled", session=_resumed_session(job, store.job_dir(job_id)))
     job = get(conn, job_id)
     if job["status"] != "done":
         _cancel_children(conn, job_id)
