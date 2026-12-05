@@ -67,7 +67,7 @@ const R_reviewMd = (() => {
     return Promise.resolve({ code: r.status === null ? -1 : r.status, stdout: r.stdout || '', maxBufferExceeded: r.error?.code === 'ENOBUFS' });
   };
   const git = (dir, argv) => spawnSync('git', [...yS, '-C', dir, ...argv], { env: baseEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 });
-  const Lr = (dir) => { if (dir == null) return null; const r = git(dir, ['rev-parse', '--show-toplevel']); return r.status === 0 && r.stdout.trim() !== '' ? r.stdout.trim() : null; };
+  const Lr = (dir) => { if (dir == null) return null; const r = git(dir, ['rev-parse', '--show-toplevel']); const top = r.stdout ? r.stdout.replace(/\n$/, '') : ''; return r.status === 0 && top !== '' ? top : null; };
   const mf = (root) => {
     const r = git(root, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir']);
     const [gitDir, commonDir] = r.status === 0 ? r.stdout.split('\n') : [];

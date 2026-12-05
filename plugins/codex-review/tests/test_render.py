@@ -280,6 +280,14 @@ class ReviewMdCases(unittest.TestCase):
         main = head(work, 'origin/main')
         self.assertIn(f'"Followed the REVIEW.md of 1 folder from the default branch at {main[:12]}.', section(r['codexPrompt']))
 
+    def test_a_folder_name_ending_in_a_space_is_kept(self):
+        os.makedirs(os.path.join(self.tmp.name, 'a'))
+        make_repo(os.path.join(self.tmp.name, 'a'), {'REVIEW.md': '- Flag every print call.\n'})
+        work = os.path.join(self.tmp.name, 'repo ')
+        git(self.tmp.name, 'clone', '-q', os.path.join(self.tmp.name, 'a', 'origin.git'), work)
+        time.sleep(0.1)
+        self.assertEqual(self.render_in(work)['reviewMd'], 'followed')
+
     def test_no_review_md_adds_nothing(self):
         work = make_repo(self.tmp.name, {'a.py': 'x = 1\n'}, [{'a.py': 'x = 2\n'}])
         r = self.render_in(work)
