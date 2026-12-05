@@ -8,8 +8,10 @@ argument-hint: "[low|medium|high|xhigh|max] [--fix] [--comment] [<pr#>|<branch>|
 
 This is /code-review with one change: Codex runs the review instead of a Claude reviewer. The prompt
 Codex gets is the one /code-review gives its forked reviewer, rendered from Claude Code's own source
-(2.1.336) by `render.js`, with one paragraph added because Codex has no findings tool. Everything
-around the review stays /code-review's: the arguments, the findings report, `--comment` and `--fix`.
+(2.1.336) by `render.js`, with one paragraph added because Codex has no findings tool. Like
+/code-review's, it has the reviewer follow the repository's REVIEW.md from the default branch (that part
+is from 2.1.337). Everything around the review stays /code-review's: the arguments, the findings report,
+`--comment` and `--fix`.
 
 Codex's tiers stand in for Claude's: astra for Fable, sol for Opus, terra for Sonnet, luna for Haiku.
 `render.js` picks the recipe /code-review would pick for the matching Claude model. Codex runs the
@@ -45,8 +47,9 @@ node "${CLAUDE_SKILL_DIR}/render.js" --model <model> --level <level> [--max-find
 ```
 
 `review.json` holds `codexPrompt`, the `effort` to run Codex at, a `notice` about the findings
-limit (tell the user in one short line when it isn't empty), and the `claude` sections for steps 5 to
-7. Write `codexPrompt` to `<scratchpad>/prompt.md`.
+limit (tell the user in one short line when it isn't empty), `reviewMd` (whether the prompt has Codex
+follow REVIEW.md: `followed`, `not followed`, `none`, or `error: ...`), and the `claude` sections for
+steps 5 to 7. Write `codexPrompt` to `<scratchpad>/prompt.md`.
 
 ## 3. Run Codex
 
@@ -66,6 +69,13 @@ review is incomplete, and which part went unreviewed.
 `codex-last.md` is Codex's final message. Its findings are the ```json block, or at low effort one line
 each (`path:line — ...`), with `(none)` meaning none. If it opens with a sentence the prompt told the
 reviewer to write word for word (the pull request's diff could not be read), pass that sentence on.
+
+REVIEW.md: when `reviewMd` is `followed` or `not followed`, Codex's message has a line that begins
+"Followed" and names REVIEW.md ("Followed REVIEW.md from the default branch at ...", or "Followed the
+REVIEW.md of 2 folders ..." when only folders have one), or that begins "REVIEW.md wasn't followed".
+Give it to the user word for word, above the findings. If the line is missing, and Codex's reply isn't only the sentence that the pull request's diff
+could not be read, say in one short line that Codex didn't say whether it followed REVIEW.md. When `reviewMd` begins with `error:`, say in one short line that REVIEW.md wasn't followed
+because it couldn't be read, with that message.
 
 Call the ReportFindings tool once with `{level, findings}`, most severe first, keeping each finding's
 `file`, `line`, `summary`, `short_summary` (write one of ≤60 characters if Codex gave none),
