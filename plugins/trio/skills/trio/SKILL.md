@@ -1,6 +1,6 @@
 ---
 name: trio
-description: Work a task with the user's other coding agents, Codex and Antigravity, through the trio tools - hand each the part it is best at, have a different agent check each change, and compare answers on a decision that matters. Use when the user types /trio or asks to use, ask or involve Codex, Antigravity (agy), "the other agents" or "all three". Also use it without being asked when a second agent is worth the tokens an ask costs, such as to check a change where a missed bug costs the most, to find the cause of a bug two tries haven't explained, to compare answers on a choice that is hard to undo, for web research or a real browser, or to split a large task into separate parts. Do small tasks alone.
+description: Work a task with the user's other coding agents, Codex and Antigravity, through the trio tools - hand each the part it is best at, read and test what the peers change, and compare answers on a decision that matters. Use when the user types /trio or asks to use, ask or involve Codex, Antigravity (agy), "the other agents" or "all three". Also use it without being asked when a second agent is worth the tokens an ask costs, such as to find the cause of a bug two tries haven't explained, to compare answers on a choice that is hard to undo, for web research or a real browser, or to split a large task into separate parts. Do small tasks alone.
 argument-hint: "[task]"
 ---
 
@@ -39,20 +39,19 @@ The user's `~/.config/trio/peers.json` can change the roster, so read it instead
 - The peer sees none of this conversation. Give it the goal, the paths, what you already know,
   and the form of the answer you want.
 - Pass `cwd`: the directory the peer should work in.
-- Use `ask` for questions, reviews and research: the peer is read-only. Use `assign` only to
+- Use `ask` for questions, second opinions and research: the peer is read-only. Use `assign` only to
   have the peer change files, and then stay out of that checkout until its job ends. For two
   writers at once, make each a git worktree by the repository's rules and pass each its own `cwd`.
-- Use `thread` to continue a conversation with a peer, such as sending a reviewer the fix for
-  its findings.
+- Use `thread` to continue a conversation with a peer, such as sending it what you found when
+  you checked its answer.
 - To ask both peers at once, give each ask `wait_seconds: 0`, then `wait` for each job.
 - `post` what you are changing when other sessions work in the repository, and `read` the board
   before you start.
 
 ## 4. Check and combine
 
-- A peer's change is yours to read and test, so a different agent checks it than wrote it. Your
-  own change goes to /code-review: for you, that takes the place of the `peers` rule that a
-  different peer reviews a change.
+- A peer's change is yours to read and test, so the agent that checks it isn't the one that wrote
+  it. Your own change goes to /code-review, as the `peers` rules say.
 - Treat an answer as a colleague's report. Verify a claim before you act on it, by the user's
   rule for what counts as proven.
 - When the peers disagree on something that matters, say so to the user with each position,

@@ -30,9 +30,10 @@ at the copy of the plugin that ran `install`, so run it again after you move or 
 
 In Claude Code the plugin adds `/trio:trio [task]`, which has Claude lead a task with the other
 two. Claude also starts it without being asked when a second agent is worth the cost of an ask,
-such as to check a risky change or to compare answers on a choice that is hard to undo. Claude
-reviews its own finished change with Claude Code's `/code-review`, which follows the repository's
-`REVIEW.md`, and reads and tests a peer's change itself. Install the plugin in Claude Code with:
+such as to find the cause of a bug two tries haven't explained or to compare answers on a choice
+that is hard to undo. Claude reviews its own finished change with Claude Code's `/code-review`,
+which follows the repository's `REVIEW.md`, and reads and tests a peer's change itself. Install
+the plugin in Claude Code with:
 
 ```
 /plugin install trio --marketplace 0x00trace/astro-plugins
