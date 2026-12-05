@@ -29,7 +29,8 @@ Open sessions get the tools after a restart. `trio uninstall` removes all of it.
 at the copy of the plugin that ran `install`, so run it again after you move or replace that copy.
 
 In Claude Code the plugin adds `/trio:trio [task]`, which has Claude lead a task with the other
-two:
+two. Claude also starts it without being asked when a second agent is worth the cost of an ask,
+such as to check a risky change or to compare answers on a choice that is hard to undo:
 
 ```
 /plugin install trio --marketplace 0x00trace/astro-plugins

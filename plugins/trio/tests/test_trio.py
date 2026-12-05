@@ -1100,5 +1100,20 @@ class CliTest(TrioCase):
         self.assertIn("You are user, outside the trio.", self.run_cli("peers").stdout)
 
 
+class SkillTest(unittest.TestCase):
+    def test_frontmatter_values_are_plain_yaml_scalars(self):
+        # A YAML parser rejects an unquoted value holding ": " or " #", and the skill is then
+        # skipped by any harness that reads its frontmatter with a strict parser.
+        text = (HERE.parent / "skills" / "trio" / "SKILL.md").read_text()
+        front = text.split("---\n")[1]
+        for line in front.splitlines():
+            key, _, value = line.partition(": ")
+            if value[:1] in ('"', "'"):
+                continue
+            with self.subTest(key=key):
+                self.assertNotIn(": ", value)
+                self.assertNotIn(" #", value)
+
+
 if __name__ == "__main__":
     unittest.main()
