@@ -54,6 +54,16 @@ Run it in a repo that kept its work with corkboard in `.project/`, or one whose 
 
 Done and cancelled items get no issues. Each issue it opens has a hidden `<!-- corkboard: EX-12 -->` marker, so running it again opens nothing twice and finishes a run that stopped partway. It commits nothing. In a repo whose `.project/` is already gone, `migrate.py scan --prefix AP` links its old IDs to the PRs whose titles name them.
 
+## Repos that aren't yours
+
+The plugin keeps your rules to your own repos: ones you're an admin of that aren't forks. `board.py` checks that on every run. In any other repo, such as a project you contribute to or a fork whose work goes to its parent:
+
+- `show` starts with `Not yours:` and says why, and leaves out the board's workflows and views, which are its maintainers' choice.
+- The track skill follows the repo's own process for issues and its board, and changes nothing on GitHub you didn't ask for: no issue for each change, no labels, no moves, and no offer to set up a board.
+- `move`, `sub`, `update` and `views` refuse to change the repo unless they're given `--not-mine`, which Claude adds only when you asked for that change.
+
+In a clone of a fork that has an `upstream` remote, `gh` and so `board.py` work on the parent repo, where the issues and PRs go.
+
 ## What the skills cover
 
 The track skill tells Claude how the board works and how to change it:
