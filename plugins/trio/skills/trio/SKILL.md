@@ -27,14 +27,12 @@ The user's `~/.config/trio/peers.json` can change the roster, so read it instead
 - Keep for yourself what needs this conversation, the user's rules or your plugins.
 - Hand a peer what it is best at and what is separate enough to state in one prompt.
 - Do a small task yourself. An ask costs the peer a cold start of 10k to 40k tokens.
-- Hand a review of a change that you or the user made in this checkout to the codex-review skill
-  when it is installed and the roster lists Codex, not to an `ask`: the Skill tool with skill
-  `codex-review:codex-review` and a level as `args` (`low`, `medium`, `high` or `xhigh`, by the
-  user's rule or the change's risk). It runs Claude Code's /code-review with Codex as the reviewer,
-  on Codex's quota, with access to build and run the tests. Always pass a level: without one it
-  reuses the last level typed. Run it before you push: at some levels it reviews
-  `@{upstream}...HEAD`, which is empty once the branch is pushed. Keep `ask` for questions,
-  causes and second opinions.
+- Review a change that you or the user made in this checkout with Claude Code's /code-review, not
+  with an `ask`: the Skill tool with skill `code-review` and a level as `args` (`low`, `medium`,
+  `high` or `xhigh`, by the user's rule or the change's risk). It follows the repository's
+  REVIEW.md. Always pass a level: without one it reuses the last level typed. Run it before you
+  push: at some levels it reviews `@{upstream}...HEAD`, which is empty once the branch is pushed.
+  Keep `ask` for questions, causes and second opinions.
 
 ## 3. Ask
 
@@ -52,8 +50,9 @@ The user's `~/.config/trio/peers.json` can change the roster, so read it instead
 
 ## 4. Check and combine
 
-- A different agent checks each change than wrote it: your change goes to Codex (through
-  codex-review when it is installed), and a peer's change is yours to read and test.
+- A peer's change is yours to read and test, so a different agent checks it than wrote it. Your
+  own change goes to /code-review: for you, that takes the place of the `peers` rule that a
+  different peer reviews a change.
 - Treat an answer as a colleague's report. Verify a claim before you act on it, by the user's
   rule for what counts as proven.
 - When the peers disagree on something that matters, say so to the user with each position,
