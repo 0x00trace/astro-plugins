@@ -1,6 +1,6 @@
 {
   "name": "trio",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Links Claude Code, Codex and Antigravity on one machine. Its MCP server gives each of them the same tools: ask hands another agent a task and returns its answer, and post and read are a message board the agents in a repository share. A write lock per git worktree keeps two agents from changing one checkout. /trio:trio runs a task with all three.",
   "author": {
     "name": "astrosteveo"
