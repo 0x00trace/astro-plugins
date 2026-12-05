@@ -93,6 +93,11 @@ the first. It is a starting point, not a measurement.
 keeps what it already read. When the harness no longer has that session (Claude Code deletes old
 ones), the ask fails once and says so, and the next ask on the thread starts fresh.
 
+A thread can go from `ask` to `assign` and back. Codex resumes a session with the permissions it
+last ran with, so an `assign` on a Codex thread forks the session (`codex exec fork`) instead: the
+fork keeps the conversation and takes its permissions from your Codex config, and the thread goes
+on from the fork.
+
 ## From a shell
 
 ```

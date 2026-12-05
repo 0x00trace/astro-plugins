@@ -120,7 +120,10 @@ def build(job, cfg: dict, prompt: str, prompt_path: str) -> tuple[list[str], str
     if peer == "codex":
         argv += ["exec"]
         if job["resume"]:
-            argv += ["resume", job["resume"]]
+            # codex exec resume keeps the permissions the session last ran with, so a thread
+            # begun as a read-only ask would stay read-only. A write forks the session instead:
+            # the fork keeps the conversation and takes its permissions from Codex's own config.
+            argv += ["fork" if job["writes"] else "resume", job["resume"]]
         argv += ["--json", "--skip-git-repo-check"]
         if not job["writes"]:
             argv += ["-c", 'sandbox_mode="read-only"']

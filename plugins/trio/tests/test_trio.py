@@ -123,6 +123,69 @@ class AskTest(TrioCase):
         other.mkdir()
         self.assertIsNone(self.ask("codex", "three", thread="t", cwd=str(other))["resume"])
 
+    def test_assign_on_a_thread_begun_read_only_can_write(self):
+        # codex exec resume keeps the permissions the session last ran with, so a thread opened
+        # by ask stayed read-only when assign continued it. A write forks the session instead.
+        self.assertEqual(self.ask("codex", "look first", thread="t")["status"], "done")
+        made = self.work / "made.txt"
+        job = self.ask("codex", f"WRITE={made}", thread="t", write=True)
+        self.assertEqual(job["status"], "done", job["error"])
+        self.assertTrue(made.exists(), job["answer"])
+        self.assertEqual(self.calls()[-1]["argv"][1:3], ["fork", "codex-session-1"])
+        self.assertNotIn("sandbox", " ".join(self.calls()[-1]["argv"]))
+        self.assertNotEqual(job["session"], "codex-session-1")
+        # The thread goes on from the fork, and an ask on it is read-only again.
+        other = self.work / "other.txt"
+        again = self.ask("codex", f"WRITE={other}", thread="t")
+        self.assertEqual(self.calls()[-1]["argv"][1:3], ["resume", job["session"]])
+        self.assertIn("Read-only", again["answer"])
+        self.assertFalse(other.exists())
+        # A forked session that is gone is forgotten like a resumed one.
+        self.conn.execute("UPDATE threads SET session='gone-1' WHERE name='t'")
+        lost = self.ask("codex", "change it", thread="t", write=True)
+        self.assertEqual(lost["status"], "failed")
+        self.assertIn("forgot the saved session", lost["error"])
+        self.assertIsNone(self.ask("codex", "change it", thread="t", write=True)["resume"])
+
+    def test_a_fork_cut_short_keeps_the_thread_on_the_fork(self):
+        # The fork holds what the stopped assign already did: the thread must not fall back to
+        # the session from before it.
+        self.assertEqual(self.ask("codex", "look first", thread="t")["status"], "done")
+        job = jobs.start(
+            self.conn, "codex", "SLEEP=30", caller="user", cwd=str(self.work), thread="t", write=True
+        )
+        out = store.job_dir(job["id"]) / "stdout.log"
+        deadline = time.time() + 10
+        while time.time() < deadline and not (out.exists() and "thread.started" in out.read_text()):
+            time.sleep(0.05)
+        self.assertEqual(jobs.cancel(self.conn, job["id"])["status"], "cancelled")
+        session = self.conn.execute("SELECT session FROM threads WHERE name='t'").fetchone()["session"]
+        self.assertTrue(session.startswith("codex-session-1-fork"), session)
+        # So does a fork that runs out of time.
+        os.environ["TRIO_JOB_TIMEOUT"] = "1"
+        self.assertIn("timed out", self.ask("codex", "SLEEP=30", thread="t", write=True)["error"])
+        after = self.conn.execute("SELECT session FROM threads WHERE name='t'").fetchone()["session"]
+        self.assertTrue(after.startswith(session + "-fork"), after)
+
+    def test_a_fork_whose_runner_died_keeps_the_thread_on_the_fork(self):
+        self.assertEqual(self.ask("codex", "look first", thread="t")["status"], "done")
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        job_id = self.conn.execute(
+            "INSERT INTO jobs (peer, caller, depth, cwd, root, room, writes, thread, resume, timeout,"
+            " status, pid, summary, created) VALUES ('codex','user',1,?,?,?,1,'t','codex-session-1',"
+            "60,'running',?,'x',?)",
+            (str(self.work), str(self.work), str(self.work), gone.pid, time.time()),
+        ).lastrowid
+        store.job_dir(job_id).mkdir(parents=True)
+        (store.job_dir(job_id) / "stdout.log").write_text(
+            json.dumps({"type": "thread.started", "thread_id": "codex-fork-9"}) + "\n"
+        )
+        jobs.reap(self.conn)
+        self.assertEqual(jobs.get(self.conn, job_id)["status"], "failed")
+        session = self.conn.execute("SELECT session FROM threads WHERE name='t'").fetchone()["session"]
+        self.assertEqual(session, "codex-fork-9")
+
     def test_a_thread_whose_session_is_gone_starts_fresh(self):
         for peer in ("codex", "claude", "agy"):
             self.assertEqual(self.ask(peer, "zero", thread="old")["status"], "done")
