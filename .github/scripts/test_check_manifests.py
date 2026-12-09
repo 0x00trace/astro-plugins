@@ -1,0 +1,140 @@
+"""Tests for check_manifests.py, run with: python3 -m unittest discover -s .github/scripts"""
+
+import json
+import shutil
+import tempfile
+import unittest
+import unittest.mock
+from pathlib import Path
+
+import check_manifests
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+class Repo:
+    """A copy of this repository's manifests in a temporary folder, to break on purpose."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+        shutil.copytree(REPO / ".claude-plugin", self.root / ".claude-plugin")
+        for manifest in REPO.glob("plugins/*/.*-plugin/plugin.json"):
+            target = self.root / manifest.relative_to(REPO)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(manifest, target)
+
+    def edit(self, path, change):
+        file = self.root / path
+        data = json.loads(file.read_text(encoding="utf-8"))
+        change(data)
+        file.write_text(json.dumps(data), encoding="utf-8")
+
+
+class CheckManifests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Repo(tmp.name)
+
+    def test_this_repository_passes(self):
+        self.assertEqual(check_manifests.check(REPO), [])
+
+    def test_a_copy_passes(self):
+        self.assertEqual(check_manifests.check(self.repo.root), [])
+
+    def test_antigravity_version_that_differs_fails(self):
+        self.repo.edit(
+            "plugins/long-run/.antigravity-plugin/plugin.json",
+            lambda m: m.update(version="0.0.1"),
+        )
+        [problem] = check_manifests.check(self.repo.root)
+        self.assertIn(
+            "plugins/long-run: .antigravity-plugin/plugin.json has version '0.0.1'",
+            problem,
+        )
+
+    def test_version_on_a_marketplace_entry_fails(self):
+        self.repo.edit(
+            ".claude-plugin/marketplace.json",
+            lambda m: m["plugins"][0].update(version="1.0.0"),
+        )
+        [problem] = check_manifests.check(self.repo.root)
+        self.assertIn("marketplace.json.plugins[0].version is set", problem)
+
+    def test_version_in_marketplace_metadata_fails(self):
+        self.repo.edit(
+            ".claude-plugin/marketplace.json",
+            lambda m: m.update(metadata={"version": "1.0.0"}),
+        )
+        [problem] = check_manifests.check(self.repo.root)
+        self.assertIn("marketplace.json.metadata.version is set", problem)
+
+    def test_plugin_missing_from_the_marketplace_fails(self):
+        self.repo.edit(
+            ".claude-plugin/marketplace.json",
+            lambda m: m.update(
+                plugins=[p for p in m["plugins"] if p["name"] != "trio"]
+            ),
+        )
+        self.assertEqual(
+            check_manifests.check(self.repo.root),
+            [".claude-plugin/marketplace.json: doesn't list plugins/trio"],
+        )
+
+    def test_source_that_is_not_a_plugin_folder_fails(self):
+        self.repo.edit(
+            ".claude-plugin/marketplace.json",
+            lambda m: m["plugins"].append({"name": "gone", "source": "./plugins/gone"}),
+        )
+        [problem] = check_manifests.check(self.repo.root)
+        self.assertIn(
+            "has source './plugins/gone', which isn't a plugin folder", problem
+        )
+
+    def test_entry_named_unlike_its_plugin_fails(self):
+        def rename(m):
+            entry = next(p for p in m["plugins"] if p["source"] == "./plugins/memory")
+            entry["name"] = "memories"
+
+        self.repo.edit(".claude-plugin/marketplace.json", rename)
+        [problem] = check_manifests.check(self.repo.root)
+        self.assertIn("is named 'memories', but plugins/memory", problem)
+
+    def test_source_from_another_repository_is_left_alone(self):
+        self.repo.edit(
+            ".claude-plugin/marketplace.json",
+            lambda m: m["plugins"].append(
+                {"name": "x", "source": {"source": "github", "repo": "o/x"}}
+            ),
+        )
+        self.assertEqual(check_manifests.check(self.repo.root), [])
+
+    def test_plugin_folder_without_a_manifest_fails(self):
+        (self.repo.root / "plugins" / "stray").mkdir()
+        self.assertEqual(
+            check_manifests.check(self.repo.root),
+            ["plugins/stray: has no .claude-plugin/plugin.json"],
+        )
+
+    def test_manifest_that_is_not_json_fails(self):
+        (self.repo.root / "plugins/trio/.claude-plugin/plugin.json").write_text(
+            "{", encoding="utf-8"
+        )
+        problems = check_manifests.check(self.repo.root)
+        self.assertIn(
+            "plugins/trio/.claude-plugin/plugin.json: can't be read as JSON",
+            problems[0],
+        )
+
+    def test_main_exits_1_and_prints_each_problem(self):
+        self.repo.edit(
+            "plugins/long-run/.antigravity-plugin/plugin.json",
+            lambda m: m.update(version="0.0.1"),
+        )
+        with unittest.mock.patch("builtins.print") as printed:
+            self.assertEqual(check_manifests.main(["x", str(self.repo.root)]), 1)
+        self.assertEqual(printed.call_count, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
