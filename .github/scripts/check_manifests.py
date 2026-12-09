@@ -97,21 +97,27 @@ def check_marketplace(repo, folders, names, problems):
     seen_names, seen_folders = set(), set()
     for i, entry in enumerate(entries):
         where = f"{MARKETPLACE}: plugins[{i}]"
-        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            problems.append(f"{where} isn't a JSON object")
+            continue
+        name, source = entry.get("name"), entry.get("source")
         if not isinstance(name, str):
             problems.append(f"{where} has no name")
             continue
         if name in seen_names:
             problems.append(f"{MARKETPLACE}: lists {name} more than once")
+            continue
         seen_names.add(name)
-        source = entry.get("source")
-        if not isinstance(source, str):
+        if isinstance(source, dict):
             continue  # a plugin from another repository or URL
+        if not isinstance(source, str):
+            problems.append(f"{where} has no source")
+            continue
         folder = source.removeprefix("./plugins/")
         if folder == source or "/" in folder or folder not in folders:
             problems.append(
                 f"{where} has source {source!r}, but this repository lists a plugin as "
-                "./plugins/<folder>, with a folder that has a plugin.json"
+                "./plugins/<folder>, for a folder in plugins/"
             )
             continue
         if folder in seen_folders:
