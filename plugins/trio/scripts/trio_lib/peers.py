@@ -113,7 +113,9 @@ def seal(root: str) -> list[str]:
     return argv + ["--"]
 
 
-def build(job, cfg: dict, prompt: str, prompt_path: str) -> tuple[list[str], str | None]:
+def build(
+    job, cfg: dict, prompt: str, prompt_path: str
+) -> tuple[list[str], str | None]:
     """The command for a job, and the text for its stdin (None when the prompt is an argument)."""
     peer = job["peer"]
     model = job["model"] or cfg.get("model")
@@ -150,13 +152,18 @@ def build(job, cfg: dict, prompt: str, prompt_path: str) -> tuple[list[str], str
         if job["resume"]:
             argv += ["--conversation", job["resume"]]
         if not job["writes"]:
-            argv += ["--settings", json.dumps({"permissions": {"deny": ["write_file(*)"]}})]
+            argv += [
+                "--settings",
+                json.dumps({"permissions": {"deny": ["write_file(*)"]}}),
+            ]
         if model:
             argv += ["--model", model]
         if effort:
             argv += ["--effort", effort]
         if len(prompt.encode()) > AGY_ARG_LIMIT:
-            prompt = f"Your task is in the file {prompt_path}. Read all of it, then do it."
+            prompt = (
+                f"Your task is in the file {prompt_path}. Read all of it, then do it."
+            )
         # Antigravity has no read-only mode of its own that still answers: its plan mode writes
         # a plan, and its deny rule stops the file tools but not the shell. So seal the checkout.
         prefix = [] if job["writes"] else seal(job["root"])
@@ -232,5 +239,7 @@ def parse(peer: str, stdout: str, stderr: str, returncode: int) -> dict:
                     error = str(ev.get("error") or ev.get("status"))
     if error is None and (returncode != 0 or not answer):
         tail = (stderr.strip() or stdout.strip())[-600:]
-        error = f"{peer} exited with status {returncode} and no answer" + (f": {tail}" if tail else "")
+        error = f"{peer} exited with status {returncode} and no answer" + (
+            f": {tail}" if tail else ""
+        )
     return {"answer": answer, "session": session, "error": error}

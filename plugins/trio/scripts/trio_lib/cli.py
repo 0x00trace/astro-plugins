@@ -27,12 +27,21 @@ def main(argv: list[str] | None = None) -> int:
     def add(name, help_text, me=False):
         p = sub.add_parser(name, help=help_text)
         if me:
-            p.add_argument("--as", dest="me", help="who is speaking (default: $TRIO_AS or user)")
+            p.add_argument(
+                "--as", dest="me", help="who is speaking (default: $TRIO_AS or user)"
+            )
         return p
 
     p = add("mcp", "run the MCP server on stdio")
-    p.add_argument("--as", dest="me", required=True, help="the harness this server runs in")
-    p.add_argument("--max-wait", type=int, default=50, help="longest a tool call may block, in seconds")
+    p.add_argument(
+        "--as", dest="me", required=True, help="the harness this server runs in"
+    )
+    p.add_argument(
+        "--max-wait",
+        type=int,
+        default=50,
+        help="longest a tool call may block, in seconds",
+    )
 
     for name, text in (
         ("ask", "ask a peer a question, read-only, and print its answer"),
@@ -45,7 +54,9 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--thread", help="continue the conversation of this name")
         p.add_argument("--model")
         p.add_argument("--effort")
-        p.add_argument("--wait", type=float, help="seconds to wait (default: until it ends)")
+        p.add_argument(
+            "--wait", type=float, help="seconds to wait (default: until it ends)"
+        )
 
     p = add("wait", "wait for a job and print its answer")
     p.add_argument("job")
@@ -94,29 +105,44 @@ def _run(args) -> int:
     forever = 10**9
     if args.cmd in ("ask", "assign"):
         job = jobs.start(
-            conn, args.peer, _prompt(args.prompt), caller=_me(args), cwd=args.cwd,
-            write=args.cmd == "assign", thread=args.thread, model=args.model, effort=args.effort,
+            conn,
+            args.peer,
+            _prompt(args.prompt),
+            caller=_me(args),
+            cwd=args.cwd,
+            write=args.cmd == "assign",
+            thread=args.thread,
+            model=args.model,
+            effort=args.effort,
         )
         # Ctrl-C, a hangup or a kill ends this command before it has shown the job's id, so
         # stop the job too instead of leaving it to run unattended.
         for sig in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, _interrupt)
         try:
-            return _show(jobs.wait(conn, job["id"], forever if args.wait is None else args.wait))
+            return _show(
+                jobs.wait(conn, job["id"], forever if args.wait is None else args.wait)
+            )
         except KeyboardInterrupt:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             print(render.job_text(jobs.cancel(conn, job["id"]))[0], file=sys.stderr)
             return 130
     if args.cmd == "wait":
         job_id = jobs.parse_id(args.job)
-        return _show(jobs.wait(conn, job_id, forever if args.wait is None else args.wait))
+        return _show(
+            jobs.wait(conn, job_id, forever if args.wait is None else args.wait)
+        )
     if args.cmd == "cancel":
         print(render.job_text(jobs.cancel(conn, jobs.parse_id(args.job)))[0])
         return 0
     if args.cmd == "jobs":
         jobs.reap(conn)
         where = "" if args.all else f"WHERE {jobs.ACTIVE}"
-        print(render.jobs_text(conn.execute(f"SELECT * FROM jobs {where} ORDER BY id").fetchall()))
+        print(
+            render.jobs_text(
+                conn.execute(f"SELECT * FROM jobs {where} ORDER BY id").fetchall()
+            )
+        )
         return 0
     if args.cmd == "peers":
         print(render.peers_text(conn, _me(args)))

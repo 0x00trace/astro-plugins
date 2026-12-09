@@ -15,11 +15,15 @@ def job_text(job) -> tuple[str, bool]:
         answer = job["answer"] or ""
         if len(answer) > ANSWER_LIMIT:
             path = store.job_dir(job["id"]) / "answer.md"
-            answer = answer[:ANSWER_LIMIT] + f"\n\n[cut here: the full answer is in {path}]"
+            answer = (
+                answer[:ANSWER_LIMIT] + f"\n\n[cut here: the full answer is in {path}]"
+            )
         took = int(job["ended"] - (job["started"] or job["created"]))
         foot = f"-- {peer}, job {tag}, {took}s"
         if job["thread"]:
-            foot += f', thread "{job["thread"]}" (pass the same thread and cwd to continue)'
+            foot += (
+                f', thread "{job["thread"]}" (pass the same thread and cwd to continue)'
+            )
         return f"{answer}\n\n{foot}", False
     if job["status"] == "failed":
         return f"job {tag} ({peer}) failed: {job['error']}", True
@@ -65,13 +69,19 @@ def peers_text(conn, me: str) -> str:
     for name, cfg in roster.items():
         if name == me:
             continue
-        lines.append(f"{name}: {cfg['label']}, the {cfg['role']}.\n  Hand it: {cfg['hand_it']}")
+        lines.append(
+            f"{name}: {cfg['label']}, the {cfg['role']}.\n  Hand it: {cfg['hand_it']}"
+        )
     if me in roster:
-        lines.append(f"\nYour own part: the {roster[me]['role']}. {roster[me]['hand_it']}")
+        lines.append(
+            f"\nYour own part: the {roster[me]['role']}. {roster[me]['hand_it']}"
+        )
     lines.append("\nRules:")
     lines += [f"{n}. {rule}" for n, rule in enumerate(peers.RULES, 1)]
     jobs.reap(conn)
-    active = conn.execute(f"SELECT * FROM jobs WHERE {jobs.ACTIVE} ORDER BY id").fetchall()
+    active = conn.execute(
+        f"SELECT * FROM jobs WHERE {jobs.ACTIVE} ORDER BY id"
+    ).fetchall()
     lines.append("\nRunning now:" if active else "\nNothing is running now.")
     if active:
         lines.append(jobs_text(active))

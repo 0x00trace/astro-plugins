@@ -28,7 +28,13 @@ from urllib.parse import unquote, urlparse
 BIG_OUTPUT = 10_000  # characters: a tool output larger than this counts as big
 WIDE_TURN = 100_000  # tokens: a turn that took in more than this counts as wide
 INPUT_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
-ANTIGRAVITY_TYPES = {"USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "SYSTEM_MESSAGE", "CHECKPOINT"}
+ANTIGRAVITY_TYPES = {
+    "USER_INPUT",
+    "PLANNER_RESPONSE",
+    "GENERIC",
+    "SYSTEM_MESSAGE",
+    "CHECKPOINT",
+}
 USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
 SYSTEM_CONTENT_RE = re.compile(r"\bcontent=(.*?)(?:</SYSTEM_MESSAGE>|$)", re.DOTALL)
 
@@ -142,7 +148,9 @@ def is_antigravity_transcript(path: Path) -> bool:
                 except json.JSONDecodeError:
                     continue
                 if isinstance(entry, dict):
-                    return "step_index" in entry or entry.get("type") in ANTIGRAVITY_TYPES
+                    return (
+                        "step_index" in entry or entry.get("type") in ANTIGRAVITY_TYPES
+                    )
     except OSError:
         return False
     return False
@@ -172,7 +180,11 @@ def read_antigravity_thread(path: Path) -> tuple[Thread, list[dict[str, str]]]:
                 pending_tools.clear()
                 for call in entry.get("tool_calls") or []:
                     if isinstance(call, dict):
-                        args = call.get("args") if isinstance(call.get("args"), dict) else {}
+                        args = (
+                            call.get("args")
+                            if isinstance(call.get("args"), dict)
+                            else {}
+                        )
                         pending_tools.append((str(call.get("name") or "unknown"), args))
                 in_tok = entry.get("input_tokens")
                 cache_tok = entry.get("cache_read_tokens")
@@ -195,7 +207,9 @@ def read_antigravity_thread(path: Path) -> tuple[Thread, list[dict[str, str]]]:
                     thread.taken_in += int(in_tok or 0) + int(cache_tok or 0)
                     thread.output += int(out_tok or 0)
             elif kind == "GENERIC":
-                name, args = pending_tools.popleft() if pending_tools else ("unknown", {})
+                name, args = (
+                    pending_tools.popleft() if pending_tools else ("unknown", {})
+                )
                 content = entry.get("content")
                 size = text_length(content)
                 thread.tool_chars[name] += size
@@ -223,7 +237,9 @@ def read_antigravity_thread(path: Path) -> tuple[Thread, list[dict[str, str]]]:
     return thread, spawned
 
 
-def read_claude_thread(path: Path, session: str | None = None, skip: set | None = None) -> Thread:
+def read_claude_thread(
+    path: Path, session: str | None = None, skip: set | None = None
+) -> Thread:
     """Read one Claude Code transcript. A message that appears on several lines counts once,
     with the usage of its last line. Synthetic messages hold no real usage.
 
@@ -251,7 +267,9 @@ def read_claude_thread(path: Path, session: str | None = None, skip: set | None 
             copied = bool(session and owner and owner != session)
             stamp = entry.get("timestamp")
             if copied:
-                thread.first = None  # a fork's own time starts after the history it copied
+                thread.first = (
+                    None  # a fork's own time starts after the history it copied
+                )
             elif isinstance(stamp, str):
                 thread.first = thread.first or stamp
                 thread.last = stamp
@@ -278,13 +296,20 @@ def read_claude_thread(path: Path, session: str | None = None, skip: set | None 
             elif kind == "assistant":
                 for block in blocks:
                     if isinstance(block, dict) and block.get("type") == "tool_use":
-                        tool_names[block.get("id")] = str(block.get("name") or "unknown")
+                        tool_names[block.get("id")] = str(
+                            block.get("name") or "unknown"
+                        )
                         if copied:
                             inherited.add(block.get("id"))
                 usage = message.get("usage")
                 model = message.get("model")
                 key = str(message.get("id") or f"line {number}")
-                if copied or key in skip or model == "<synthetic>" or not isinstance(usage, dict):
+                if (
+                    copied
+                    or key in skip
+                    or model == "<synthetic>"
+                    or not isinstance(usage, dict)
+                ):
                     continue
                 usages[key] = usage  # dicts keep the order of first insertion
                 models[key] = str(model or "")
@@ -301,7 +326,9 @@ def read_claude_thread(path: Path, session: str | None = None, skip: set | None 
     return thread
 
 
-def read_thread(path: Path, session: str | None = None, skip: set | None = None) -> Thread:
+def read_thread(
+    path: Path, session: str | None = None, skip: set | None = None
+) -> Thread:
     """Read one transcript, detecting Antigravity or Claude Code format automatically."""
     if is_antigravity_transcript(path):
         return read_antigravity_thread(path)[0]
@@ -329,14 +356,20 @@ def file_uri_to_path(uri: str) -> Path | None:
 def antigravity_session_id(transcript: Path) -> str:
     """The conversation id for an Antigravity brain transcript, or the file stem otherwise."""
     resolved = transcript.resolve()
-    if resolved.parent.name == "logs" and resolved.parent.parent.name == ".system_generated":
+    if (
+        resolved.parent.name == "logs"
+        and resolved.parent.parent.name == ".system_generated"
+    ):
         return resolved.parent.parent.parent.name
     return transcript.stem
 
 
 def antigravity_brain_dir(transcript: Path) -> Path | None:
     resolved = transcript.resolve()
-    if resolved.parent.name == "logs" and resolved.parent.parent.name == ".system_generated":
+    if (
+        resolved.parent.name == "logs"
+        and resolved.parent.parent.name == ".system_generated"
+    ):
         return resolved.parent.parent.parent.parent
     return None
 
@@ -358,13 +391,20 @@ def db_child_conversations(app_data_dir: Path, parent_id: str) -> list[dict[str,
     except sqlite3.Error:
         return []
     return [
-        {"id": str(cid), "log_uri": "", "agent_type": str(agent or ""), "role": str(title or "")}
+        {
+            "id": str(cid),
+            "log_uri": "",
+            "agent_type": str(agent or ""),
+            "role": str(title or ""),
+        }
         for cid, agent, title in rows
         if cid
     ]
 
 
-def resolve_antigravity_transcript(conv_id: str, brain_dir: Path | None, log_uri: str = "") -> Path | None:
+def resolve_antigravity_transcript(
+    conv_id: str, brain_dir: Path | None, log_uri: str = ""
+) -> Path | None:
     candidates: list[Path] = []
     if log_uri:
         uri_path = file_uri_to_path(log_uri)
@@ -410,7 +450,9 @@ def read_antigravity_session(transcript: Path) -> tuple[Thread, list[Thread]]:
         if cid in visited:
             continue
         visited.add(cid)
-        child_path = resolve_antigravity_transcript(cid, brain_dir, rec.get("log_uri", ""))
+        child_path = resolve_antigravity_transcript(
+            cid, brain_dir, rec.get("log_uri", "")
+        )
         if child_path is None:
             continue
         thread, child_spawned = read_antigravity_thread(child_path)
@@ -493,7 +535,9 @@ def antigravity_dirs() -> list[Path]:
     return unique
 
 
-def find_antigravity_transcript(session: str, roots: list[Path] | None = None) -> Path | None:
+def find_antigravity_transcript(
+    session: str, roots: list[Path] | None = None
+) -> Path | None:
     """Find an Antigravity conversation's transcript by full id or unambiguous prefix."""
     if not session:
         return None
@@ -521,7 +565,9 @@ def find_antigravity_transcript(session: str, roots: list[Path] | None = None) -
     if exact:
         return next(iter(exact.values()))
     if len(prefix) > 1:
-        raise ValueError(f"{len(prefix)} sessions have ids that start with {session}; give more of the id")
+        raise ValueError(
+            f"{len(prefix)} sessions have ids that start with {session}; give more of the id"
+        )
     return next(iter(prefix.values()), None)
 
 
@@ -531,9 +577,19 @@ def find_claude_transcript(session: str, root: Path | None = None) -> Path | Non
     if exact:
         return exact[0]
     # Claude Code sets a transcript aside as <id>.orphaned-<time>-<suffix>.jsonl; it is no session of its own.
-    matches = [p for p in sorted(projects.glob(f"*/{session}*.jsonl")) if ".orphaned-" not in p.name] if session else []
+    matches = (
+        [
+            p
+            for p in sorted(projects.glob(f"*/{session}*.jsonl"))
+            if ".orphaned-" not in p.name
+        ]
+        if session
+        else []
+    )
     if len(matches) > 1:
-        raise ValueError(f"{len(matches)} sessions have ids that start with {session}; give more of the id")
+        raise ValueError(
+            f"{len(matches)} sessions have ids that start with {session}; give more of the id"
+        )
     return matches[0] if matches else None
 
 
@@ -547,13 +603,22 @@ def find_transcript(session: str, root: Path | None = None) -> Path | None:
         if found is not None or not (root / "brain").is_dir():
             return found
         return find_antigravity_transcript(session, [root])
-    found = [path for path in (find_claude_transcript(session), find_antigravity_transcript(session)) if path is not None]
+    found = [
+        path
+        for path in (
+            find_claude_transcript(session),
+            find_antigravity_transcript(session),
+        )
+        if path is not None
+    ]
     if len(found) > 1:
         # One store each: an exact id wins, and a prefix must name one session across both.
         exact = [path for path in found if session in (path.stem, path.parents[2].name)]
         if len(exact) == 1:
             return exact[0]
-        raise ValueError(f"a Claude Code session and an Antigravity conversation have ids that start with {session}; give more of the id")
+        raise ValueError(
+            f"a Claude Code session and an Antigravity conversation have ids that start with {session}; give more of the id"
+        )
     return found[0] if found else None
 
 
@@ -568,7 +633,13 @@ def tokens(n: int) -> str:
 
 
 def chars(n: int) -> str:
-    return f"{n / 1e6:.1f}M" if n >= 1_000_000 else f"{n / 1e3:.0f}k" if n >= 1_000 else str(n)
+    return (
+        f"{n / 1e6:.1f}M"
+        if n >= 1_000_000
+        else f"{n / 1e3:.0f}k"
+        if n >= 1_000
+        else str(n)
+    )
 
 
 def when(stamp: str | None) -> datetime | None:
@@ -596,7 +667,9 @@ def percent(part: int, whole: int) -> str:
 
 
 def wide_share(thread: Thread) -> str:
-    return percent(sum(1 for c in thread.contexts if c > WIDE_TURN), len(thread.contexts))
+    return percent(
+        sum(1 for c in thread.contexts if c > WIDE_TURN), len(thread.contexts)
+    )
 
 
 def row(name: str, thread: Thread) -> str:
@@ -606,23 +679,37 @@ def row(name: str, thread: Thread) -> str:
     )
 
 
-def report(main: Thread, subagents: list[Thread], session: str = "", top: int = 8) -> str:
+def report(
+    main: Thread, subagents: list[Thread], session: str = "", top: int = 8
+) -> str:
     lines = []
     start, end = when(main.first), when(main.last)
     if start and end:
         hours = (end - start).total_seconds() / 3600
-        lines.append(f"Session {session[:8]}: {start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M} UTC, {hours:.1f} h")
+        lines.append(
+            f"Session {session[:8]}: {start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M} UTC, {hours:.1f} h"
+        )
     else:
         lines.append(f"Session {session[:8]}")
     subs = combine(subagents)
     everything = combine([main, subs])
-    lines.append(f"{'':<15}{'turns':>7}{'input':>9}{'output':>8}{'avg ctx':>9}{'peak':>7}{'compactions':>13}")
+    lines.append(
+        f"{'':<15}{'turns':>7}{'input':>9}{'output':>8}{'avg ctx':>9}{'peak':>7}{'compactions':>13}"
+    )
     lines.append(row("main thread", main))
     if subagents:
-        lines.append(row(f"{len(subagents)} subagent" + ("s" if len(subagents) > 1 else ""), subs))
+        lines.append(
+            row(
+                f"{len(subagents)} subagent" + ("s" if len(subagents) > 1 else ""), subs
+            )
+        )
         lines.append(row("total", everything))
-    lines.append("Input counts every token a turn read, from the cache or not; a turn reads its whole context.")
-    lines.append("Only calls recorded in the transcripts count: /goal's checks and other background calls are left out.")
+    lines.append(
+        "Input counts every token a turn read, from the cache or not; a turn reads its whole context."
+    )
+    lines.append(
+        "Only calls recorded in the transcripts count: /goal's checks and other background calls are left out."
+    )
     lines.append(
         f"Turns that read more than {tokens(WIDE_TURN)}: main thread {wide_share(main)}"
         + (f", subagents {wide_share(subs)}" if subagents else "")
@@ -640,7 +727,10 @@ def report(main: Thread, subagents: list[Thread], session: str = "", top: int = 
             )
     output = sum(everything.tool_chars.values())
     if output:
-        by_tool = ", ".join(f"{name} {chars(size)}" for name, size in everything.tool_chars.most_common(4))
+        by_tool = ", ".join(
+            f"{name} {chars(size)}"
+            for name, size in everything.tool_chars.most_common(4)
+        )
         lines.append(
             f"Tool output that entered the context: {chars(output)} characters,"
             f" {percent(everything.big_chars, output)} of it from outputs over {BIG_OUTPUT:,} characters."
@@ -650,35 +740,56 @@ def report(main: Thread, subagents: list[Thread], session: str = "", top: int = 
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Report where a Claude Code or Antigravity session's tokens went.")
+    parser = argparse.ArgumentParser(
+        description="Report where a Claude Code or Antigravity session's tokens went."
+    )
     which = parser.add_mutually_exclusive_group()
     which.add_argument(
         "--session",
         help="session id; the transcript is found under ~/.claude/projects or ~/.gemini/*/brain. "
         "Without --session or --transcript, defaults to $CLAUDE_CODE_SESSION_ID, or $ANTIGRAVITY_CONVERSATION_ID when that is unset",
     )
-    which.add_argument("--transcript", type=Path, help="path to the session's .jsonl transcript")
-    parser.add_argument("--top", type=int, default=8, help="how many subagents to list (default 8)")
-    parser.add_argument("--totals", action="store_true", help="print only the exact input and output totals")
+    which.add_argument(
+        "--transcript", type=Path, help="path to the session's .jsonl transcript"
+    )
+    parser.add_argument(
+        "--top", type=int, default=8, help="how many subagents to list (default 8)"
+    )
+    parser.add_argument(
+        "--totals",
+        action="store_true",
+        help="print only the exact input and output totals",
+    )
     args = parser.parse_args(argv)
     if not args.transcript and not args.session:
-        args.session = os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+        args.session = os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get(
+            "ANTIGRAVITY_CONVERSATION_ID"
+        )
         if not args.session:
-            parser.error("give --session or --transcript: neither $CLAUDE_CODE_SESSION_ID nor $ANTIGRAVITY_CONVERSATION_ID is set")
+            parser.error(
+                "give --session or --transcript: neither $CLAUDE_CODE_SESSION_ID nor $ANTIGRAVITY_CONVERSATION_ID is set"
+            )
     try:
         transcript = args.transcript or find_transcript(args.session)
     except ValueError as error:
         print(f"{error}.", file=sys.stderr)
         return 2
     if transcript is None or not transcript.is_file():
-        print(f"No transcript found for {args.session or args.transcript}.", file=sys.stderr)
+        print(
+            f"No transcript found for {args.session or args.transcript}.",
+            file=sys.stderr,
+        )
         return 2
     main_thread, subagents = read_session(transcript)
     if args.totals:
         total = combine([main_thread, *subagents])
         print(f"input {total.taken_in}\noutput {total.output}")
         return 0
-    session_label = antigravity_session_id(transcript) if is_antigravity_transcript(transcript) else transcript.stem
+    session_label = (
+        antigravity_session_id(transcript)
+        if is_antigravity_transcript(transcript)
+        else transcript.stem
+    )
     print(report(main_thread, subagents, session=session_label, top=args.top))
     return 0
 
