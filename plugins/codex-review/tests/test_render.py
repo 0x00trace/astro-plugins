@@ -147,7 +147,9 @@ def head(cwd, ref="HEAD"):
 def has_birth_times():
     probe = "const s = require('fs').statSync('.', {bigint: true}); process.stdout.write(String(s.birthtimeNs > 0n && s.birthtimeNs !== s.ctimeNs))"
     return (
-        subprocess.run(["node", "-e", probe], capture_output=True, text=True).stdout
+        subprocess.run(
+            ["node", "-e", probe], check=False, capture_output=True, text=True
+        ).stdout
         == "true"
     )
 

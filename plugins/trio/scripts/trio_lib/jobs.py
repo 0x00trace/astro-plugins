@@ -580,7 +580,8 @@ def _resumed_session(job, folder: Path) -> str | None:
     try:
         stdout = (folder / "stdout.log").read_text(encoding="utf-8", errors="replace")
         return peers.parse(job["peer"], stdout, "", 1)["session"]
-    except Exception:  # a log cut off mid-line must not keep the job from closing
+    # A log cut off mid-line, or anything else wrong in it, must not keep the job from closing.
+    except Exception:  # noqa: BLE001
         return None
 
 

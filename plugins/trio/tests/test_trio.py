@@ -15,7 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
 
-from trio_lib import install, jobs, peers, render, store  # noqa: E402
+from trio_lib import install, jobs, peers, render, store
 
 ENTRY = str(HERE.parent / "scripts" / "trio")
 
@@ -987,15 +987,13 @@ class BoardTest(TrioCase):
 
 class ParseTest(unittest.TestCase):
     def test_codex(self):
-        out = "\n".join(
-            [
-                "Reading additional input from stdin...",
-                '{"type":"thread.started","thread_id":"abc"}',
-                '{"type":"item.completed","item":{"id":"i0","type":"error","message":"clamping hook timeout"}}',
-                '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"I will look."}}',
-                '{"type":"item.completed","item":{"id":"i3","type":"agent_message","text":"pong"}}',
-                '{"type":"turn.completed","usage":{"input_tokens":1}}',
-            ]
+        out = (
+            "Reading additional input from stdin...\n"
+            '{"type":"thread.started","thread_id":"abc"}\n'
+            '{"type":"item.completed","item":{"id":"i0","type":"error","message":"clamping hook timeout"}}\n'
+            '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"I will look."}}\n'
+            '{"type":"item.completed","item":{"id":"i3","type":"agent_message","text":"pong"}}\n'
+            '{"type":"turn.completed","usage":{"input_tokens":1}}'
         )
         self.assertEqual(
             peers.parse("codex", out, "", 0),
@@ -1269,7 +1267,7 @@ class McpTest(TrioCase):
     def test_a_cancelled_call_does_not_leave_its_job_running(self):
         from trio_lib import mcp
 
-        server = mcp.Server("claude", 20, out=open(os.devnull, "wb"))
+        server = mcp.Server("claude", 20, out=self.enterContext(open(os.devnull, "wb")))
         args = {"peer": "codex", "prompt": "SLEEP=30", "cwd": str(self.work)}
         stop = threading.Event()
         stop.set()
