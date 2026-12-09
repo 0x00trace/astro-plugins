@@ -10,7 +10,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # A pull request's newer push cancels its older run. Each push to main gets its own group, so
+  # GitHub doesn't drop a queued run of one merge when the next merge arrives.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
@@ -19,7 +21,8 @@ defaults:
 
 env:
   # Raise these on purpose, in a pull request of their own: a newer Claude Code can add
-  # validator warnings, and a newer ruff can add lint rules.
+  # validator warnings, and a newer ruff can add lint rules. The PostToolUse hook in
+  # .claude/settings.json runs the same ruff version, so change it there too.
   CLAUDE_CODE_VERSION: 2.1.341
   RUFF_VERSION: 0.17.6
 
@@ -159,9 +162,9 @@ jobs:
 
       - name: Check the Python files this pull request changes
         run: |
-          git diff --name-only --diff-filter=d HEAD^1 HEAD -- '*.py' ':(exclude)plugins/*/evals/fixtures/*' \
+          git diff -z --name-only --diff-filter=d HEAD^1 HEAD -- '*.py' ':(exclude)plugins/*/evals/fixtures/*' \
             > "$RUNNER_TEMP/changed"
-          mapfile -t files < "$RUNNER_TEMP/changed"
+          mapfile -d '' -t files < "$RUNNER_TEMP/changed"
           if (( ${#files[@]} == 0 )); then
             echo "This pull request changes no Python files."
             exit 0
