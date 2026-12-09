@@ -24,6 +24,7 @@ STATUS = {
 
 
 def project(number=20, title="Printborn", closed=False, field=STATUS):
+    """A board linked to the repo. field is its Status field, or None when it has none."""
     return {
         "id": f"PVT{number}",
         "number": number,
@@ -32,6 +33,27 @@ def project(number=20, title="Printborn", closed=False, field=STATUS):
         "closed": closed,
         "field": field,
     }
+
+
+def answer(b, query):
+    """A board as GitHub gives it to a query that asks for its Status field by name, or for its
+    fields. Asked by name, GitHub fails the whole query when a board has no such field."""
+    node = {k: v for k, v in b.items() if k != "field"}
+    if 'field(name:"Status")' in query:
+        if b["field"] is None:
+            raise board.Fail(
+                "gh: Could not resolve to a Unions::ProjectV2FieldConfiguration with the name Status"
+            )
+        node["field"] = b["field"]
+    else:
+        fields = [{"__typename": "ProjectV2Field", "name": "Title"}]
+        if b["field"] is not None:
+            fields.append(
+                {"__typename": "ProjectV2SingleSelectField", "name": "Status"}
+                | b["field"]
+            )
+        node["fields"] = {"nodes": fields}
+    return node
 
 
 def item(status, number=None, title="t", state="OPEN", kind="Issue"):
@@ -174,7 +196,11 @@ class FakeGh:
                 }
             }
         elif "projectsV2" in query:
-            data = {"repository": {"projectsV2": {"nodes": self.boards}}}
+            data = {
+                "repository": {
+                    "projectsV2": {"nodes": [answer(b, query) for b in self.boards]}
+                }
+            }
         elif "issueOrPullRequest" in query:
             found = self.contents.get(int(vars["number"]))
             data = {
@@ -323,9 +349,10 @@ class FindsTheBoard(BoardTest):
                 self.assertTrue(out.startswith("B (board 21, linked to x/y)"), out)
 
     def test_a_board_without_a_status_field_says_so(self):
-        self.use(FakeGh(boards=[project(field={})]))
-        with self.assertRaisesRegex(board.Fail, "no Status field"):
-            board.board("o/r", None)
+        self.use(FakeGh(boards=[project(field=None)]))
+        code, out, err = self.run_main("show")
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err, "board.py: the board Printborn has no Status field\n")
 
     def test_a_repo_that_isn_t_owner_slash_name_is_an_error_not_a_traceback(self):
         for repo in ("r", "https://github.com/o/r"):
