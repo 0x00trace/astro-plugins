@@ -4,11 +4,10 @@
   .claude-plugin/plugin.json.
 - .claude-plugin/marketplace.json has no version: installs take each plugin's version from its
   own plugin.json.
-- .claude-plugin/marketplace.json lists each plugin in plugins/ once, by the name in its
-  plugin.json.
-
-Where an entry's source points is left to claude plugin validate, which reads it as Claude Code
-does.
+- .claude-plugin/marketplace.json lists each folder in plugins/ once, as ./plugins/<folder>, under
+  the name in that folder's plugin.json. claude plugin validate doesn't check where a source
+  points, and this repository uses only that form, so the check doesn't follow Claude Code's
+  other forms (bare names, metadata.pluginRoot).
 
 Usage: python3 .github/scripts/check_manifests.py [REPO]
 
@@ -50,12 +49,17 @@ def version_keys(value, where):
 
 
 def check_plugins(repo, problems):
-    """Checks each folder in plugins/, and returns {folder: the name in its plugin.json}."""
-    names = {}
+    """Checks each folder in plugins/.
+
+    Returns the set of folder names, and {folder: the name in its plugin.json} for the folders
+    whose plugin.json could be read.
+    """
+    folders, names = set(), {}
     if not (repo / "plugins").is_dir():
         problems.append("plugins: isn't a folder")
-        return names
+        return folders, names
     for folder in sorted(p for p in (repo / "plugins").iterdir() if p.is_dir()):
+        folders.add(folder.name)
         manifest = folder / ".claude-plugin" / "plugin.json"
         if not manifest.is_file():
             problems.append(f"plugins/{folder.name}: has no .claude-plugin/plugin.json")
@@ -74,10 +78,10 @@ def check_plugins(repo, problems):
                 f"{other.get('version')!r}, but .claude-plugin/plugin.json has "
                 f"{plugin.get('version')!r}"
             )
-    return names
+    return folders, names
 
 
-def check_marketplace(repo, names, problems):
+def check_marketplace(repo, folders, names, problems):
     marketplace = load(repo / MARKETPLACE, repo, problems)
     if marketplace is None:
         return
@@ -90,21 +94,43 @@ def check_marketplace(repo, names, problems):
     if not isinstance(entries, list):
         problems.append(f"{MARKETPLACE}: plugins isn't a list")
         return
-    listed = [entry.get("name") for entry in entries if isinstance(entry, dict)]
-    for name in sorted({n for n in listed if listed.count(n) > 1}, key=str):
-        problems.append(f"{MARKETPLACE}: lists {name} more than once")
-    for folder, name in names.items():
-        if name not in listed:
+    seen_names, seen_folders = set(), set()
+    for i, entry in enumerate(entries):
+        where = f"{MARKETPLACE}: plugins[{i}]"
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(name, str):
+            problems.append(f"{where} has no name")
+            continue
+        if name in seen_names:
+            problems.append(f"{MARKETPLACE}: lists {name} more than once")
+        seen_names.add(name)
+        source = entry.get("source")
+        if not isinstance(source, str):
+            continue  # a plugin from another repository or URL
+        folder = source.removeprefix("./plugins/")
+        if folder == source or "/" in folder or folder not in folders:
             problems.append(
-                f"{MARKETPLACE}: doesn't list plugins/{folder}, which plugin.json names {name!r}"
+                f"{where} has source {source!r}, but this repository lists a plugin as "
+                "./plugins/<folder>, with a folder that has a plugin.json"
             )
+            continue
+        if folder in seen_folders:
+            problems.append(f"{MARKETPLACE}: lists plugins/{folder} more than once")
+        seen_folders.add(folder)
+        if folder in names and names[folder] != name:
+            problems.append(
+                f"{where} is named {name!r}, but plugins/{folder}/.claude-plugin/plugin.json "
+                f"names it {names[folder]!r}"
+            )
+    for folder in sorted(names.keys() - seen_folders):
+        problems.append(f"{MARKETPLACE}: doesn't list plugins/{folder}")
 
 
 def check(repo):
     """Returns the problems found in the repository at repo, one line each."""
     problems = []
-    names = check_plugins(repo, problems)
-    check_marketplace(repo, names, problems)
+    folders, names = check_plugins(repo, problems)
+    check_marketplace(repo, folders, names, problems)
     return problems
 
 

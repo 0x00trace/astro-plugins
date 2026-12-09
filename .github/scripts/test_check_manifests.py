@@ -78,9 +78,7 @@ class CheckManifests(unittest.TestCase):
         )
         self.assertEqual(
             check_manifests.check(self.repo.root),
-            [
-                ".claude-plugin/marketplace.json: doesn't list plugins/trio, which plugin.json names 'trio'"
-            ],
+            [".claude-plugin/marketplace.json: doesn't list plugins/trio"],
         )
 
     def test_entry_named_unlike_its_plugin_fails(self):
@@ -92,7 +90,10 @@ class CheckManifests(unittest.TestCase):
         self.assertEqual(
             check_manifests.check(self.repo.root),
             [
-                ".claude-plugin/marketplace.json: doesn't list plugins/memory, which plugin.json names 'memory'"
+                (
+                    ".claude-plugin/marketplace.json: plugins[5] is named 'memories', "
+                    "but plugins/memory/.claude-plugin/plugin.json names it 'memory'"
+                )
             ],
         )
 
@@ -137,6 +138,101 @@ class CheckManifests(unittest.TestCase):
             [".claude-plugin/marketplace.json: plugins isn't a list"],
         )
 
+    def edit_entry(self, name, change):
+        def apply(m):
+            change(next(p for p in m["plugins"] if p["name"] == name))
+
+        self.repo.edit(".claude-plugin/marketplace.json", apply)
+
+    def test_source_that_is_not_a_plugin_folder_fails(self):
+        self.edit_entry("trio", lambda p: p.update(source="./plugins/gone"))
+        self.assertEqual(
+            check_manifests.check(self.repo.root),
+            [
+                (
+                    ".claude-plugin/marketplace.json: plugins[9] has source './plugins/gone', "
+                    "but this repository lists a plugin as ./plugins/<folder>, "
+                    "with a folder that has a plugin.json"
+                ),
+                ".claude-plugin/marketplace.json: doesn't list plugins/trio",
+            ],
+        )
+
+    def test_source_outside_plugins_fails(self):
+        for source in (
+            "./other",
+            "./plugins/trio/",
+            "./plugins/../trio",
+            "plugins/trio",
+        ):
+            with self.subTest(source=source):
+                self.setUp()
+                self.edit_entry("trio", lambda p, s=source: p.update(source=s))
+                problems = check_manifests.check(self.repo.root)
+                self.assertIn(
+                    f"has source {source!r}, but this repository", problems[0]
+                )
+
+    def test_swapped_sources_fail(self):
+        def swap(m):
+            a = next(p for p in m["plugins"] if p["name"] == "trio")
+            b = next(p for p in m["plugins"] if p["name"] == "memory")
+            a["source"], b["source"] = b["source"], a["source"]
+
+        self.repo.edit(".claude-plugin/marketplace.json", swap)
+        self.assertEqual(
+            check_manifests.check(self.repo.root),
+            [
+                (
+                    ".claude-plugin/marketplace.json: plugins[5] is named 'memory', "
+                    "but plugins/trio/.claude-plugin/plugin.json names it 'trio'"
+                ),
+                (
+                    ".claude-plugin/marketplace.json: plugins[9] is named 'trio', "
+                    "but plugins/memory/.claude-plugin/plugin.json names it 'memory'"
+                ),
+            ],
+        )
+
+    def test_two_entries_with_one_source_fail(self):
+        self.edit_entry("trio", lambda p: p.update(source="./plugins/memory"))
+        problems = check_manifests.check(self.repo.root)
+        self.assertIn(
+            ".claude-plugin/marketplace.json: lists plugins/memory more than once",
+            problems,
+        )
+        self.assertIn(
+            ".claude-plugin/marketplace.json: doesn't list plugins/trio", problems
+        )
+
+    def test_folder_that_shares_a_plugin_name_is_still_unlisted(self):
+        shutil.copytree(
+            self.repo.root / "plugins/trio", self.repo.root / "plugins/trio2"
+        )
+        self.assertEqual(
+            check_manifests.check(self.repo.root),
+            [".claude-plugin/marketplace.json: doesn't list plugins/trio2"],
+        )
+
+    def test_entries_without_a_string_name_fail_with_a_line(self):
+        for name in ([["x"], ["x"]], [None, None]):
+            with self.subTest(name=name):
+                self.setUp()
+                self.repo.edit(
+                    ".claude-plugin/marketplace.json",
+                    lambda m, names=name: m["plugins"].extend(
+                        {"name": n, "source": {"source": "github", "repo": "o/x"}}
+                        for n in names
+                    ),
+                )
+                self.assertEqual(
+                    check_manifests.check(self.repo.root),
+                    [
+                        ".claude-plugin/marketplace.json: plugins[10] has no name",
+                        ".claude-plugin/marketplace.json: plugins[11] has no name",
+                    ],
+                )
+
     def test_plugin_listed_twice_fails(self):
         self.repo.edit(
             ".claude-plugin/marketplace.json",
@@ -146,7 +242,10 @@ class CheckManifests(unittest.TestCase):
         )
         self.assertEqual(
             check_manifests.check(self.repo.root),
-            [".claude-plugin/marketplace.json: lists trio more than once"],
+            [
+                ".claude-plugin/marketplace.json: lists trio more than once",
+                ".claude-plugin/marketplace.json: lists plugins/trio more than once",
+            ],
         )
 
     def test_repository_without_a_plugins_folder_fails_with_a_line(self):
