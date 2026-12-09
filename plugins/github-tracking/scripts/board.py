@@ -133,12 +133,20 @@ def not_mine(repo: str) -> str | None:
     return None
 
 
+# A board's fields: up to 50 custom ones on top of its system fields. Asking for one by name, as
+# field(name:"Status"), fails the whole query on a board that has no field by that name.
+FIELDS = """fields(first:100){nodes{
+  __typename ... on ProjectV2FieldCommon{name} ... on ProjectV2SingleSelectField{id options{id name}}}}"""
+
+
 def board(repo: str, number: int | None) -> dict:
     """The open board linked to repo, with its Status field: the one with that number, or its only one."""
     owner, name = repo.split("/")
     found = graphql(
         """query($owner:String!,$name:String!){repository(owner:$owner,name:$name){projectsV2(first:20){nodes{
-        id number title url closed field(name:"Status"){... on ProjectV2SingleSelectField{id options{id name}}}}}}}""",
+        id number title url closed """
+        + FIELDS
+        + "}}}}",
         owner=owner,
         name=name,
     )
@@ -157,9 +165,19 @@ def board(repo: str, number: int | None) -> dict:
         raise Fail(
             f"{repo} has several boards: {listed}. Say which with --project NUMBER"
         )
-    if not boards[0]["field"]:
-        raise Fail(f"the board {boards[0]['title']} has no Status field")
-    return boards[0]
+    b = boards[0]
+    b["field"] = next(
+        (
+            f
+            for f in b.pop("fields")["nodes"]
+            if f.get("name") == "Status"
+            and f["__typename"] == "ProjectV2SingleSelectField"
+        ),
+        None,
+    )
+    if not b["field"]:
+        raise Fail(f"the board {b['title']} has no Status field")
+    return b
 
 
 def repo_of(repo: str, ref: str) -> str:
@@ -226,10 +244,7 @@ def move(repo: str, project: int | None, ref: str, status: str) -> str:
     return f"#{number} is {option['name']} on {b['title']}"
 
 
-# A board's fields: up to 50 custom ones on top of its system fields. field(name:"Priority")
-# would fail on a board that has no such field.
-FIELDS_QUERY = """query($id:ID!){node(id:$id){... on ProjectV2{fields(first:100){nodes{
-  __typename ... on ProjectV2FieldCommon{name} ... on ProjectV2SingleSelectField{id options{id name}}}}}}}"""
+FIELDS_QUERY = "query($id:ID!){node(id:$id){... on ProjectV2{" + FIELDS + "}}}"
 
 
 def priority_field(fields: list[dict]) -> dict | None:
