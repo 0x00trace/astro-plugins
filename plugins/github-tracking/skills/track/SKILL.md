@@ -77,7 +77,7 @@ Branches, commits, merges and status updates follow the user's own rules and the
 
 ## Saying where things stand
 
-`board.py show` prints the board's URL, its open milestones with how many of their issues are closed, its priorities when it has a Priority field, every item that isn't done grouped by status, and the latest status update. Answer from it, with `gh pr list` and git, rather than opening issues one by one.
+`board.py show` prints the board's URL, its open milestones with how many of their issues are closed, the options of its Priority field when it has any, every item that isn't done grouped by status, and the latest status update. Answer from it, with `gh pr list` and git, rather than opening issues one by one.
 
 `show` also marks what's out of step:
 

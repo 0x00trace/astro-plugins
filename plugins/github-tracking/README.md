@@ -77,7 +77,7 @@ The track skill tells Claude how the board works and how to change it:
 
 It also carries the author's rules for issues, which hold in every repo unless the repo's own CLAUDE.md or issue forms say otherwise:
 
-- Every change Claude commits gets an issue, except a trivial fix, and the issue moves to In Progress when the work starts. On a board with a Priority field, each new issue gets a priority. Each session keeps to one issue in progress at a time, and leaves other sessions' issues alone.
+- Every change Claude commits gets an issue, except a trivial fix, and the issue moves to In Progress when the work starts. On a board whose Priority field has options, each new issue gets one of them. Each session keeps to one issue in progress at a time, and leaves other sessions' issues alone.
 - Work Claude finds along the way gets its own issue instead of growing the current change.
 - An issue's title is the commit scope and what to change, in lowercase, and its commit type is a label. Its body has Problem, Goal and Acceptance criteria, so someone who wasn't in the conversation can start on it.
 - A PR's body says `Closes #N` for each issue it finishes, and each criterion is ticked before the PR merges.
