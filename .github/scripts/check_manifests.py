@@ -104,14 +104,18 @@ def check_marketplace(repo, folders, names, problems):
         if not isinstance(name, str):
             problems.append(f"{where} has no name")
             continue
-        if name in seen_names:
-            problems.append(f"{MARKETPLACE}: lists {name} more than once")
-            continue
+        repeated = name in seen_names
+        if repeated:
+            problems.append(f"{where} repeats the name {name!r}")
         seen_names.add(name)
         if isinstance(source, dict):
             continue  # a plugin from another repository or URL
         if not isinstance(source, str):
-            problems.append(f"{where} has no source")
+            problems.append(
+                f"{where} has no source"
+                if "source" not in entry
+                else f"{where} has a source that is neither a path nor an object"
+            )
             continue
         folder = source.removeprefix("./plugins/")
         if folder == source or "/" in folder or folder not in folders:
@@ -120,8 +124,8 @@ def check_marketplace(repo, folders, names, problems):
                 "./plugins/<folder>, for a folder in plugins/"
             )
             continue
-        if folder in seen_folders:
-            problems.append(f"{MARKETPLACE}: lists plugins/{folder} more than once")
+        if folder in seen_folders and not repeated:
+            problems.append(f"{where} repeats the source {source!r}")
         seen_folders.add(folder)
         if folder in names and names[folder] != name:
             problems.append(
