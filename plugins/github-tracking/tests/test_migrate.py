@@ -676,6 +676,16 @@ class GatewayTest(unittest.TestCase):
                 )
                 make()
 
+    def test_a_check_that_finds_no_issue_gives_the_first_error(self):
+        self.answering(
+            [
+                (1, "", "gh: Could not add the blocker"),
+                (0, json.dumps({"data": {"node": None}}), ""),
+            ]
+        )
+        with self.assertRaisesRegex(board.Fail, "Could not add the blocker"):
+            migrate.GitHub("me/game", None).add_blocked_by("C", "B")
+
     def test_a_link_that_isn_t_there_fails(self):
         gh = migrate.GitHub("me/game", None)
         self.answering(

@@ -189,6 +189,15 @@ def load_corkboard(root: Path) -> Corkboard | None:
 # ---------------------------------------------------------------- GitHub
 
 
+def blockers(issue: str) -> set[str]:
+    """The node ids of the issues an issue is blocked by."""
+    found = gb.graphql(
+        "query($i:ID!){node(id:$i){... on Issue{blockedBy(first:100){nodes{id}}}}}",
+        i=issue,
+    )["node"]
+    return {b["id"] for b in ((found or {}).get("blockedBy") or {}).get("nodes", [])}
+
+
 class GitHub:
     """Every call the migration makes to GitHub, through the gh CLI."""
 
@@ -408,13 +417,7 @@ class GitHub:
                 i=issue,
                 b=blocker,
             ),
-            lambda: any(
-                b["id"] == blocker
-                for b in gb.graphql(
-                    "query($i:ID!){node(id:$i){... on Issue{blockedBy(first:100){nodes{id}}}}}",
-                    i=issue,
-                )["node"]["blockedBy"]["nodes"]
-            ),
+            lambda: blocker in blockers(issue),
         )
 
     def move(self, number: int, status: str) -> None:

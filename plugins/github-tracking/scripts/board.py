@@ -435,6 +435,10 @@ def untouched(view: dict) -> bool:
     )
 
 
+def board_views(b: dict) -> list[dict]:
+    return graphql(VIEWS_QUERY, id=b["id"])["node"]["views"]["nodes"]
+
+
 def views(repo: str, project: int | None) -> list[str]:
     """Add the VIEWS the board lacks, then drop an untouched View 1 so the board opens on Open work."""
     b = board(repo, project)
@@ -472,10 +476,19 @@ def views(repo: str, project: int | None) -> list[str]:
                 )
             )
         except Unsure as unsure:
-            # Still Unsure, so migrate.py, which adds views too, says to run it again.
-            raise Unsure(
-                f"the view {view['name']} may have been added: {unsure}"
-            ) from None
+            # Made before the error, the view is on the board now. If it isn't, GitHub may
+            # still be making it, so it isn't asked for again.
+            try:
+                there = any(v["name"] == view["name"] for v in board_views(b))
+            except Fail:
+                there = False
+            if not there:
+                # Still Unsure, so migrate.py, which adds views too, says to run it again.
+                raise Unsure(
+                    f"the view {view['name']} may have been added: {unsure}"
+                ) from None
+            said.append(f"Added {view['name']}")
+            continue
         said.append(f"Added {view['name']}: {made['html_url']}")
     for view in found["views"]["nodes"]:
         if untouched(view):
@@ -484,12 +497,7 @@ def views(repo: str, project: int | None) -> list[str]:
                     "mutation($v:ID!){deleteProjectV2View(input:{viewId:$v}){projectV2View{id}}}",
                     v=v,
                 ),
-                lambda v=view["id"]: all(
-                    left["id"] != v
-                    for left in graphql(VIEWS_QUERY, id=b["id"])["node"]["views"][
-                        "nodes"
-                    ]
-                ),
+                lambda v=view["id"]: all(left["id"] != v for left in board_views(b)),
             )
             said.append(
                 "Removed View 1, the table of every item a new board starts with"

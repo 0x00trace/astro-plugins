@@ -112,6 +112,7 @@ class FakeGh:
         create_error="gh: Name has already been taken",
         lookup_error=None,
         gateway=(),
+        lost=(),
     ):
         """priority is the board's Priority field: None for none, its option names for a
         single select, or ("text", name) for a text field with that name."""
@@ -129,6 +130,8 @@ class FakeGh:
         # gateway: the calls that fail with a gateway error the first time, after they make
         # their change. A mutation by its name, or "POST views" for making a view.
         self.gateway, self.gatewayed = set(gateway), set()
+        # lost: the calls that fail with a gateway error before GitHub makes their change.
+        self.lost = set(lost)
         self.parents = {}
         self.boards = [project()] if boards is None else list(boards)
         self.views = (
@@ -184,9 +187,12 @@ class FakeGh:
             body = json.loads(input)
             if body["name"] in self.refuse:
                 raise board.Fail("gh: Field validation errors (HTTP 400)")
+            if "POST views" in self.lost:
+                raise board.Fail(GATEWAY)
             self.posted.append(
                 (args[args.index("--input") - 1], args[args.index("-H") + 1], body)
             )
+            self.views.append(view(body["name"]))
             self.after_change("POST views")
             return json.dumps(
                 {
@@ -974,15 +980,30 @@ class Gateway(BoardTest):
                     self.assertEqual(len(fake.mutations(name)), 2)
                     self.assertEqual(self.waits, [1])
 
-    def test_a_view_is_asked_for_once_and_may_have_been_added(self):
+    def test_a_view_made_before_the_error_is_added(self):
         fake = self.through_gh(FakeGh(views=[view("View 1")], gateway={"POST views"}))
+        code, out, err = self.run_main("views")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Added Open work\n", out)
+        self.assertIn("Removed View 1", out)
+        self.assertEqual(
+            [p[2]["name"] for p in fake.posted], [v["name"] for v in board.VIEWS]
+        )
+        self.assertEqual(
+            [v["name"] for v in fake.views], [v["name"] for v in board.VIEWS]
+        )
+
+    def test_a_view_not_on_the_board_after_the_error_may_have_been_added(self):
+        # GitHub may still be making it, so it isn't asked for again.
+        fake = self.through_gh(FakeGh(views=[view("View 1")], lost={"POST views"}))
         code, out, err = self.run_main("views")
         self.assertEqual((code, out), (1, ""))
         self.assertIn("the view Open work may have been added", err)
         self.assertIn("board.py views again", err)
-        self.assertEqual([p[2]["name"] for p in fake.posted], ["Open work"])
+        self.assertEqual(len([c for c in fake.calls if "--input" in c]), 1)
+        self.assertEqual([v["name"] for v in fake.views], ["View 1"])
         # migrate.py adds views too, and says to run itself again after an Unsure.
-        self.through_gh(FakeGh(views=[view("View 1")], gateway={"POST views"}))
+        self.through_gh(FakeGh(views=[view("View 1")], lost={"POST views"}))
         with self.assertRaises(board.Unsure):
             board.views("o/r", None)
 
@@ -998,7 +1019,9 @@ class Gateway(BoardTest):
             ),
             out,
         )
-        self.assertEqual(fake.views, [])
+        self.assertEqual(
+            [v["name"] for v in fake.views], [v["name"] for v in board.VIEWS]
+        )
 
 
 class RetryTest(unittest.TestCase):
