@@ -981,6 +981,10 @@ class Gateway(BoardTest):
         self.assertIn("the view Open work may have been added", err)
         self.assertIn("board.py views again", err)
         self.assertEqual([p[2]["name"] for p in fake.posted], ["Open work"])
+        # migrate.py adds views too, and says to run itself again after an Unsure.
+        self.through_gh(FakeGh(views=[view("View 1")], gateway={"POST views"}))
+        with self.assertRaises(board.Unsure):
+            board.views("o/r", None)
 
     def test_view_1_removed_before_the_error_is_removed(self):
         fake = self.through_gh(

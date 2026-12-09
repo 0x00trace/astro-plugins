@@ -392,17 +392,29 @@ class GitHub:
         )
 
     def add_sub_issue(self, parent: str, child: str) -> None:
-        gb.graphql(
-            "mutation($p:ID!,$c:ID!){addSubIssue(input:{issueId:$p,subIssueId:$c}){issue{id}}}",
-            p=parent,
-            c=child,
+        gb.change(
+            lambda: gb.graphql(
+                "mutation($p:ID!,$c:ID!){addSubIssue(input:{issueId:$p,subIssueId:$c}){issue{id}}}",
+                p=parent,
+                c=child,
+            ),
+            lambda: gb.parent_of(child) == parent,
         )
 
     def add_blocked_by(self, issue: str, blocker: str) -> None:
-        gb.graphql(
-            "mutation($i:ID!,$b:ID!){addBlockedBy(input:{issueId:$i,blockingIssueId:$b}){issue{id}}}",
-            i=issue,
-            b=blocker,
+        gb.change(
+            lambda: gb.graphql(
+                "mutation($i:ID!,$b:ID!){addBlockedBy(input:{issueId:$i,blockingIssueId:$b}){issue{id}}}",
+                i=issue,
+                b=blocker,
+            ),
+            lambda: any(
+                b["id"] == blocker
+                for b in gb.graphql(
+                    "query($i:ID!){node(id:$i){... on Issue{blockedBy(first:100){nodes{id}}}}}",
+                    i=issue,
+                )["node"]["blockedBy"]["nodes"]
+            ),
         )
 
     def move(self, number: int, status: str) -> None:
@@ -1044,9 +1056,9 @@ def main(argv: list[str] | None = None, github=None) -> int:
             print("For you to look at:")
             print("\n".join(f"  - {x}" for x in p.notes))
     except gb.Unsure as problem:
-        # A run finds what an earlier one made, such as an issue by its marker, and makes only the rest.
+        # A run finds what an earlier one made, such as an issue by its marker, and skips it.
         print(
-            f"migrate.py: {problem}. Run migrate.py run again, which makes only what's missing",
+            f"migrate.py: {problem}. Run migrate.py run again, which skips what this run made",
             file=sys.stderr,
         )
         return 1

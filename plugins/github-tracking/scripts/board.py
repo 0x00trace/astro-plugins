@@ -83,8 +83,9 @@ class Unsure(Fail):
 TRANSIENT = re.compile(
     r"temporary conflict|try again|secondary rate limit", re.IGNORECASE
 )
-# A gateway error, which can come after GitHub made the change.
-GATEWAY = re.compile(r"HTTP 50[23]")
+# A gateway error, which can come after GitHub made the change: as gh api says it, and as gh
+# project says it.
+GATEWAY = re.compile(r"HTTP 50[23]|status code: 50[23]")
 WAITS = (1, 3, 9)
 
 
@@ -471,9 +472,9 @@ def views(repo: str, project: int | None) -> list[str]:
                 )
             )
         except Unsure as unsure:
-            raise Fail(
-                f"the view {view['name']} may have been added: {unsure}. Run board.py views "
-                "again, which adds only the views the board lacks"
+            # Still Unsure, so migrate.py, which adds views too, says to run it again.
+            raise Unsure(
+                f"the view {view['name']} may have been added: {unsure}"
             ) from None
         said.append(f"Added {view['name']}: {made['html_url']}")
     for view in found["views"]["nodes"]:
@@ -693,7 +694,12 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "sub":
             print("\n".join(sub(repo, args.parent, args.children)))
         elif args.command == "views":
-            print("\n".join(views(repo, args.project)))
+            try:
+                print("\n".join(views(repo, args.project)))
+            except Unsure as unsure:
+                raise Fail(
+                    f"{unsure}. Run board.py views again, which adds only the views the board lacks"
+                ) from None
         else:
             if args.file == "-":
                 body = sys.stdin.read()
