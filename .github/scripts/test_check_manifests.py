@@ -117,14 +117,38 @@ class CheckManifests(unittest.TestCase):
         )
 
     def test_manifest_that_is_not_json_fails(self):
-        (self.repo.root / "plugins/trio/.claude-plugin/plugin.json").write_text(
-            "{", encoding="utf-8"
-        )
-        problems = check_manifests.check(self.repo.root)
+        manifest = self.repo.root / "plugins/trio/.claude-plugin/plugin.json"
+        manifest.write_text("{", encoding="utf-8")
+        [problem] = check_manifests.check(self.repo.root)
         self.assertIn(
-            "plugins/trio/.claude-plugin/plugin.json: can't be read as JSON",
-            problems[0],
+            "plugins/trio/.claude-plugin/plugin.json: can't be read as JSON", problem
         )
+
+    def test_manifest_that_is_not_an_object_fails(self):
+        manifest = self.repo.root / "plugins/trio/.claude-plugin/plugin.json"
+        manifest.write_text("[]", encoding="utf-8")
+        self.assertEqual(
+            check_manifests.check(self.repo.root),
+            ["plugins/trio/.claude-plugin/plugin.json: isn't a JSON object"],
+        )
+
+    def test_sources_are_read_from_the_plugin_root(self):
+        def use_plugin_root(m):
+            m["metadata"] = {"pluginRoot": "./plugins"}
+            for entry in m["plugins"]:
+                entry["source"] = entry["source"].removeprefix("./plugins/")
+
+        self.repo.edit(".claude-plugin/marketplace.json", use_plugin_root)
+        self.assertEqual(check_manifests.check(self.repo.root), [])
+
+    def test_repository_without_a_plugins_folder_fails_with_a_line(self):
+        with tempfile.TemporaryDirectory() as empty:
+            problems = check_manifests.check(Path(empty))
+        self.assertEqual(problems[0], "plugins: isn't a folder")
+        self.assertIn(
+            ".claude-plugin/marketplace.json: can't be read as JSON", problems[1]
+        )
+        self.assertEqual(len(problems), 2)
 
     def test_main_exits_1_and_prints_each_problem(self):
         self.repo.edit(

@@ -14,17 +14,22 @@ standard library, like the plugins' own scripts.
 """
 
 import json
+import os
 import sys
 from pathlib import Path
 
 
 def load(path, repo, problems):
-    """Returns the JSON in path, or None after adding a problem when it can't be read."""
+    """Returns the JSON object in path, or None after adding a problem when there isn't one."""
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         problems.append(f"{path.relative_to(repo)}: can't be read as JSON: {e}")
         return None
+    if not isinstance(data, dict):
+        problems.append(f"{path.relative_to(repo)}: isn't a JSON object")
+        return None
+    return data
 
 
 def version_keys(value, where):
@@ -41,59 +46,73 @@ def version_keys(value, where):
 
 
 def check_plugins(repo, problems):
-    """Checks each folder in plugins/, and returns {folder: name in its plugin.json}."""
-    names = {}
+    """Checks each folder in plugins/.
+
+    Returns {folder: the name in its plugin.json}, and the set of folders whose plugin.json
+    is missing or broken, which already have a problem of their own.
+    """
+    names, broken = {}, set()
+    if not (repo / "plugins").is_dir():
+        problems.append("plugins: isn't a folder")
+        return names, broken
     for folder in sorted(p for p in (repo / "plugins").iterdir() if p.is_dir()):
         manifest = folder / ".claude-plugin" / "plugin.json"
         if not manifest.is_file():
             problems.append(f"plugins/{folder.name}: has no .claude-plugin/plugin.json")
+            broken.add(folder.name)
             continue
         plugin = load(manifest, repo, problems)
-        if not isinstance(plugin, dict):
+        if plugin is None:
+            broken.add(folder.name)
             continue
         names[folder.name] = plugin.get("name")
         antigravity = folder / ".antigravity-plugin" / "plugin.json"
         if not antigravity.is_file():
             continue
         other = load(antigravity, repo, problems)
-        if isinstance(other, dict) and other.get("version") != plugin.get("version"):
+        if other is not None and other.get("version") != plugin.get("version"):
             problems.append(
                 f"plugins/{folder.name}: .antigravity-plugin/plugin.json has version "
                 f"{other.get('version')!r}, but .claude-plugin/plugin.json has "
                 f"{plugin.get('version')!r}"
             )
-    return names
+    return names, broken
 
 
-def check_marketplace(repo, names, problems):
+def check_marketplace(repo, names, broken, problems):
     marketplace = load(repo / ".claude-plugin" / "marketplace.json", repo, problems)
-    if not isinstance(marketplace, dict):
+    if marketplace is None:
         return
     for where in version_keys(marketplace, "marketplace.json"):
         problems.append(
             f".claude-plugin/marketplace.json: {where} is set, but installs take each "
             "plugin's version from its own plugin.json"
         )
+    # A relative source is read from metadata.pluginRoot when the marketplace sets one.
+    metadata = marketplace.get("metadata")
+    root = metadata.get("pluginRoot") if isinstance(metadata, dict) else None
+    base = repo / root if isinstance(root, str) else repo
+    plugins = os.path.normpath(repo / "plugins")
     listed = set()
     for i, entry in enumerate(marketplace.get("plugins", [])):
         source = entry.get("source") if isinstance(entry, dict) else None
         if not isinstance(source, str):
             continue  # a plugin from another repository or URL
-        path = (repo / source).resolve()
-        if path.parent != (repo / "plugins").resolve() or path.name not in names:
+        path = os.path.normpath(base / source)
+        folder = os.path.basename(path)
+        if os.path.dirname(path) != plugins or folder not in names.keys() | broken:
             problems.append(
                 f".claude-plugin/marketplace.json: plugins[{i}] has source {source!r}, "
                 "which isn't a plugin folder in plugins/"
             )
             continue
-        listed.add(path.name)
-        if entry.get("name") != names[path.name]:
+        listed.add(folder)
+        if folder in names and entry.get("name") != names[folder]:
             problems.append(
                 f".claude-plugin/marketplace.json: plugins[{i}] is named {entry.get('name')!r}, "
-                f"but plugins/{path.name}/.claude-plugin/plugin.json names it "
-                f"{names[path.name]!r}"
+                f"but plugins/{folder}/.claude-plugin/plugin.json names it {names[folder]!r}"
             )
-    for folder in sorted(set(names) - listed):
+    for folder in sorted(names.keys() - listed):
         problems.append(
             f".claude-plugin/marketplace.json: doesn't list plugins/{folder}"
         )
@@ -102,8 +121,8 @@ def check_marketplace(repo, names, problems):
 def check(repo):
     """Returns the problems found in the repository at repo, one line each."""
     problems = []
-    names = check_plugins(repo, problems)
-    check_marketplace(repo, names, problems)
+    names, broken = check_plugins(repo, problems)
+    check_marketplace(repo, names, broken, problems)
     return problems
 
 
