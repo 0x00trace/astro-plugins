@@ -1,7 +1,7 @@
 ---
 name: track
-description: Use in a repo with a GitHub remote before you start a change, before you open, start, file or finish an issue or PR, and before you say where a project stands. Says which work gets an issue and how to write one, how the repo's issues, milestones and GitHub Projects board work, and how its script moves items, makes sub-issues and posts status updates, so the board stays true as you work. When the repo has no board, it offers /github-tracking:init.
-argument-hint: "[show | file DESCRIPTION | start ISSUE | move ITEM STATUS | sub PARENT ISSUE... | update STATUS [FILE]]"
+description: Use in a repo with a GitHub remote before you start a change, before you open, start, file or finish an issue or PR, and before you say where a project stands. Says which work gets an issue and how to write one, how the repo's issues, milestones and GitHub Projects board work, and how its script moves items, sets their priority, makes sub-issues and posts status updates, so the board stays true as you work. When the repo has no board, it offers /github-tracking:init.
+argument-hint: "[show | file DESCRIPTION | start ISSUE | move ITEM STATUS | priority ITEM PRIORITY | sub PARENT ISSUE... | update STATUS [FILE]]"
 allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *)
 ---
 
@@ -16,6 +16,7 @@ A repo's work on GitHub is its issues, its milestones, and a Projects board link
 ```
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show                    # where the board stands
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 12 "In Progress"   # an issue or PR, by number or URL
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py priority 12 P1         # its priority; a board with no Priority field gets one with P0, P1 and P2
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13         # 11, 12 and 13 become sub-issues of 10
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track FILE    # a status update, its body from FILE or - for stdin
 ```
@@ -28,7 +29,7 @@ Run `show` first in a repo, before you act on the rules below: its first line sa
 
 - Follow the repo's own process for issues, labels, PRs and its board: its CONTRIBUTING, CLAUDE.md, issue forms and the way its maintainers use the board. The rules for issues below are the user's, for their own repos.
 - Change nothing on GitHub that the user didn't ask for: file no issue, make no label, move nothing on the board, and don't offer `/github-tracking:init`. How the board is set up, such as workflows that are off, is its maintainers' choice.
-- When the user asks for a change there, make only that change, by the repo's process. `/github-tracking:track file` files the issue by the repo's issue forms and leaves putting it on the board to the maintainers, unless the user asks for that too. Add `--not-mine` to a `board.py` command the user asked for: without it, `move`, `sub`, `update` and `views` refuse a repo that isn't the user's.
+- When the user asks for a change there, make only that change, by the repo's process. `/github-tracking:track file` files the issue by the repo's issue forms and leaves putting it on the board to the maintainers, unless the user asks for that too. Add `--not-mine` to a `board.py` command the user asked for: without it, `move`, `priority`, `sub`, `update` and `views` refuse a repo that isn't the user's.
 
 ## Run it with an argument
 
@@ -37,9 +38,9 @@ When the first word of the skill's argument is one of these operations, do what 
 | Argument | What to do |
 | --- | --- |
 | `show` | Run `board.py show`, and say where the project stands: what's in progress, what's next, and anything `show` marks as out of step, with the command that fixes each. Words after `show` say what to report on. |
-| `file DESCRIPTION` | Write an issue from the description by the rules below, file it with `gh issue create`, put it on the board at Todo with `board.py move`, and give its URL. Ask first only when the description doesn't say what's wrong or what to change. |
+| `file DESCRIPTION` | Write an issue from the description by the rules below, file it with `gh issue create`, put it on the board at Todo with `board.py move`, give it a priority by the rules below, and give its URL. Ask first only when the description doesn't say what's wrong or what to change. |
 | `start ISSUE` | Read the issue with `gh issue view`, move it to In Progress, and start work on it by the user's own rules for branches and plans. If this session already has an issue in progress, finish it or move it back to Todo first. Leave other issues at In Progress as they are, and don't ask about them: other sessions may be working on them. |
-| `move ITEM STATUS`, `sub PARENT ISSUE...` or `update STATUS [FILE]` | Run that command of `board.py` with the rest of the argument. For `update` with no file, write the body from `show` and the PRs merged since the latest status update. |
+| `move ITEM STATUS`, `priority ITEM PRIORITY`, `sub PARENT ISSUE...` or `update STATUS [FILE]` | Run that command of `board.py` with the rest of the argument. For `update` with no file, write the body from `show` and the PRs merged since the latest status update. |
 
 With no argument, or one whose first word isn't an operation, do what the user asked by the rest of this skill.
 
@@ -48,6 +49,7 @@ With no argument, or one whose first word isn't an operation, do what the user a
 These are the user's rules in every repo of theirs. Where a repo's own rules say otherwise, such as its CLAUDE.md or its issue forms, follow the repo.
 
 - Every change you commit gets an issue, except a trivial fix such as a typo or a one-line change. Move it to In Progress on the board when you start it.
+- When `show` lists the board's `Priorities:`, give each new issue one of them with `board.py priority`. On a board without them, leave priority out unless the user asks for it, since `priority` adds the field.
 - Keep to one issue in progress in a session: finish it, or move it back to Todo, before starting another. Other issues at In Progress may be other sessions' work: leave them alone.
 - Work you find along the way gets its own issue instead of growing the current change, unless it's trivial.
 - A PR's body says `Closes #N` for each issue it finishes.
@@ -66,7 +68,7 @@ Branches, commits, merges and status updates follow the user's own rules and the
 
 ## What GitHub does on its own, and what it doesn't
 
-- A new issue or PR isn't on the board until something adds it, and the API can't turn on a board's auto-add workflow. `move` adds an item that isn't on the board yet, at the status you give.
+- A new issue or PR isn't on the board until something adds it, and the API can't turn on a board's auto-add workflow. `move` and `priority` add an item that isn't on the board yet.
 - A PR whose body says `Closes #N` closes issue N when it merges, and the board shows the PR in the issue's row.
 - The board's Item closed and Pull request merged workflows move an item to Done when it closes or merges. A new board has them on, and `show` lists any that are off. The API can't turn one on: the user switches it on in the board's Workflows settings.
 - The board's Auto-add sub-issues workflow puts the sub-issues `sub` makes on the board. Only an issue can be a parent or a sub-issue, not a PR.
@@ -75,7 +77,7 @@ Branches, commits, merges and status updates follow the user's own rules and the
 
 ## Saying where things stand
 
-`board.py show` prints the board's URL, its open milestones with how many of their issues are closed, every item that isn't done grouped by status, and the latest status update. Answer from it, with `gh pr list` and git, rather than opening issues one by one.
+`board.py show` prints the board's URL, its open milestones with how many of their issues are closed, the options of its Priority field when it has any, every item that isn't done grouped by status, and the latest status update. Answer from it, with `gh pr list` and git, rather than opening issues one by one.
 
 `show` also marks what's out of step:
 

@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -80,8 +81,24 @@ class FakeGh:
         refuse=(),
         permission="ADMIN",
         fork_of=None,
+        priority=None,
+        fillers=0,
+        taken=None,
+        create_error="gh: Name has already been taken",
+        lookup_error=None,
     ):
+        """priority is the board's Priority field: None for none, its option names for a
+        single select, or ("text", name) for a text field with that name."""
         self.permission = permission
+        self.priority = priority
+        # fillers: custom fields before Priority. taken: the options of a Priority field another
+        # run makes just before this one tries to, which then fails with create_error. After
+        # that, lookup_error fails a lookup of the board's fields.
+        self.fillers = fillers
+        self.taken = taken
+        self.create_error = create_error
+        self.lookup_error = lookup_error
+        self.create_failed = False
         self.fork_of = fork_of
         self.boards = [project()] if boards is None else list(boards)
         self.views = (
@@ -101,6 +118,28 @@ class FakeGh:
         self.updates = list(updates)
         self.milestones = list(milestones)
         self.calls = []
+
+    def board_fields(self):
+        fields = [
+            {"__typename": "ProjectV2Field", "name": "Title"},
+            {"__typename": "ProjectV2SingleSelectField", "name": "Status"} | STATUS,
+        ]
+        fields += [
+            {"__typename": "ProjectV2Field", "name": f"Field {n}"}
+            for n in range(self.fillers)
+        ]
+        if self.priority and self.priority[0] == "text":
+            fields.append({"__typename": "ProjectV2Field", "name": self.priority[1]})
+        elif self.priority is not None:
+            fields.append(
+                {
+                    "__typename": "ProjectV2SingleSelectField",
+                    "id": "PRIORITY",
+                    "name": "Priority",
+                    "options": [{"id": f"O-{n}", "name": n} for n in self.priority],
+                }
+            )
+        return fields
 
     def __call__(self, *args, input=None):
         self.calls.append(args)
@@ -164,12 +203,28 @@ class FakeGh:
                     "statusUpdate": {"createdAt": "2026-11-02T01:00:00Z"}
                 }
             }
+        elif "createProjectV2Field" in query:
+            if self.taken is not None:
+                self.priority = self.taken
+                self.create_failed = True
+                raise board.Fail(self.create_error)
+            names = re.findall(r'\{name:"([^"]+)"', query)
+            data = {
+                "createProjectV2Field": {
+                    "projectV2Field": {
+                        "id": "NEW",
+                        "name": "Priority",
+                        "options": [{"id": f"N-{n}", "name": n} for n in names],
+                    }
+                }
+            }
         elif "items(" in query:
             index = 0 if "after" not in vars else int(vars["after"])
             data = {
                 "node": {
                     "workflows": {"nodes": self.workflows},
                     "views": {"nodes": [{"name": v["name"]} for v in self.views]},
+                    "fields": {"nodes": self.board_fields()[: self.first(query)]},
                     "statusUpdates": {"nodes": self.updates},
                     "items": {
                         "nodes": self.pages[index],
@@ -180,9 +235,19 @@ class FakeGh:
                     },
                 }
             }
+        elif "fields(" in query:
+            if self.create_failed and self.lookup_error:
+                raise board.Fail(self.lookup_error)
+            data = {
+                "node": {"fields": {"nodes": self.board_fields()[: self.first(query)]}}
+            }
         else:
             data = {}
         return json.dumps({"data": data})
+
+    @staticmethod
+    def first(query):
+        return int(re.search(r"fields\(first:(\d+)\)", query)[1])
 
     def mutations(self, name):
         return [
@@ -318,6 +383,127 @@ class Move(BoardTest):
             board.Fail, "neither an issue or PR number nor its URL"
         ):
             board.move("o/r", None, "seven", "Todo")
+
+
+class Priority(BoardTest):
+    def test_a_board_with_no_priority_field_gets_one_with_p0_p1_and_p2(self):
+        fake = self.use(FakeGh())
+        code, out, err = self.run_main("priority", "7", "P1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out,
+            "Added a Priority field to Printborn, with P0, P1, P2\n"
+            "#7 is P1 on Printborn\n",
+        )
+        made = fake.query("createProjectV2Field")
+        self.assertRegex(made, r'dataType:SINGLE_SELECT,\s*name:"Priority"')
+        self.assertEqual(
+            re.findall(r'\{name:"(\w+)",color:(\w+),description:"([^"]+)"\}', made),
+            [
+                ("P0", "RED", "Next up"),
+                ("P1", "YELLOW", "After the P0 issues"),
+                ("P2", "GRAY", "Low value for now"),
+            ],
+        )
+        self.assertEqual(
+            fake.mutations("addProjectV2ItemById"), [{"p": "PVT20", "c": "I7"}]
+        )
+        self.assertEqual(
+            fake.mutations("updateProjectV2ItemFieldValue"),
+            [{"p": "PVT20", "i": "ITEM-I7", "f": "NEW", "o": "N-P1"}],
+        )
+
+    def test_uses_the_board_s_priority_field_and_matches_in_any_case(self):
+        fake = self.use(FakeGh(priority=("P0", "P1", "P2")))
+        code, out, err = self.run_main(
+            "priority", "https://github.com/o/r/pull/9", "p2"
+        )
+        self.assertEqual((code, out), (0, "#9 is P2 on Printborn\n"), err)
+        self.assertEqual(fake.mutations("createProjectV2Field"), [])
+        self.assertEqual(
+            fake.mutations("updateProjectV2ItemFieldValue"),
+            [{"p": "PVT20", "i": "ITEM-PR9", "f": "PRIORITY", "o": "O-P2"}],
+        )
+
+    def test_an_unknown_priority_names_the_board_s_and_changes_nothing(self):
+        for priorities, level, why in (
+            (("Urgent", "Later"), "P1", "has no priority 'P1'; it has Urgent, Later"),
+            (
+                None,
+                "P5",
+                "has no Priority field, and the one board.py gives a board has P0, P1, P2, not 'P5'",
+            ),
+        ):
+            with self.subTest(priorities=priorities):
+                fake = self.use(FakeGh(priority=priorities))
+                code, out, err = self.run_main("priority", "7", level)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(f"the board Printborn {why}", err)
+                self.assertEqual(
+                    [c for c in fake.calls if "mutation" in " ".join(c)], []
+                )
+
+    def test_finds_a_priority_field_past_the_first_50_fields(self):
+        # A board can have 50 custom fields on top of its system fields.
+        fake = self.use(FakeGh(priority=("P0", "P1", "P2"), fillers=55))
+        code, out, err = self.run_main("priority", "7", "P0")
+        self.assertEqual((code, out), (0, "#7 is P0 on Printborn\n"), err)
+        self.assertEqual(fake.mutations("createProjectV2Field"), [])
+        self.assertIn("Priorities: P0, P1, P2", board.show("o/r", None))
+
+    def test_uses_the_field_another_run_made_meanwhile(self):
+        # Two sessions filing issues at once can both find no Priority field.
+        fake = self.use(FakeGh(taken=("P0", "P1", "P2")))
+        code, out, err = self.run_main("priority", "7", "P1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out,
+            "Printborn has a Priority field now, with P0, P1, P2\n"
+            "#7 is P1 on Printborn\n",
+        )
+        self.assertEqual(
+            fake.mutations("updateProjectV2ItemFieldValue"),
+            [{"p": "PVT20", "i": "ITEM-I7", "f": "PRIORITY", "o": "O-P1"}],
+        )
+
+    def test_a_field_another_run_made_with_no_options_says_so(self):
+        self.use(FakeGh(taken=()))
+        code, _, err = self.run_main("priority", "7", "P1")
+        self.assertEqual(code, 1)
+        self.assertIn("the board Printborn's Priority field has no options", err)
+
+    def test_a_failed_create_says_why_even_when_the_lookup_after_it_fails(self):
+        self.use(
+            FakeGh(
+                taken=(),
+                create_error="gh: Resource not accessible by integration",
+                lookup_error="gh: secondary rate limit",
+            )
+        )
+        code, _, err = self.run_main("priority", "7", "P1")
+        self.assertEqual(code, 1)
+        self.assertIn("Resource not accessible by integration", err)
+
+    def test_a_priority_field_with_no_options_says_so(self):
+        self.use(FakeGh(priority=()))
+        code, _, err = self.run_main("priority", "7", "P1")
+        self.assertEqual(code, 1)
+        self.assertIn("the board Printborn's Priority field has no options", err)
+        self.assertNotIn("Priorities", board.show("o/r", None))
+
+    def test_a_missing_item_leaves_the_board_without_a_new_field(self):
+        fake = self.use(FakeGh())
+        code, _, err = self.run_main("priority", "40", "P0")
+        self.assertEqual(code, 1)
+        self.assertIn("no issue or PR #40", err)
+        self.assertEqual([c for c in fake.calls if "mutation" in " ".join(c)], [])
+
+    def test_a_priority_field_that_isn_t_a_single_select_is_left_alone(self):
+        fake = self.use(FakeGh(priority=("text", "priority")))
+        code, _, err = self.run_main("priority", "7", "P0")
+        self.assertEqual(code, 1)
+        self.assertIn("Printborn's priority field isn't a single select", err)
+        self.assertEqual([c for c in fake.calls if "mutation" in " ".join(c)], [])
 
 
 class Sub(BoardTest):
@@ -464,6 +650,15 @@ class Show(BoardTest):
             ["Open milestones: none", "No status update yet"],
         )
 
+    def test_lists_the_board_s_priorities_when_it_has_them(self):
+        self.use(FakeGh(priority=("P0", "P1", "P2")))
+        self.assertEqual(
+            board.show("o/r", None).splitlines()[1:],
+            ["Open milestones: none", "Priorities: P0, P1, P2", "No status update yet"],
+        )
+        self.use(FakeGh(priority=("text", "Priority")))
+        self.assertNotIn("Priorities", board.show("o/r", None))
+
     def test_lists_the_views_the_board_lacks(self):
         self.use(FakeGh(views=[view("View 1"), view("Milestones")]))
         self.assertEqual(
@@ -478,6 +673,7 @@ class NotYours(BoardTest):
     WRITES = (
         ["move", "7", "Done"],
         ["sub", "7", "8"],
+        ["priority", "7", "P1"],
         ["update", "on-track", "-"],
         ["views"],
     )
@@ -522,7 +718,9 @@ class NotYours(BoardTest):
                 fake = self.use(FakeGh(permission="READ", views=[]))
                 code, _, err = self.run_main(*argv, stdin="on track")
                 self.assertEqual(code, 1)
-                self.assertIn("o/r belongs to o, and your permission on it is read", err)
+                self.assertIn(
+                    "o/r belongs to o, and your permission on it is read", err
+                )
                 self.assertIn("add --not-mine", err)
                 self.assertEqual(
                     [c for c in fake.calls if "mutation" in " ".join(c)], []
@@ -546,7 +744,9 @@ class NotYours(BoardTest):
         self.assertEqual(fake.mutations("addSubIssue"), [])
 
     def test_show_says_whose_it_is_even_when_it_can_t_pick_a_board(self):
-        self.use(FakeGh(permission="WRITE", boards=[project(20, "A"), project(21, "B")]))
+        self.use(
+            FakeGh(permission="WRITE", boards=[project(20, "A"), project(21, "B")])
+        )
         code, out, err = self.run_main("show")
         self.assertEqual(code, 1)
         self.assertTrue(out.startswith("Not yours: o/r belongs to o"), out)

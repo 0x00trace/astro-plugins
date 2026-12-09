@@ -77,7 +77,7 @@ class BoardSkillsTest(unittest.TestCase):
             name: set(re.findall(r"board\.py (?:--\S+ \S+ )*([a-z]+)", skill(name)[1]))
             for name in BOARD_SKILLS
         }
-        self.assertEqual(named["track"], {"show", "move", "sub", "update"})
+        self.assertEqual(named["track"], {"show", "move", "priority", "sub", "update"})
         self.assertEqual(named["init"], {"show", "views", "move"})
         for command in named["track"] | named["init"]:
             code, _ = help_text(board.main, [command, "--help"])
@@ -113,7 +113,8 @@ class TrackTest(unittest.TestCase):
 
     def test_every_operation_but_file_and_start_is_a_board_py_command(self):
         self.assertEqual(
-            self.operations(), ["show", "file", "start", "move", "sub", "update"]
+            self.operations(),
+            ["show", "file", "start", "move", "priority", "sub", "update"],
         )
         _, out = help_text(board.main, ["--help"])
         commands = set(re.search(r"\{([a-z,]+)\}", out).group(1).split(","))
