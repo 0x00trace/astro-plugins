@@ -4,7 +4,8 @@
 It finds the board linked to the repo and the board's Status field itself, so no repo needs
 to keep a project's ids in its CLAUDE.md. Commands: show where the board stands, move an
 issue or PR to a status (adding it to the board first), make issues sub-issues of another,
-post a status update, and give the board its views. Stdlib only, so any python3 runs it.
+set an issue's or PR's priority, post a status update, and give the board its views. Stdlib
+only, so any python3 runs it.
 """
 
 from __future__ import annotations
@@ -18,6 +19,12 @@ import time
 from collections import defaultdict
 
 UPDATE_STATUSES = ("on-track", "at-risk", "off-track", "complete", "inactive")
+# The Priority field `priority` gives a board that has none: each option's name, color and description.
+PRIORITIES = (
+    ("P0", "RED", "Next up"),
+    ("P1", "YELLOW", "After the P0 issues"),
+    ("P2", "GRAY", "Low value for now"),
+)
 URL = re.compile(r"https://github\.com/([^/]+)/([^/]+)/(?:issues|pull)/(\d+)")
 # The REST version that can create a project's views.
 API_VERSION = "2026-03-10"
@@ -182,33 +189,98 @@ def content(repo: str, ref: str) -> tuple[str, str, int]:
     return found["id"], found["__typename"], number
 
 
+def pick(options: list[dict], name: str) -> dict | None:
+    """The option of a single-select field with that name, in any case."""
+    return next((o for o in options if o["name"].casefold() == name.casefold()), None)
+
+
+def place(board_id: str, node: str, field: str, option: str) -> None:
+    """Put an issue or PR on the board if it isn't there, and set one of its single-select fields."""
+    # Adding an item the board already holds returns the item it has.
+    item = graphql(
+        "mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}",
+        p=board_id,
+        c=node,
+    )["addProjectV2ItemById"]["item"]["id"]
+    graphql(
+        """mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,
+        fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}""",
+        p=board_id,
+        i=item,
+        f=field,
+        o=option,
+    )
+
+
 def move(repo: str, project: int | None, ref: str, status: str) -> str:
     b = board(repo, project)
     options = b["field"]["options"]
-    option = next(
-        (o for o in options if o["name"].casefold() == status.casefold()), None
-    )
+    option = pick(options, status)
     if not option:
         raise Fail(
             f"the board {b['title']} has no status {status!r}; it has "
             + ", ".join(o["name"] for o in options)
         )
     node, _, number = content(repo, ref)
-    # Adding an item the board already holds returns the item it has.
-    item = graphql(
-        "mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}",
-        p=b["id"],
-        c=node,
-    )["addProjectV2ItemById"]["item"]["id"]
-    graphql(
-        """mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,
-        fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}""",
-        p=b["id"],
-        i=item,
-        f=b["field"]["id"],
-        o=option["id"],
-    )
+    place(b["id"], node, b["field"]["id"], option["id"])
     return f"#{number} is {option['name']} on {b['title']}"
+
+
+# A board's fields. field(name:"Priority") would fail on a board that has no such field.
+FIELDS_QUERY = """query($id:ID!){node(id:$id){... on ProjectV2{fields(first:50){nodes{
+  __typename ... on ProjectV2FieldCommon{name} ... on ProjectV2SingleSelectField{id options{id name}}}}}}}"""
+
+
+def priority_field(fields: list[dict]) -> dict | None:
+    """The board's Priority field, by its name in any case, or None when it has none."""
+    return next((f for f in fields if f.get("name", "").casefold() == "priority"), None)
+
+
+def priority(repo: str, project: int | None, ref: str, level: str) -> list[str]:
+    """Set an item's priority, giving the board a Priority field with PRIORITIES if it has none."""
+    b = board(repo, project)
+    fields = graphql(FIELDS_QUERY, id=b["id"])["node"]["fields"]["nodes"]
+    field = priority_field(fields)
+    if field and field["__typename"] != "ProjectV2SingleSelectField":
+        raise Fail(
+            f"the board {b['title']}'s {field['name']} field isn't a single select, "
+            "so board.py can't set it"
+        )
+    names = (
+        [o["name"] for o in field["options"]] if field else [p[0] for p in PRIORITIES]
+    )
+    if not any(n.casefold() == level.casefold() for n in names):
+        if field:
+            raise Fail(
+                f"the board {b['title']} has no priority {level!r}; it has "
+                + ", ".join(names)
+            )
+        raise Fail(
+            f"the board {b['title']} has no Priority field, and the one board.py gives a "
+            f"board has {', '.join(names)}, not {level!r}"
+        )
+    # Find the item before making the field, so a bad one leaves the board as it was.
+    node, _, number = content(repo, ref)
+    said = []
+    if not field:
+        options = ",".join(
+            f"{{name:{json.dumps(name)},color:{color},description:{json.dumps(about)}}}"
+            for name, color, about in PRIORITIES
+        )
+        field = graphql(
+            f"""mutation($p:ID!){{createProjectV2Field(input:{{projectId:$p,dataType:SINGLE_SELECT,
+            name:"Priority",singleSelectOptions:[{options}]}}){{projectV2Field{{
+            ... on ProjectV2SingleSelectField{{id name options{{id name}}}}}}}}}}""",
+            p=b["id"],
+        )["createProjectV2Field"]["projectV2Field"]
+        said.append(
+            f"Added a Priority field to {b['title']}, with "
+            + ", ".join(o["name"] for o in field["options"])
+        )
+    option = pick(field["options"], level)
+    place(b["id"], node, field["id"], option["id"])
+    said.append(f"#{number} is {option['name']} on {b['title']}")
+    return said
 
 
 def sub(repo: str, parent: str, children: list[str]) -> list[str]:
@@ -319,6 +391,7 @@ def views(repo: str, project: int | None) -> list[str]:
 ITEMS = """query($id:ID!,$after:String){node(id:$id){... on ProjectV2{
   workflows(first:20){nodes{name enabled}}
   views(first:50){nodes{name}}
+  fields(first:50){nodes{__typename ... on ProjectV2FieldCommon{name} ... on ProjectV2SingleSelectField{options{name}}}}
   statusUpdates(first:1,orderBy:{field:CREATED_AT,direction:DESC}){nodes{createdAt status body}}
   items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
     status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
@@ -370,6 +443,9 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
             or "none"
         )
     )
+    field = priority_field(page["fields"]["nodes"])
+    if field and field["__typename"] == "ProjectV2SingleSelectField":
+        lines.append("Priorities: " + ", ".join(o["name"] for o in field["options"]))
 
     by_status = defaultdict(list)
     for item in items:
@@ -457,6 +533,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     s.add_argument("parent", help="the parent's number or URL")
     s.add_argument("children", nargs="+", help="each sub-issue's number or URL")
+    pr = commands.add_parser(
+        "priority",
+        parents=[options, writes],
+        help="put an issue or PR on the board, at a priority; a board with no Priority "
+        "field gets one with " + ", ".join(p[0] for p in PRIORITIES),
+    )
+    pr.add_argument("item", help="its number or URL")
+    pr.add_argument("priority", help="one of the board's priorities, such as P1")
     u = commands.add_parser(
         "update", parents=[options, writes], help="post a status update on the board"
     )
@@ -492,6 +576,8 @@ def main(argv: list[str] | None = None) -> int:
             print(show(repo, args.project, theirs))
         elif args.command == "move":
             print(move(repo, args.project, args.item, args.status))
+        elif args.command == "priority":
+            print("\n".join(priority(repo, args.project, args.item, args.priority)))
         elif args.command == "sub":
             print("\n".join(sub(repo, args.parent, args.children)))
         elif args.command == "views":
