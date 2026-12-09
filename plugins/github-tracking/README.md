@@ -27,7 +27,7 @@ The first word after `/github-tracking:track` picks the operation:
 | --- | --- |
 | `show` | Says where the project stands: what's in progress, what's next, and anything out of step on the board, with the command that fixes each. |
 | `file DESCRIPTION` | Writes an issue from the description by the track skill's rules, files it, puts it on the board at Todo and gives you its URL. It asks first only when the description doesn't say what's wrong or what to change. |
-| `start ISSUE` | Reads the issue, moves it to In Progress and starts work on it. If another issue is in progress, it asks whether to move that one back to Todo. |
+| `start ISSUE` | Reads the issue, moves it to In Progress and starts work on it. It leaves other issues at In Progress as they are, since other sessions may be working on them. |
 | `move ITEM STATUS`, `sub PARENT ISSUE...` or `update STATUS [FILE]` | Runs that `board.py` command. `update` with no file has Claude write the status update from the board and the PRs merged since the last one. |
 
 The operation is your request, so Claude doesn't ask again before it changes GitHub. Outside bypass mode, `gh issue create` and `gh label create` still ask for permission, since the skill pre-approves only `board.py`. With no argument, or words that don't start with an operation, Claude does what you asked.
@@ -76,7 +76,7 @@ The track skill tells Claude how the board works and how to change it:
 
 It also carries the author's rules for issues, which hold in every repo unless the repo's own CLAUDE.md or issue forms say otherwise:
 
-- Every change Claude commits gets an issue, except a trivial fix, and the issue moves to In Progress when the work starts. One issue is in progress at a time.
+- Every change Claude commits gets an issue, except a trivial fix, and the issue moves to In Progress when the work starts. Each session keeps to one issue in progress at a time, and leaves other sessions' issues alone.
 - Work Claude finds along the way gets its own issue instead of growing the current change.
 - An issue's title is the commit scope and what to change, in lowercase, and its commit type is a label. Its body has Problem, Goal and Acceptance criteria, so someone who wasn't in the conversation can start on it.
 - A PR's body says `Closes #N` for each issue it finishes, and each criterion is ticked before the PR merges.

@@ -38,7 +38,7 @@ When the first word of the skill's argument is one of these operations, do what 
 | --- | --- |
 | `show` | Run `board.py show`, and say where the project stands: what's in progress, what's next, and anything `show` marks as out of step, with the command that fixes each. Words after `show` say what to report on. |
 | `file DESCRIPTION` | Write an issue from the description by the rules below, file it with `gh issue create`, put it on the board at Todo with `board.py move`, and give its URL. Ask first only when the description doesn't say what's wrong or what to change. |
-| `start ISSUE` | Read the issue with `gh issue view`, move it to In Progress, and start work on it by the user's own rules for branches and plans. If another issue is in progress, ask whether to move that one back to Todo first. |
+| `start ISSUE` | Read the issue with `gh issue view`, move it to In Progress, and start work on it by the user's own rules for branches and plans. Leave any other issue at In Progress as it is, and don't ask about it: another session may be working on it. |
 | `move ITEM STATUS`, `sub PARENT ISSUE...` or `update STATUS [FILE]` | Run that command of `board.py` with the rest of the argument. For `update` with no file, write the body from `show` and the PRs merged since the latest status update. |
 
 With no argument, or one whose first word isn't an operation, do what the user asked by the rest of this skill.
@@ -48,7 +48,7 @@ With no argument, or one whose first word isn't an operation, do what the user a
 These are the user's rules in every repo of theirs. Where a repo's own rules say otherwise, such as its CLAUDE.md or its issue forms, follow the repo.
 
 - Every change you commit gets an issue, except a trivial fix such as a typo or a one-line change. Move it to In Progress on the board when you start it.
-- Keep one issue in progress at a time: finish it, or move it back to Todo, before starting another.
+- Keep to one issue in progress in a session: finish it, or move it back to Todo, before starting another. Other issues at In Progress may be other sessions' work: leave them alone.
 - Work you find along the way gets its own issue instead of growing the current change, unless it's trivial.
 - A PR's body says `Closes #N` for each issue it finishes.
 - Write each issue so someone who wasn't in the conversation can start on it:
