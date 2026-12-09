@@ -1,11 +1,14 @@
-"""Checks the plugin manifests for the mistakes that REVIEW.md lists.
+"""Checks what claude plugin validate doesn't: the manifest rules in REVIEW.md.
 
 - A plugin's .antigravity-plugin/plugin.json, when it has one, gives the same version as its
   .claude-plugin/plugin.json.
 - .claude-plugin/marketplace.json has no version: installs take each plugin's version from its
   own plugin.json.
-- .claude-plugin/marketplace.json lists every folder in plugins/, each local source it names is a
-  plugin folder, and each entry has the name in that folder's plugin.json.
+- .claude-plugin/marketplace.json lists each plugin in plugins/ once, by the name in its
+  plugin.json.
+
+Where an entry's source points is left to claude plugin validate, which reads it as Claude Code
+does.
 
 Usage: python3 .github/scripts/check_manifests.py [REPO]
 
@@ -14,7 +17,6 @@ standard library, like the plugins' own scripts.
 """
 
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -48,30 +50,18 @@ def version_keys(value, where):
 
 
 def check_plugins(repo, problems):
-    """Checks each folder in plugins/.
-
-    Returns {folder: the name in its plugin.json}, and the set of folders whose plugin.json
-    is missing or broken, which already have a problem of their own.
-    """
-    names, broken = {}, set()
+    """Checks each folder in plugins/, and returns {folder: the name in its plugin.json}."""
+    names = {}
     if not (repo / "plugins").is_dir():
         problems.append("plugins: isn't a folder")
-        return names, broken
+        return names
     for folder in sorted(p for p in (repo / "plugins").iterdir() if p.is_dir()):
-        if folder.is_symlink():
-            problems.append(
-                f"plugins/{folder.name}: is a symbolic link, and Claude Code won't install from one"
-            )
-            broken.add(folder.name)
-            continue
         manifest = folder / ".claude-plugin" / "plugin.json"
         if not manifest.is_file():
             problems.append(f"plugins/{folder.name}: has no .claude-plugin/plugin.json")
-            broken.add(folder.name)
             continue
         plugin = load(manifest, repo, problems)
         if plugin is None:
-            broken.add(folder.name)
             continue
         names[folder.name] = plugin.get("name")
         antigravity = folder / ".antigravity-plugin" / "plugin.json"
@@ -84,10 +74,10 @@ def check_plugins(repo, problems):
                 f"{other.get('version')!r}, but .claude-plugin/plugin.json has "
                 f"{plugin.get('version')!r}"
             )
-    return names, broken
+    return names
 
 
-def check_marketplace(repo, names, broken, problems):
+def check_marketplace(repo, names, problems):
     marketplace = load(repo / MARKETPLACE, repo, problems)
     if marketplace is None:
         return
@@ -96,55 +86,25 @@ def check_marketplace(repo, names, broken, problems):
             f"{MARKETPLACE}: {where} is set, but installs take each plugin's version from "
             "its own plugin.json"
         )
-    metadata = marketplace.get("metadata")
-    root = metadata.get("pluginRoot") if isinstance(metadata, dict) else None
-    if root is not None and not isinstance(root, str):
-        problems.append(f"{MARKETPLACE}: metadata.pluginRoot isn't a string")
-        root = None
     entries = marketplace.get("plugins", [])
     if not isinstance(entries, list):
         problems.append(f"{MARKETPLACE}: plugins isn't a list")
         return
-    plugins = os.path.normpath(repo / "plugins")
-    listed = set()
-    for i, entry in enumerate(entries):
-        source = entry.get("source") if isinstance(entry, dict) else None
-        if not isinstance(source, str):
-            continue  # a plugin from another repository or URL
-        # As Claude Code reads them: a "./" source from the marketplace's root, and a bare
-        # name from metadata.pluginRoot, which a bare name needs.
-        if source.startswith("./"):
-            path = os.path.normpath(repo / source)
-        elif root is not None:
-            path = os.path.normpath(repo / root / source)
-        else:
+    listed = [entry.get("name") for entry in entries if isinstance(entry, dict)]
+    for name in sorted({n for n in listed if listed.count(n) > 1}, key=str):
+        problems.append(f"{MARKETPLACE}: lists {name} more than once")
+    for folder, name in names.items():
+        if name not in listed:
             problems.append(
-                f"{MARKETPLACE}: plugins[{i}] has source {source!r}, a bare name, but sets "
-                "no metadata.pluginRoot"
+                f"{MARKETPLACE}: doesn't list plugins/{folder}, which plugin.json names {name!r}"
             )
-            continue
-        folder = os.path.basename(path)
-        if os.path.dirname(path) != plugins or folder not in names.keys() | broken:
-            problems.append(
-                f"{MARKETPLACE}: plugins[{i}] has source {source!r}, which isn't a plugin "
-                "folder in plugins/"
-            )
-            continue
-        listed.add(folder)
-        if folder in names and entry.get("name") != names[folder]:
-            problems.append(
-                f"{MARKETPLACE}: plugins[{i}] is named {entry.get('name')!r}, but "
-                f"plugins/{folder}/.claude-plugin/plugin.json names it {names[folder]!r}"
-            )
-    for folder in sorted(names.keys() - listed):
-        problems.append(f"{MARKETPLACE}: doesn't list plugins/{folder}")
 
 
 def check(repo):
     """Returns the problems found in the repository at repo, one line each."""
     problems = []
-    names, broken = check_plugins(repo, problems)
-    check_marketplace(repo, names, broken, problems)
+    names = check_plugins(repo, problems)
+    check_marketplace(repo, names, problems)
     return problems
 
 
