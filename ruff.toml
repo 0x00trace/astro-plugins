@@ -1,2 +1,4 @@
 # Skill scripts and their tests must run on Python 3.11+.
 target-version = "py311"
+# The eval fixtures keep their planted bugs and their style as they are (see CLAUDE.md).
+extend-exclude = ["plugins/*/evals/fixtures"]
