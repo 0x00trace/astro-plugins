@@ -1,0 +1,173 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Raise these on purpose, in a pull request of their own: a newer Claude Code can add
+  # validator warnings, and a newer ruff can add lint rules.
+  CLAUDE_CODE_VERSION: 2.1.341
+  RUFF_VERSION: 0.17.6
+
+jobs:
+  python:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11 is the oldest Python the skills' scripts must run on (see CLAUDE.md).
+        python: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      # codex-review's tests run its render.js.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+
+      - name: Compile every script
+        run: python -m compileall -q -x '/evals/fixtures/' plugins .github/scripts
+
+      - name: Test the CI scripts
+        run: python -m unittest discover -s .github/scripts
+
+      # One plugin at a time, as CLAUDE.md says: a discover over all of plugins/ would also
+      # find the eval fixtures' tests, some of which fail on purpose.
+      - name: Run each plugin's tests
+        run: |
+          ran=0
+          failed=()
+          for tests in plugins/*/tests; do
+            compgen -G "$tests/test*.py" > /dev/null || continue
+            plugin=$(basename "$(dirname "$tests")")
+            echo "::group::$plugin"
+            python -m unittest discover -s "$tests" || failed+=("$plugin")
+            echo "::endgroup::"
+            ran=$((ran + 1))
+          done
+          if (( ran == 0 )); then
+            echo "::error::Found no plugin tests."
+            exit 1
+          fi
+          if (( ${#failed[@]} )); then
+            echo "::error::Python tests failed in: ${failed[*]}"
+            exit 1
+          fi
+          echo "The Python tests of $ran plugins passed."
+
+  plugins:
+    name: Plugins
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DISABLE_AUTOUPDATER: "1"
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+
+      - name: Check the manifests
+        run: python3 .github/scripts/check_manifests.py
+
+      - name: Install Claude Code
+        id: install
+        if: ${{ !cancelled() }}
+        run: |
+          npm install --global "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+          claude --version
+
+      - name: Validate the marketplace and each plugin
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          failed=()
+          for dir in . plugins/*/; do
+            dir=${dir%/}
+            echo "::group::$dir"
+            claude plugin validate --strict "$dir" < /dev/null || failed+=("$dir")
+            echo "::endgroup::"
+          done
+          if (( ${#failed[@]} )); then
+            echo "::error::Validation failed for: ${failed[*]}"
+            exit 1
+          fi
+
+      - name: Run each plugin's TypeScript tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          find plugins -path '*/evals' -prune -o -type f \( -name '*.test.ts' -o -name '*.test.tsx' \) -print \
+            | cut -d/ -f2 | sort -u > "$RUNNER_TEMP/ts-plugins"
+          if [[ ! -s "$RUNNER_TEMP/ts-plugins" ]]; then
+            echo "::error::Found no TypeScript tests."
+            exit 1
+          fi
+          failed=()
+          while read -r plugin; do
+            echo "::group::$plugin"
+            claude plugin test "plugins/$plugin" < /dev/null || failed+=("$plugin")
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/ts-plugins"
+          if (( ${#failed[@]} )); then
+            echo "::error::TypeScript tests failed in: ${failed[*]}"
+            exit 1
+          fi
+
+  ruff:
+    name: Ruff
+    # Only the files a pull request changes, as the PostToolUse hook in .claude/settings.json
+    # checks each file Claude edits. Other files don't all pass yet (#206).
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The pull_request checkout is GitHub's merge of the pull request into its base branch,
+      # so its first parent is the base, and the diff between them is the pull request's.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Check the Python files this pull request changes
+        run: |
+          git diff --name-only --diff-filter=d HEAD^1 HEAD -- '*.py' ':(exclude)plugins/*/evals/fixtures/*' \
+            > "$RUNNER_TEMP/changed"
+          mapfile -t files < "$RUNNER_TEMP/changed"
+          if (( ${#files[@]} == 0 )); then
+            echo "This pull request changes no Python files."
+            exit 0
+          fi
+          printf '%s\n' "${files[@]}"
+          status=0
+          uvx "ruff@$RUFF_VERSION" format --check -- "${files[@]}" || status=1
+          uvx "ruff@$RUFF_VERSION" check -- "${files[@]}" || status=1
+          exit "$status"

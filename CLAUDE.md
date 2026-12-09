@@ -2,9 +2,10 @@
 
 ## Checking a change
 
-- Python tests (bug-hunt, codex-review, github-tracking, long-run, memory, plain-english, project-md): `python3 -m unittest discover -s plugins/<name>/tests`. To run one file, use `python3 plugins/<name>/tests/<file>.py`: the tests folders aren't packages, so a dotted module path fails.
-- TypeScript tests (global-memory, long-run, plain-english, project-md): `claude plugin test plugins/<name>`. Validate every plugin with `claude plugin validate plugins/<name>`, and plugins with `.antigravity-plugin/plugin.json` with `agy plugin validate --strict plugins/<name>`.
+- Python tests (bug-hunt, codex-review, github-tracking, long-run, memory, plain-english, project-md, trio): `python3 -m unittest discover -s plugins/<name>/tests`. To run one file, use `python3 plugins/<name>/tests/<file>.py`: the tests folders aren't packages, so a dotted module path fails.
+- TypeScript tests (global-memory, long-run, plain-english, project-md): `claude plugin test plugins/<name>`. Validate every plugin with `claude plugin validate --strict plugins/<name>` and the marketplace with `claude plugin validate --strict .`, and plugins with `.antigravity-plugin/plugin.json` with `agy plugin validate --strict plugins/<name>`.
 - Don't run `unittest discover` over all of `plugins/`: it also finds the eval fixtures' tests, and some fail on purpose.
+- CI (`.github/workflows/ci.yml`) runs these on every pull request, except `agy plugin validate`, which needs Antigravity. It also runs `.github/scripts/check_manifests.py`, and ruff on the Python files a pull request changes. Raise its pinned Claude Code and ruff versions on purpose, in a pull request of their own.
 - Check what a skill does by running it, with the try-plugin skill or the plugin's evals. Unit tests cover only the scripts a skill ships.
 - Run `claude plugin eval` only when asked: plain-english's suite costs about $10 to $20 a run. The README of each plugin with evals gives the command.
 
