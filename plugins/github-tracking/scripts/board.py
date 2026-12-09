@@ -166,6 +166,7 @@ def board(repo: str, number: int | None) -> dict:
             f"{repo} has several boards: {listed}. Say which with --project NUMBER"
         )
     b = boards[0]
+    # By its exact name, as GitHub matches show's fieldValueByName(name:"Status").
     b["field"] = next(
         (
             f
