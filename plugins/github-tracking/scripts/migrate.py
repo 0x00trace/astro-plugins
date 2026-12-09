@@ -318,6 +318,7 @@ class GitHub:
             title,
             "--format",
             "json",
+            once=True,
         )
         number = json.loads(made)["number"]
         self.link_project(number)
@@ -327,6 +328,8 @@ class GitHub:
         return gb.views(self.repo, self.project)
 
     def post(self, path: str, payload: dict, method: str = "POST") -> dict:
+        # A POST makes something new, which a second one would make again. A PATCH sets
+        # what's there, so it can be made again.
         return json.loads(
             gb.gh(
                 "api",
@@ -336,6 +339,7 @@ class GitHub:
                 "--input",
                 "-",
                 input=json.dumps(payload),
+                once=method == "POST",
             )
         )
 
@@ -1039,6 +1043,13 @@ def main(argv: list[str] | None = None, github=None) -> int:
         if p.notes:
             print("For you to look at:")
             print("\n".join(f"  - {x}" for x in p.notes))
+    except gb.Unsure as problem:
+        # A run finds what an earlier one made, such as an issue by its marker, and makes only the rest.
+        print(
+            f"migrate.py: {problem}. Run migrate.py run again, which makes only what's missing",
+            file=sys.stderr,
+        )
+        return 1
     except Fail as problem:
         print(f"migrate.py: {problem}", file=sys.stderr)
         return 1

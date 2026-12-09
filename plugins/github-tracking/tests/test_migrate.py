@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path, PurePosixPath
+from unittest import mock
 
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "scripts"))
@@ -629,6 +630,51 @@ class ParseTest(unittest.TestCase):
             migrate.relink(text, old, new, URL, {}, True),
             "[b](../b.md) [c](../../src/c.py#L2) [d](https://x/y) [e](#top)",
         )
+
+
+class GatewayTest(unittest.TestCase):
+    """GitHub can answer a call with a gateway error (HTTP 502) after it made the change."""
+
+    def test_what_a_second_call_would_make_again_is_asked_for_once(self):
+        gh = migrate.GitHub("me/game", None)
+        for what, make in (
+            ("issue", lambda: gh.create_issue("t", "b", [], None)),
+            ("milestone", lambda: gh.create_milestone("Slice 1", "")),
+            ("label", lambda: gh.create_label("bug")),
+            ("project", lambda: gh.create_project("game")),
+        ):
+            with self.subTest(what):
+                calls = []
+
+                def run(args, calls=calls, **_):
+                    calls.append(args)
+                    return subprocess.CompletedProcess(
+                        args, 1, "", "gh: HTTP 502: Bad Gateway"
+                    )
+
+                with (
+                    mock.patch.object(board.subprocess, "run", run),
+                    mock.patch.object(board.time, "sleep"),
+                    self.assertRaisesRegex(board.Fail, "may have made"),
+                ):
+                    make()
+                self.assertEqual(len(calls), 1)
+
+    def test_run_says_to_run_it_again(self):
+        gh = migrate.GitHub("me/game", None)
+
+        def fail():
+            raise board.Unsure("gh: HTTP 502: Bad Gateway")
+
+        with mock.patch.object(migrate, "make_plan") as plan:
+            plan.return_value = migrate.Plan(Path("."), gh, None, actions=[("x", fail)])
+            err = io.StringIO()
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(err),
+            ):
+                self.assertEqual(migrate.main(["run"], github=gh), 1)
+        self.assertIn("migrate.py run again", err.getvalue())
 
 
 if __name__ == "__main__":
