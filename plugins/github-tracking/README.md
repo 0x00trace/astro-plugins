@@ -27,7 +27,7 @@ The first word after `/github-tracking:track` picks the operation:
 | --- | --- |
 | `show` | Says where the project stands: what's in progress, what's next, and anything out of step on the board, with the command that fixes each. |
 | `file DESCRIPTION` | Writes an issue from the description by the track skill's rules, files it, puts it on the board at Todo and gives you its URL. It asks first only when the description doesn't say what's wrong or what to change. |
-| `start ISSUE` | Reads the issue, moves it to In Progress and starts work on it. It leaves other issues at In Progress as they are, since other sessions may be working on them. |
+| `start ISSUE` | Reads the issue, moves it to In Progress and starts work on it. If the session already has an issue in progress, Claude finishes it or moves it back to Todo first. Other issues at In Progress are left as they are, since other sessions may be working on them. |
 | `move ITEM STATUS`, `sub PARENT ISSUE...` or `update STATUS [FILE]` | Runs that `board.py` command. `update` with no file has Claude write the status update from the board and the PRs merged since the last one. |
 
 The operation is your request, so Claude doesn't ask again before it changes GitHub. Outside bypass mode, `gh issue create` and `gh label create` still ask for permission, since the skill pre-approves only `board.py`. With no argument, or words that don't start with an operation, Claude does what you asked.
