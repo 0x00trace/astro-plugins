@@ -103,7 +103,7 @@ To try a change in a real session, start Claude Code with the plugin loaded from
 claude --plugin-dir plugins/<name>
 ```
 
-Evals run real sessions, and a full run of a plugin's suite can cost several dollars. Run them only on purpose. Each plugin with evals gives the command in its README.
+Evals run real sessions and cost money: a full run of plain-english's suite costs about $10 to $20. Run them only on purpose. Each plugin with evals gives the command in its README.
 
 CI runs on every pull request and every push to `main`. It runs the Python tests on Python 3.11 and 3.14, the TypeScript tests, `claude plugin validate --strict`, the manifest check, and ruff on the Python files the pull request changes. See [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
