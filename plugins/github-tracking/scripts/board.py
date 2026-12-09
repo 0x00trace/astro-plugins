@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Make the GitHub Projects calls that keep a repo's board true, through the gh CLI.
 
-It finds the board linked to the repo and the board's Status field itself, so no repo needs
-to keep a project's ids in its CLAUDE.md. Commands: show where the board stands, move an
+It finds the board linked to the repo and the board's Status and Priority fields itself, so no
+repo needs to keep a project's ids in its CLAUDE.md. Commands: show where the board stands, move an
 issue or PR to a status (adding it to the board first), make issues sub-issues of another,
 set an issue's or PR's priority, post a status update, and give the board its views. Stdlib
 only, so any python3 runs it.
@@ -226,8 +226,9 @@ def move(repo: str, project: int | None, ref: str, status: str) -> str:
     return f"#{number} is {option['name']} on {b['title']}"
 
 
-# A board's fields. field(name:"Priority") would fail on a board that has no such field.
-FIELDS_QUERY = """query($id:ID!){node(id:$id){... on ProjectV2{fields(first:50){nodes{
+# A board's fields: up to 50 custom ones on top of its system fields. field(name:"Priority")
+# would fail on a board that has no such field.
+FIELDS_QUERY = """query($id:ID!){node(id:$id){... on ProjectV2{fields(first:100){nodes{
   __typename ... on ProjectV2FieldCommon{name} ... on ProjectV2SingleSelectField{id options{id name}}}}}}}"""
 
 
@@ -236,9 +237,8 @@ def priority_field(fields: list[dict]) -> dict | None:
     return next((f for f in fields if f.get("name", "").casefold() == "priority"), None)
 
 
-def priority(repo: str, project: int | None, ref: str, level: str) -> list[str]:
-    """Set an item's priority, giving the board a Priority field with PRIORITIES if it has none."""
-    b = board(repo, project)
+def board_priority(b: dict) -> dict | None:
+    """The board's Priority field, or None when it has none. Fails on one that isn't a single select."""
     fields = graphql(FIELDS_QUERY, id=b["id"])["node"]["fields"]["nodes"]
     field = priority_field(fields)
     if field and field["__typename"] != "ProjectV2SingleSelectField":
@@ -246,6 +246,22 @@ def priority(repo: str, project: int | None, ref: str, level: str) -> list[str]:
             f"the board {b['title']}'s {field['name']} field isn't a single select, "
             "so board.py can't set it"
         )
+    return field
+
+
+def no_options(b: dict, field: dict) -> Fail:
+    return Fail(
+        f"the board {b['title']}'s {field['name']} field has no options; "
+        "add them on the board first"
+    )
+
+
+def priority(repo: str, project: int | None, ref: str, level: str) -> list[str]:
+    """Set an item's priority, giving the board a Priority field with PRIORITIES if it has none."""
+    b = board(repo, project)
+    field = board_priority(b)
+    if field and not field["options"]:
+        raise no_options(b, field)
     names = (
         [o["name"] for o in field["options"]] if field else [p[0] for p in PRIORITIES]
     )
@@ -267,17 +283,33 @@ def priority(repo: str, project: int | None, ref: str, level: str) -> list[str]:
             f"{{name:{json.dumps(name)},color:{color},description:{json.dumps(about)}}}"
             for name, color, about in PRIORITIES
         )
-        field = graphql(
-            f"""mutation($p:ID!){{createProjectV2Field(input:{{projectId:$p,dataType:SINGLE_SELECT,
-            name:"Priority",singleSelectOptions:[{options}]}}){{projectV2Field{{
-            ... on ProjectV2SingleSelectField{{id name options{{id name}}}}}}}}}}""",
-            p=b["id"],
-        )["createProjectV2Field"]["projectV2Field"]
-        said.append(
-            f"Added a Priority field to {b['title']}, with "
+        try:
+            field = graphql(
+                f"""mutation($p:ID!){{createProjectV2Field(input:{{projectId:$p,dataType:SINGLE_SELECT,
+                name:"Priority",singleSelectOptions:[{options}]}}){{projectV2Field{{
+                ... on ProjectV2SingleSelectField{{id name options{{id name}}}}}}}}}}""",
+                p=b["id"],
+            )["createProjectV2Field"]["projectV2Field"]
+            said.append(f"Added a Priority field to {b['title']}, with ")
+        except Fail as failed:
+            # Another run, such as a second session filing an issue, may have made it meanwhile,
+            # or a retried call made it before the retry failed. If not, say why the create failed.
+            try:
+                field = board_priority(b)
+            except Fail:
+                raise failed from None
+            if not field:
+                raise
+            if not field["options"]:
+                raise no_options(b, field) from None
+            said.append(f"{b['title']} has a Priority field now, with ")
+        said[-1] += ", ".join(o["name"] for o in field["options"])
+    option = pick(field["options"], level)
+    if not option:
+        raise Fail(
+            f"the board {b['title']} has no priority {level!r}; it has "
             + ", ".join(o["name"] for o in field["options"])
         )
-    option = pick(field["options"], level)
     place(b["id"], node, field["id"], option["id"])
     said.append(f"#{number} is {option['name']} on {b['title']}")
     return said
@@ -391,7 +423,7 @@ def views(repo: str, project: int | None) -> list[str]:
 ITEMS = """query($id:ID!,$after:String){node(id:$id){... on ProjectV2{
   workflows(first:20){nodes{name enabled}}
   views(first:50){nodes{name}}
-  fields(first:50){nodes{__typename ... on ProjectV2FieldCommon{name} ... on ProjectV2SingleSelectField{options{name}}}}
+  fields(first:100){nodes{__typename ... on ProjectV2FieldCommon{name} ... on ProjectV2SingleSelectField{options{name}}}}
   statusUpdates(first:1,orderBy:{field:CREATED_AT,direction:DESC}){nodes{createdAt status body}}
   items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
     status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
@@ -444,7 +476,11 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         )
     )
     field = priority_field(page["fields"]["nodes"])
-    if field and field["__typename"] == "ProjectV2SingleSelectField":
+    if (
+        field
+        and field["__typename"] == "ProjectV2SingleSelectField"
+        and field["options"]
+    ):
         lines.append("Priorities: " + ", ".join(o["name"] for o in field["options"]))
 
     by_status = defaultdict(list)
@@ -514,7 +550,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser(
         "show",
         parents=[options],
-        help="the board's open milestones, items not done and latest status update",
+        help="the board's open milestones, priorities, items not done and latest status update",
     )
     m = commands.add_parser(
         "move",
