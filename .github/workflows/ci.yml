@@ -143,34 +143,22 @@ jobs:
 
   ruff:
     name: Ruff
-    # Only the files a pull request changes, as the PostToolUse hook in .claude/settings.json
-    # checks each file Claude edits. Other files don't all pass yet (#206).
-    if: github.event_name == 'pull_request'
+    # Every Python file but the eval fixtures, which ruff.toml leaves out. The PostToolUse hook in
+    # .claude/settings.json runs the same checks on each Python file Claude edits.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      # The pull_request checkout is GitHub's merge of the pull request into its base branch,
-      # so its first parent is the base, and the diff between them is the pull request's.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
           persist-credentials: false
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
 
-      - name: Check the Python files this pull request changes
+      - name: Check every Python file
         run: |
-          git diff -z --name-only --diff-filter=d HEAD^1 HEAD -- '*.py' ':(exclude)plugins/*/evals/fixtures/*' \
-            > "$RUNNER_TEMP/changed"
-          mapfile -d '' -t files < "$RUNNER_TEMP/changed"
-          if (( ${#files[@]} == 0 )); then
-            echo "This pull request changes no Python files."
-            exit 0
-          fi
-          printf '%s\n' "${files[@]}"
           status=0
-          uvx "ruff@$RUFF_VERSION" format --check -- "${files[@]}" || status=1
-          uvx "ruff@$RUFF_VERSION" check -- "${files[@]}" || status=1
+          uvx "ruff@$RUFF_VERSION" format --check . || status=1
+          uvx "ruff@$RUFF_VERSION" check . || status=1
           exit "$status"
