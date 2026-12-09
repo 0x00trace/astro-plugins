@@ -441,7 +441,9 @@ def main(argv: list[str] | None = None) -> int:
         help="the board's open milestones, items not done and latest status update",
     )
     m = commands.add_parser(
-        "move", parents=[options, writes], help="put an issue or PR on the board, at a status"
+        "move",
+        parents=[options, writes],
+        help="put an issue or PR on the board, at a status",
     )
     m.add_argument("item", help="its number or URL")
     m.add_argument(
@@ -449,7 +451,9 @@ def main(argv: list[str] | None = None) -> int:
         help="one of the board's statuses, such as Todo, 'In Progress' or Done",
     )
     s = commands.add_parser(
-        "sub", parents=[options, writes], help="make issues sub-issues of a parent issue"
+        "sub",
+        parents=[options, writes],
+        help="make issues sub-issues of a parent issue",
     )
     s.add_argument("parent", help="the parent's number or URL")
     s.add_argument("children", nargs="+", help="each sub-issue's number or URL")
@@ -472,7 +476,9 @@ def main(argv: list[str] | None = None) -> int:
         # sub changes the issues it links, which a URL can put in another repo than this one.
         changed = [repo]
         if args.command == "sub":
-            changed = sorted({repo_of(repo, ref) for ref in (args.parent, *args.children)})
+            changed = sorted(
+                {repo_of(repo, ref) for ref in (args.parent, *args.children)}
+            )
         theirs = next(filter(None, map(not_mine, changed)), None)
         if theirs and args.command != "show" and not args.not_mine:
             raise Fail(

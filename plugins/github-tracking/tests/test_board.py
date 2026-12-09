@@ -522,7 +522,9 @@ class NotYours(BoardTest):
                 fake = self.use(FakeGh(permission="READ", views=[]))
                 code, _, err = self.run_main(*argv, stdin="on track")
                 self.assertEqual(code, 1)
-                self.assertIn("o/r belongs to o, and your permission on it is read", err)
+                self.assertIn(
+                    "o/r belongs to o, and your permission on it is read", err
+                )
                 self.assertIn("add --not-mine", err)
                 self.assertEqual(
                     [c for c in fake.calls if "mutation" in " ".join(c)], []
@@ -546,7 +548,9 @@ class NotYours(BoardTest):
         self.assertEqual(fake.mutations("addSubIssue"), [])
 
     def test_show_says_whose_it_is_even_when_it_can_t_pick_a_board(self):
-        self.use(FakeGh(permission="WRITE", boards=[project(20, "A"), project(21, "B")]))
+        self.use(
+            FakeGh(permission="WRITE", boards=[project(20, "A"), project(21, "B")])
+        )
         code, out, err = self.run_main("show")
         self.assertEqual(code, 1)
         self.assertTrue(out.startswith("Not yours: o/r belongs to o"), out)
