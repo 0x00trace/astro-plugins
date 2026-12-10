@@ -439,15 +439,18 @@ def board_views(b: dict) -> list[dict]:
     return graphql(VIEWS_QUERY, id=b["id"])["node"]["views"]["nodes"]
 
 
-def views(repo: str, project: int | None) -> list[str]:
-    """Add the VIEWS the board lacks, then drop an untouched View 1 so the board opens on Open work."""
+def views(repo: str, project: int | None, said: list[str] | None = None) -> list[str]:
+    """Add the VIEWS the board lacks, then drop an untouched View 1 so the board opens on Open work.
+
+    said, when given, gets each change as it's made, so a caller can say what was done even when a
+    later view fails."""
     b = board(repo, project)
     found = graphql(VIEWS_QUERY, id=b["id"])["node"]
     ids = {f["name"]: f["databaseId"] for f in found["fields"]["nodes"] if "name" in f}
     have = {v["name"] for v in found["views"]["nodes"]}
     owner = found["owner"]
     path = f"{'users' if owner['__typename'] == 'User' else 'orgs'}/{owner['login']}/projectsV2/{b['number']}/views"
-    said = []
+    said = [] if said is None else said
     for view in VIEWS:
         if view["name"] in have:
             continue
@@ -702,12 +705,18 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "sub":
             print("\n".join(sub(repo, args.parent, args.children)))
         elif args.command == "views":
+            said = []
             try:
-                print("\n".join(views(repo, args.project)))
-            except Unsure as unsure:
-                raise Fail(
-                    f"{unsure}. Run board.py views again, which adds only the views the board lacks"
-                ) from None
+                print("\n".join(views(repo, args.project, said)))
+            except Fail as failed:
+                # What it added before it stopped, so the user knows the board has those now.
+                if said:
+                    print("\n".join(said), flush=True)
+                if isinstance(failed, Unsure):
+                    raise Fail(
+                        f"{failed}. Run board.py views again, which adds only the views the board lacks"
+                    ) from None
+                raise
         else:
             if args.file == "-":
                 body = sys.stdin.read()

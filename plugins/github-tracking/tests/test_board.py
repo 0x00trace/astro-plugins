@@ -132,7 +132,8 @@ class FakeGh:
         # gateway: the calls that fail with a gateway error the first time, after they make
         # their change. A mutation by its name, or "POST views" for making a view.
         self.gateway, self.gatewayed = set(gateway), set()
-        # lost: the calls that fail with a gateway error before GitHub makes their change.
+        # lost: the calls that fail with a gateway error before GitHub makes their change. "POST
+        # views" for every view, or "POST " and its name for one.
         self.lost = set(lost)
         self.gateway_error = gateway_error
         self.parents = {}
@@ -190,7 +191,7 @@ class FakeGh:
             body = json.loads(input)
             if body["name"] in self.refuse:
                 raise board.Fail("gh: Field validation errors (HTTP 400)")
-            if "POST views" in self.lost:
+            if {"POST views", f"POST {body['name']}"} & self.lost:
                 raise board.Fail(self.gateway_error)
             self.posted.append(
                 (args[args.index("--input") - 1], args[args.index("-H") + 1], body)
@@ -941,11 +942,21 @@ class Views(BoardTest):
         self.assertEqual(milestones["visible_fields"], [1, 3, 4, 5, 10])
         self.assertNotIn("group_by", milestones)
 
+    def test_a_view_refused_partway_still_says_which_it_added(self):
+        fake = self.use(FakeGh(views=[view("View 1")], refuse=("Milestones",)))
+        code, out, err = self.run_main("views")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            out, "Added Open work: https://github.com/users/o/projects/20/views/2\n"
+        )
+        self.assertIn("board.py: gh: Field validation errors", err)
+        self.assertEqual([p[2]["name"] for p in fake.posted], ["Open work"])
+
     def test_a_refused_view_keeps_view_1(self):
         # Dropping View 1 before every view is added could leave the board with no view of its work.
         fake = self.use(FakeGh(views=[view("View 1")], refuse=("Milestones",)))
-        code, out, err = self.run_main("views")
-        self.assertEqual((code, out), (1, ""))
+        code, _out, err = self.run_main("views")
+        self.assertEqual(code, 1)
         self.assertIn("board.py: gh: Field validation errors", err)
         self.assertEqual(fake.mutations("deleteProjectV2View"), [])
 
@@ -1019,6 +1030,16 @@ class Gateway(BoardTest):
         self.through_gh(FakeGh(views=[view("View 1")], lost={"POST views"}))
         with self.assertRaises(board.Unsure):
             board.views("o/r", None)
+
+    def test_a_view_lost_partway_still_says_which_it_added(self):
+        self.through_gh(FakeGh(views=[view("View 1")], lost={"POST Milestones"}))
+        code, out, err = self.run_main("views")
+        self.assertEqual(
+            (code, out),
+            (1, "Added Open work: https://github.com/users/o/projects/20/views/2\n"),
+        )
+        self.assertIn("the view Milestones may have been added", err)
+        self.assertIn("board.py views again", err)
 
     def test_view_1_removed_before_the_error_is_removed(self):
         fake = self.through_gh(
