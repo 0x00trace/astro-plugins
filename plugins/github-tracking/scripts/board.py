@@ -293,7 +293,7 @@ def move(
         b["field"]["id"],
         option["id"],
         said,
-        f"#{number} is on {b['title']}, but its status isn't set to {option['name']}",
+        f"#{number} is on {b['title']}, but its status may not be {option['name']}",
         f"#{number} is {option['name']} on {b['title']}",
     )
     return said
@@ -390,7 +390,7 @@ def priority(
         field["id"],
         option["id"],
         said,
-        f"#{number} is on {b['title']}, but its priority isn't set to {option['name']}",
+        f"#{number} is on {b['title']}, but its priority may not be {option['name']}",
         f"#{number} is {option['name']} on {b['title']}",
     )
     return said
@@ -731,8 +731,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"{theirs}, so its issues and board follow its own process. Change them only "
                 "when the user asks, and then add --not-mine"
             )
-        # What move, priority, sub and views have changed so far, said even when one stops
-        # partway.
+        # What move, priority, sub and views have done so far, such as an item they put on the
+        # board or found there, said even when one stops partway.
         said = []
         try:
             if args.command == "show":

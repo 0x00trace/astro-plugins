@@ -470,11 +470,11 @@ class Move(BoardTest):
         for argv, said in (
             (
                 ("move", "7", "Done"),
-                "#7 is on Printborn, but its status isn't set to Done",
+                "#7 is on Printborn, but its status may not be Done",
             ),
             (
                 ("priority", "7", "P1"),
-                "#7 is on Printborn, but its priority isn't set to P1",
+                "#7 is on Printborn, but its priority may not be P1",
             ),
         ):
             with self.subTest(command=argv[0]):
@@ -539,7 +539,7 @@ class Priority(BoardTest):
         code, out, err = self.run_main("priority", "7", "P1")
         said = (
             "Added a Priority field to Printborn, with P0, P1, P2\n"
-            "#7 is on Printborn, but its priority isn't set to P1\n"
+            "#7 is on Printborn, but its priority may not be P1\n"
         )
         self.assertEqual((code, out), (1, said))
         self.assertIn("HTTP 400", err)
