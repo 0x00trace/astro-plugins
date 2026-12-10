@@ -133,7 +133,7 @@ class FakeGh:
         # their change. A mutation by its name, or "POST views" for making a view.
         self.gateway, self.gatewayed = set(gateway), set()
         # lost: the calls that fail with a gateway error before GitHub makes their change. "POST
-        # views" for every view, or "POST " and its name for one.
+        # views" for every view, or ("POST", its name) for one.
         self.lost = set(lost)
         self.gateway_error = gateway_error
         self.parents = {}
@@ -191,7 +191,7 @@ class FakeGh:
             body = json.loads(input)
             if body["name"] in self.refuse:
                 raise board.Fail("gh: Field validation errors (HTTP 400)")
-            if {"POST views", f"POST {body['name']}"} & self.lost:
+            if "POST views" in self.lost or ("POST", body["name"]) in self.lost:
                 raise board.Fail(self.gateway_error)
             self.posted.append(
                 (args[args.index("--input") - 1], args[args.index("-H") + 1], body)
@@ -503,6 +503,21 @@ class Priority(BoardTest):
             [{"p": "PVT20", "i": "ITEM-I7", "f": "NEW", "o": "N-P1"}],
         )
 
+    def test_a_failure_after_adding_the_field_still_says_it_added_it(self):
+        fake = FakeGh()
+
+        def gh(*args, input=None, once=False):
+            if "updateProjectV2ItemFieldValue" in args[3]:
+                raise board.Fail("gh: Something went wrong (HTTP 400)")
+            return fake(*args, input=input, once=once)
+
+        self.use(gh)
+        code, out, err = self.run_main("priority", "7", "P1")
+        self.assertEqual(
+            (code, out), (1, "Added a Priority field to Printborn, with P0, P1, P2\n")
+        )
+        self.assertIn("HTTP 400", err)
+
     def test_uses_the_board_s_priority_field_and_matches_in_any_case(self):
         fake = self.use(FakeGh(priority=("P0", "P1", "P2")))
         code, out, err = self.run_main(
@@ -621,6 +636,14 @@ class Sub(BoardTest):
                 self.assertEqual((code, out), (1, ""))
                 self.assertIn(why, err)
                 self.assertEqual(fake.mutations("addSubIssue"), [])
+
+    def test_a_child_github_refuses_partway_still_says_which_it_linked(self):
+        contents = {n: (f"I{n}", "Issue") for n in (7, 8, 10)}
+        fake = self.use(FakeGh(contents=contents))
+        fake.parents["I10"] = "I1"  # #10 has another parent, so GitHub refuses it
+        code, out, err = self.run_main("sub", "7", "8", "10")
+        self.assertEqual((code, out), (1, "#8 is a sub-issue of #7\n"))
+        self.assertIn("the issue already has a parent", err)
 
 
 class Update(BoardTest):
@@ -952,6 +975,23 @@ class Views(BoardTest):
         self.assertIn("board.py: gh: Field validation errors", err)
         self.assertEqual([p[2]["name"] for p in fake.posted], ["Open work"])
 
+    def test_ctrl_c_partway_still_says_which_views_it_added(self):
+        fake = FakeGh(views=[view("View 1")])
+
+        def gh(*args, input=None, once=False):
+            if input and json.loads(input)["name"] == "Milestones":
+                raise KeyboardInterrupt
+            return fake(*args, input=input, once=once)
+
+        self.use(gh)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(KeyboardInterrupt):
+            board.main(["views"])
+        self.assertEqual(
+            out.getvalue(),
+            "Added Open work: https://github.com/users/o/projects/20/views/2\n",
+        )
+
     def test_a_refused_view_keeps_view_1(self):
         # Dropping View 1 before every view is added could leave the board with no view of its work.
         fake = self.use(FakeGh(views=[view("View 1")], refuse=("Milestones",)))
@@ -1032,7 +1072,7 @@ class Gateway(BoardTest):
             board.views("o/r", None)
 
     def test_a_view_lost_partway_still_says_which_it_added(self):
-        self.through_gh(FakeGh(views=[view("View 1")], lost={"POST Milestones"}))
+        self.through_gh(FakeGh(views=[view("View 1")], lost={("POST", "Milestones")}))
         code, out, err = self.run_main("views")
         self.assertEqual(
             (code, out),

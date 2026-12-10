@@ -302,8 +302,11 @@ def no_options(b: dict, field: dict) -> Fail:
     )
 
 
-def priority(repo: str, project: int | None, ref: str, level: str) -> list[str]:
-    """Set an item's priority, giving the board a Priority field with PRIORITIES if it has none."""
+def priority(
+    repo: str, project: int | None, ref: str, level: str, said: list[str] | None = None
+) -> list[str]:
+    """Set an item's priority, giving the board a Priority field with PRIORITIES if it has none.
+    said, when given, gets each change as it's made, as in views."""
     b = board(repo, project)
     field = board_priority(b)
     if field and not field["options"]:
@@ -323,7 +326,7 @@ def priority(repo: str, project: int | None, ref: str, level: str) -> list[str]:
         )
     # Find the item before making the field, so a bad one leaves the board as it was.
     node, _, number = content(repo, ref)
-    said = []
+    said = [] if said is None else said
     if not field:
         options = ",".join(
             f"{{name:{json.dumps(name)},color:{color},description:{json.dumps(about)}}}"
@@ -361,7 +364,10 @@ def priority(repo: str, project: int | None, ref: str, level: str) -> list[str]:
     return said
 
 
-def sub(repo: str, parent: str, children: list[str]) -> list[str]:
+def sub(
+    repo: str, parent: str, children: list[str], said: list[str] | None = None
+) -> list[str]:
+    """Make children sub-issues of parent. said, when given, gets each link as it's made, as in views."""
     parent_id, kind, parent_number = content(repo, parent)
     if kind != "Issue":
         raise Fail(f"#{parent_number} is a pull request; only an issue has sub-issues")
@@ -370,7 +376,7 @@ def sub(repo: str, parent: str, children: list[str]) -> list[str]:
     for _, kind, number in found:
         if kind != "Issue":
             raise Fail(f"#{number} is a pull request; only an issue can be a sub-issue")
-    said = []
+    said = [] if said is None else said
     for child_id, _, number in found:
         change(
             lambda c=child_id: graphql(
@@ -693,37 +699,43 @@ def main(argv: list[str] | None = None) -> int:
                 f"{theirs}, so its issues and board follow its own process. Change them only "
                 "when the user asks, and then add --not-mine"
             )
-        if args.command == "show":
-            if theirs:
-                # Said first, so it's there even when the board can't be found.
-                print(notice(theirs), flush=True)
-            print(show(repo, args.project, theirs))
-        elif args.command == "move":
-            print(move(repo, args.project, args.item, args.status))
-        elif args.command == "priority":
-            print("\n".join(priority(repo, args.project, args.item, args.priority)))
-        elif args.command == "sub":
-            print("\n".join(sub(repo, args.parent, args.children)))
-        elif args.command == "views":
-            said = []
-            try:
-                print("\n".join(views(repo, args.project, said)))
-            except Fail as failed:
-                # What it added before it stopped, so the user knows the board has those now.
-                if said:
-                    print("\n".join(said), flush=True)
-                if isinstance(failed, Unsure):
+        # What priority, sub and views have changed so far, said even when one stops partway.
+        said = []
+        try:
+            if args.command == "show":
+                if theirs:
+                    # Said first, so it's there even when the board can't be found.
+                    print(notice(theirs), flush=True)
+                print(show(repo, args.project, theirs))
+            elif args.command == "move":
+                print(move(repo, args.project, args.item, args.status))
+            elif args.command == "priority":
+                print(
+                    "\n".join(
+                        priority(repo, args.project, args.item, args.priority, said)
+                    )
+                )
+            elif args.command == "sub":
+                print("\n".join(sub(repo, args.parent, args.children, said)))
+            elif args.command == "views":
+                try:
+                    print("\n".join(views(repo, args.project, said)))
+                except Unsure as unsure:
                     raise Fail(
-                        f"{failed}. Run board.py views again, which adds only the views the board lacks"
+                        f"{unsure}. Run board.py views again, which adds only the views the board lacks"
                     ) from None
-                raise
-        else:
-            if args.file == "-":
-                body = sys.stdin.read()
             else:
-                with open(args.file) as file:
-                    body = file.read()
-            print(update(repo, args.project, args.status, body))
+                if args.file == "-":
+                    body = sys.stdin.read()
+                else:
+                    with open(args.file) as file:
+                        body = file.read()
+                print(update(repo, args.project, args.status, body))
+        except BaseException:
+            # Any stop, Ctrl-C too: the changes made before it are on GitHub now.
+            if said:
+                print("\n".join(said), flush=True)
+            raise
     except (Fail, OSError) as problem:
         print(f"board.py: {problem}", file=sys.stderr)
         return 1
