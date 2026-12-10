@@ -704,7 +704,7 @@ def plan_board(p: Plan) -> None:
         stale = [
             i
             for i in state["items"]
-            if i["state"] in ("CLOSED", "MERGED") and i["status"] != "Done"
+            if i["state"] in ("CLOSED", "MERGED") and not gb.at_done(i["status"])
         ]
         if stale:
             numbers = ", ".join(f"#{i['number']}" for i in stale)
