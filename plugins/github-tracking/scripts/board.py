@@ -882,7 +882,7 @@ ITEMS = (
     status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
     fieldValues(first:100){nodes{... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2FieldCommon{name}}}}}
     content{__typename ... on Issue{number title state
-      closedByPullRequestsReferences(first:20,includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}}
+      closedByPullRequestsReferences(first:100,includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}}
       timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}
     ... on PullRequest{number title state} ... on DraftIssue{title}}}}}}}"""
 )
@@ -891,9 +891,10 @@ ITEMS = (
 def merged_prs(repo: str, issue: dict) -> list[str]:
     """The PRs linked to close an issue that merged since it was last reopened, as #N, or
     OWNER/NAME#N for one in another repo. GitHub closes the issue when such a PR merges into the
-    default branch, so an open issue has them when one merged into another branch or was linked
-    after it merged. A PR that only mentions the issue isn't linked: it may be other work, such as
-    the PR that filed the issue as a follow-up."""
+    default branch, unless the repo turned that off, so an open issue has them when one merged into
+    another branch, was linked after it merged, or merged in such a repo. A PR that only mentions
+    the issue isn't linked: it may be other work, such as the PR that filed the issue as a
+    follow-up."""
     reopened = max(
         (
             e["createdAt"]
@@ -1035,7 +1036,7 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         elif status == "Done":
             label += " (open)"
         # So is an issue still in progress after its work merged.
-        elif status == "In Progress" and c.get("__typename") == "Issue":
+        elif status.casefold() == "in progress" and c.get("__typename") == "Issue":
             merged = merged_prs(repo, c)
             if merged:
                 label += f" ({'PR' if len(merged) == 1 else 'PRs'} {', '.join(merged)} merged)"

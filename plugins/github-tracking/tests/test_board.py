@@ -1209,6 +1209,35 @@ class Show(BoardTest):
                     ],
                 )
 
+    def test_marks_an_issue_at_a_status_spelled_in_progress_in_any_case(self):
+        # move matches a status in any case, so a board's "In progress" is In Progress.
+        status = {
+            "id": "FIELD",
+            "options": [
+                {"id": "T", "name": "Todo"},
+                {"id": "P", "name": "In progress"},
+                {"id": "D", "name": "Done"},
+            ],
+        }
+        self.use(
+            FakeGh(
+                boards=[project(field=status)],
+                pages=[
+                    [
+                        item(
+                            "In progress",
+                            41,
+                            "shipped",
+                            linked=[(51, "2026-12-01T10:00:00Z")],
+                        )
+                    ]
+                ],
+            )
+        )
+        self.assertIn(
+            "  #41 shipped (PR #51 merged)", board.show("o/r", None).splitlines()
+        )
+
     def test_leaves_unmarked_an_issue_whose_linked_prs_haven_t_merged_since_it_opened(
         self,
     ):
@@ -1282,7 +1311,7 @@ class Show(BoardTest):
         query = fake.query("items(")
         self.assertRegex(
             query,
-            r"closedByPullRequestsReferences\(first:\d+,includeClosedPrs:true\)\{nodes\{number mergedAt repository\{nameWithOwner\}\}\}",
+            r"closedByPullRequestsReferences\(first:100,includeClosedPrs:true\)\{nodes\{number mergedAt repository\{nameWithOwner\}\}\}",
         )
         self.assertRegex(
             query,
