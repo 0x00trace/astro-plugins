@@ -17,7 +17,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/migrate.py run     # does it
 
 What `run` does:
 
-- **Board:** links a project that has the repo's name but isn't linked, or makes one, then adds the views the board lacks. It moves closed issues and PRs that aren't at Done to Done, and closes milestones whose issues are all closed.
+- **Board:** links a project that has the repo's name but isn't linked, or makes one, then adds the views the board lacks and makes again those `board.py show` lists under Views to update, giving a board with no Priority field one first. It moves closed issues and PRs that aren't at Done to Done, and closes milestones whose issues are all closed.
 - **Items:** each open item becomes an issue with its description, its subtasks as a checklist, its log in a folded section, and a last line saying which item it was. Its labels come along, and a bug gets `bug`. `in-progress` and `waiting` items go on the board as In Progress, `todo` and `backlog` ones as Todo.
 - **Links between items:** a release with open items becomes a milestone, an epic's open tasks and bugs become its sub-issues, and `blocked_by` an open item becomes GitHub's blocked-by link.
 - **IDs:** each item ID in the repo's Markdown and in the new issues becomes a link: an open item's to its issue, a done item's to the merged PR whose title names it. IDs in code stay as they are.

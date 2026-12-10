@@ -1,12 +1,12 @@
 ---
 name: init
-description: Set up GitHub tracking for a repo with a GitHub remote - a Projects board linked to the repo, with views of its open work, milestones and recently done issues, and the repo's open issues on it. On a repo that already has a board, adds only what's missing, such as the views. Use when the user asks to set up, start or initialize a GitHub project, board, views or issue tracking for a repo, or says yes to setting one up.
+description: Set up GitHub tracking for a repo with a GitHub remote - a Projects board linked to the repo, with a Priority field, views of its open work, milestones and recently done issues, and the repo's open issues on it. On a repo that already has a board, adds only what's missing or out of date, such as the views. Use when the user asks to set up, start or initialize a GitHub project, board, views or issue tracking for a repo, or says yes to setting one up.
 allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(gh repo view *), Bash(gh issue list *)
 ---
 
 # Set up tracking on GitHub
 
-The track skill says how a repo's issues, milestones and Projects board work. This skill gives the repo the board that needs: linked to the repo, with a Status of Todo, In Progress or Done, its views, and the repo's open issues on it. Each step checks what's there and adds only what's missing, so a second run changes nothing.
+The track skill says how a repo's issues, milestones and Projects board work. This skill gives the repo the board that needs: linked to the repo, with a Status of Todo, In Progress or Done, a Priority field, its views, and the repo's open issues on it. Each step checks what's there and adds only what's missing or out of date, so a second run changes nothing.
 
 It makes no labels or milestones. The track skill makes an issue's label when the repo lacks it, and the repo's own rules say which milestones the work needs.
 
@@ -14,7 +14,7 @@ It makes no labels or milestones. The track skill makes an issue's label when th
 
 ```
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show                    # where the board stands, or that the repo has none
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py views                   # give the board its views
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py views                   # give the board a Priority field and its views
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 12 Todo            # an issue or PR, by number or URL
 ```
 
@@ -43,7 +43,7 @@ gh project link NUMBER --owner OWNER --repo OWNER/NAME
 
 ## 3. Give it its views
 
-Run `board.py views`, unless the user has said they don't want them. It adds Open work (a column per status), Milestones (open issues grouped by milestone) and Recently done (closed in the last two weeks), each with an issue's PRs in its row. It adds only the ones the board lacks, removes the "View 1" a new board starts with if no one has changed it, and leaves other views alone.
+Run `board.py views`, unless the user has said they don't want them. It gives a board with no Priority field one with P0, P1 and P2. It adds Open work (a column per status), Milestones (open issues grouped by milestone) and Recently done (closed in the last two weeks), each with an issue's PRs in its row, and Open work and Milestones list P0 first. It adds only the ones the board lacks, and makes again those an earlier `views` made before they showed priority, and the ones after them to keep the views in order, which gives them new URLs. It removes the "View 1" a new board starts with if no one has changed it, and leaves other views alone.
 
 ## 4. Check its workflows
 

@@ -284,6 +284,7 @@ class GitHub:
         updates = page["statusUpdates"]["nodes"]
         return {
             "views": {v["name"] for v in page["views"]["nodes"]},
+            "views_to_update": gb.views_to_update(page),
             "workflows_off": [
                 w["name"] for w in page["workflows"]["nodes"] if not w["enabled"]
             ],
@@ -674,8 +675,21 @@ def plan_board(p: Plan) -> None:
             f"board {p.board['number']} ({p.board['title']}) is linked to {gh.repo}"
         )
         missing = [v["name"] for v in gb.VIEWS if v["name"] not in state["views"]]
-        if missing:
-            p.do(f"add the board's missing views: {', '.join(missing)}", gh.add_views)
+        update = state["views_to_update"]
+        if missing or update:
+            what = " and ".join(
+                part
+                for part in (
+                    missing and f"add the board's missing views: {', '.join(missing)}",
+                    update and f"update its views: {', '.join(update)}",
+                )
+                if part
+            )
+            p.do(
+                f"{what}, with board.py views, which also gives the board a Priority field "
+                "if it has none",
+                gh.add_views,
+            )
         stale = [
             i
             for i in state["items"]
@@ -734,7 +748,9 @@ def plan_board(p: Plan) -> None:
 
         p.do(f"make a board named {title} and link it to {gh.repo}", create)
     p.do(
-        "give the board any of its views it lacks: "
+        "give the board a Priority field with "
+        + ", ".join(p[0] for p in gb.PRIORITIES)
+        + " if it has none, and any of its views it lacks: "
         + ", ".join(v["name"] for v in gb.VIEWS),
         gh.add_views,
     )
@@ -1187,7 +1203,7 @@ def main(argv: list[str] | None = None, github=None) -> int:
         if p.notes:
             print("For you to look at:")
             print("\n".join(f"  - {x}" for x in p.notes))
-    except gb.Unsure as problem:
+    except gb.Rerun as problem:
         # A run finds what an earlier one made, such as an issue by its marker, and skips it.
         print(
             f"migrate.py: {problem}. Run migrate.py run again, which skips what this run made",

@@ -19,7 +19,8 @@ import time
 from collections import defaultdict
 
 UPDATE_STATUSES = ("on-track", "at-risk", "off-track", "complete", "inactive")
-# The Priority field `priority` gives a board that has none: each option's name, color and description.
+# The Priority field `priority` and `views` give a board that has none: each option's name, color and
+# description.
 PRIORITIES = (
     ("P0", "RED", "Next up"),
     ("P1", "YELLOW", "After the P0 issues"),
@@ -29,8 +30,9 @@ URL = re.compile(r"https://github\.com/([^/]+)/([^/]+)/(?:issues|pull)/(\d+)")
 # The REST version that can create a project's views.
 API_VERSION = "2026-03-10"
 # The views `views` gives a board. Each shows issues only, as an issue's PR shows in its Linked
-# pull requests. The API can neither show nor sort by Created, Updated or Closed, so the done
-# view keeps to the last two weeks instead of sorting by when each issue closed.
+# pull requests. Open work and Milestones show each issue's priority and list P0 first. The API
+# can neither show nor sort by Created, Updated or Closed, so the done view keeps to the last two
+# weeks instead of sorting by when each issue closed.
 VIEWS = (
     {
         "name": "Open work",
@@ -39,11 +41,13 @@ VIEWS = (
         "vertical_group_by": "Status",
         "fields": (
             "Title",
+            "Priority",
             "Labels",
             "Milestone",
             "Linked pull requests",
             "Sub-issues progress",
         ),
+        "sort_by": "Priority",
     },
     {
         "name": "Milestones",
@@ -53,10 +57,12 @@ VIEWS = (
         "fields": (
             "Title",
             "Status",
+            "Priority",
             "Labels",
             "Linked pull requests",
             "Sub-issues progress",
         ),
+        "sort_by": "Priority",
     },
     {
         "name": "Recently done",
@@ -75,7 +81,12 @@ class NoBoard(Fail):
     """No open board is linked to the repo."""
 
 
-class Unsure(Fail):
+class Rerun(Fail):
+    """A stop partway through a change, which running the command again finishes. The caller says
+    what to run."""
+
+
+class Unsure(Rerun):
     """GitHub failed a call that it may have made the change for first."""
 
 
@@ -326,6 +337,37 @@ def no_options(b: dict, field: dict) -> Fail:
     )
 
 
+def add_priority_field(b: dict, said: list[str]) -> dict:
+    """Give a board that has no Priority field one with PRIORITIES, and say so in said."""
+    options = ",".join(
+        f"{{name:{json.dumps(name)},color:{color},description:{json.dumps(about)}}}"
+        for name, color, about in PRIORITIES
+    )
+    try:
+        field = graphql(
+            f"""mutation($p:ID!){{createProjectV2Field(input:{{projectId:$p,dataType:SINGLE_SELECT,
+            name:"Priority",singleSelectOptions:[{options}]}}){{projectV2Field{{
+            ... on ProjectV2SingleSelectField{{id name options{{id name}}}}}}}}}}""",
+            p=b["id"],
+        )["createProjectV2Field"]["projectV2Field"]
+        added = f"Added a Priority field to {b['title']}"
+    except Fail as failed:
+        # Another run, such as a second session filing an issue, may have made it meanwhile,
+        # or a retried call made it before the retry failed. If not, say why the create failed.
+        try:
+            field = board_priority(b)
+        except Fail:
+            raise failed from None
+        if not field:
+            raise
+        if not field["options"]:
+            raise no_options(b, field) from None
+        added = f"{b['title']} has a Priority field now"
+    # One whole line, so a stop right after it still says what the field has.
+    said.append(f"{added}, with " + ", ".join(o["name"] for o in field["options"]))
+    return field
+
+
 def priority(
     repo: str, project: int | None, ref: str, level: str, said: list[str] | None = None
 ) -> list[str]:
@@ -352,32 +394,7 @@ def priority(
     node, _, number = content(repo, ref)
     said = [] if said is None else said
     if not field:
-        options = ",".join(
-            f"{{name:{json.dumps(name)},color:{color},description:{json.dumps(about)}}}"
-            for name, color, about in PRIORITIES
-        )
-        try:
-            field = graphql(
-                f"""mutation($p:ID!){{createProjectV2Field(input:{{projectId:$p,dataType:SINGLE_SELECT,
-                name:"Priority",singleSelectOptions:[{options}]}}){{projectV2Field{{
-                ... on ProjectV2SingleSelectField{{id name options{{id name}}}}}}}}}}""",
-                p=b["id"],
-            )["createProjectV2Field"]["projectV2Field"]
-            added = f"Added a Priority field to {b['title']}"
-        except Fail as failed:
-            # Another run, such as a second session filing an issue, may have made it meanwhile,
-            # or a retried call made it before the retry failed. If not, say why the create failed.
-            try:
-                field = board_priority(b)
-            except Fail:
-                raise failed from None
-            if not field:
-                raise
-            if not field["options"]:
-                raise no_options(b, field) from None
-            added = f"{b['title']} has a Priority field now"
-        # One whole line, so a stop right after it still says what the field has.
-        said.append(f"{added}, with " + ", ".join(o["name"] for o in field["options"]))
+        field = add_priority_field(b, said)
     option = pick(field["options"], level)
     if not option:
         raise Fail(
@@ -453,11 +470,20 @@ def update(repo: str, project: int | None, status: str, body: str) -> str:
     return f"Posted a status update ({status}) on {b['title']} at {posted['createProjectV2StatusUpdate']['statusUpdate']['createdAt']}"
 
 
-VIEWS_QUERY = """query($id:ID!){node(id:$id){... on ProjectV2{
+# What a view shows, as views and show compare it with VIEWS.
+VIEW = """id name layout filter fields(first:50){nodes{... on ProjectV2FieldCommon{name}}}
+  groupByFields(first:5){totalCount nodes{... on ProjectV2FieldCommon{name}}}
+  verticalGroupByFields(first:5){totalCount nodes{... on ProjectV2FieldCommon{name}}}
+  sortByFields(first:5){totalCount nodes{direction field{... on ProjectV2FieldCommon{name}}}}"""
+
+VIEWS_QUERY = (
+    """query($id:ID!){node(id:$id){... on ProjectV2{
   owner{__typename ... on User{login} ... on Organization{login}}
-  fields(first:50){nodes{... on ProjectV2FieldCommon{name databaseId}}}
-  views(first:50){nodes{id name layout filter groupByFields(first:1){totalCount}
-    verticalGroupByFields(first:1){totalCount} sortByFields(first:1){totalCount}}}}}}"""
+  fields(first:100){nodes{... on ProjectV2FieldCommon{name databaseId}}}
+  views(first:50){nodes{"""
+    + VIEW
+    + "}}}}}"
+)
 
 
 def untouched(view: dict) -> bool:
@@ -473,24 +499,144 @@ def untouched(view: dict) -> bool:
     )
 
 
+def canon(name: str) -> str:
+    """A field's name as VIEWS gives it: the Priority field by its name in any case, as
+    priority_field finds it."""
+    return "Priority" if name.casefold() == "priority" else name
+
+
+def made_by_views(view: dict, spec: dict, have: set[str]) -> str | None:
+    """Whether a view is spec as views makes it now ("now"), as it made it before its views
+    showed priority ("before"), or neither (None), such as one someone has changed since, given
+    the names of the board's fields."""
+
+    def names(key: str) -> list[str]:
+        return [canon(n["name"]) for n in view[key]["nodes"] if n and n.get("name")]
+
+    if (
+        view["name"] != spec["name"]
+        or view["layout"] != f"{spec['layout'].upper()}_LAYOUT"
+        or (view["filter"] or "") != spec["filter"]
+        or names("groupByFields") != [f for f in [spec.get("group_by")] if f in have]
+        or names("verticalGroupByFields")
+        != [f for f in [spec.get("vertical_group_by")] if f in have]
+    ):
+        return None
+    shown = set(names("fields"))
+    wanted = {f for f in spec["fields"] if f in have}
+    sort = [
+        (canon(n["field"]["name"]), n["direction"])
+        for n in view["sortByFields"]["nodes"]
+        if n and (n.get("field") or {}).get("name")
+    ]
+    if shown == wanted and sort == [
+        (f, "ASC") for f in [spec.get("sort_by")] if f in have
+    ]:
+        return "now"
+    if not sort and shown == wanted - {"Priority"}:
+        return "before"
+    return None
+
+
+def plan_views(
+    nodes: list[dict], have: set[str]
+) -> list[tuple[dict, str | None, str | None, list[str]]]:
+    """What views does with each of VIEWS, given the board's views and the names of its fields:
+    (spec, the view it keeps, why it makes the view, the views it drops). why is "" to add a view
+    the board lacks, and says why for one it makes again. A view someone changed, or one of
+    theirs by that name, leaves its spec out.
+
+    GitHub adds a view after the board's others and can't move one. So once one is made again,
+    those after it are made again too, keeping VIEWS in order, and a view out of that order is made
+    again. An exact copy of one, which a run that stopped can leave, is dropped. When nothing but
+    adding views needs doing, the board's own order is left alone."""
+    plans = []
+    for spec in VIEWS:
+        named = [(at, v) for at, v in enumerate(nodes) if v["name"] == spec["name"]]
+        mine = [
+            (at, v["id"], kind)
+            for at, v in named
+            if (kind := made_by_views(v, spec, have)) in ("now", "before")
+        ]
+        if not named or mine:
+            plans.append((spec, mine))
+    if all(len(mine) == 1 and mine[0][2] == "now" for _, mine in plans if mine):
+        return [
+            (spec, mine[0][1], None, []) if mine else (spec, None, "", [])
+            for spec, mine in plans
+        ]
+    out, last, prev, moved = [], -1, None, False
+    for spec, mine in plans:
+        now = [(at, id) for at, id, kind in mine if kind == "now" and at > last]
+        if now and not moved:
+            last, keep = now[0]
+            why = None
+        elif not mine:
+            keep, why = None, ""
+        else:
+            keep = None
+            if not any(kind == "now" for *_, kind in mine):
+                why = " again, with each issue's priority, P0 first"
+            else:
+                why = f" again, to keep it after {prev}"
+            moved = True
+        out.append((spec, keep, why, [id for _, id, _ in mine if id != keep]))
+        prev = spec["name"]
+    return out
+
+
+def views_to_update(page: dict) -> list[str]:
+    """The VIEWS views would make again, or drop an old copy of, on a board as ITEMS reads it.
+    views gives a board with no Priority field one first, so the board is read as if it had one."""
+    fields = {canon(f["name"]) for f in page["fields"]["nodes"] if f.get("name")}
+    return [
+        spec["name"]
+        for spec, _, why, drops in plan_views(
+            page["views"]["nodes"], fields | {"Priority"}
+        )
+        if why or (why is None and drops)
+    ]
+
+
 def board_views(b: dict) -> list[dict]:
     return graphql(VIEWS_QUERY, id=b["id"])["node"]["views"]["nodes"]
 
 
+def drop(b: dict, view: str) -> None:
+    """Delete a view, which GitHub may have done before an error."""
+    change(
+        lambda: graphql(
+            "mutation($v:ID!){deleteProjectV2View(input:{viewId:$v}){projectV2View{id}}}",
+            v=view,
+        ),
+        lambda: all(left["id"] != view for left in board_views(b)),
+    )
+
+
 def views(repo: str, project: int | None, said: list[str] | None = None) -> list[str]:
-    """Add the VIEWS the board lacks, then drop an untouched View 1 so the board opens on Open work.
+    """Give the board a Priority field if it has none, then make its VIEWS as plan_views says: the
+    new views first, then the old ones go, so the board always has one. Then drop an untouched
+    View 1 so the board opens on Open work.
 
     said, when given, gets each change as it's made, so a caller can say what was done even when a
     later view fails."""
     b = board(repo, project)
+    said = [] if said is None else said
+    if not priority_field(graphql(FIELDS_QUERY, id=b["id"])["node"]["fields"]["nodes"]):
+        add_priority_field(b, said)
     found = graphql(VIEWS_QUERY, id=b["id"])["node"]
-    ids = {f["name"]: f["databaseId"] for f in found["fields"]["nodes"] if "name" in f}
-    have = {v["name"] for v in found["views"]["nodes"]}
+    ids = {
+        canon(f["name"]): f["databaseId"]
+        for f in found["fields"]["nodes"]
+        if f and f.get("name")
+    }
     owner = found["owner"]
     path = f"{'users' if owner['__typename'] == 'User' else 'orgs'}/{owner['login']}/projectsV2/{b['number']}/views"
-    said = [] if said is None else said
-    for view in VIEWS:
-        if view["name"] in have:
+    plan = plan_views(found["views"]["nodes"], set(ids))
+    old = {id for *_, drops in plan for id in drops}
+    kept = "; the board keeps its old views until a run gets through" if old else ""
+    for view, _, why, _ in plan:
+        if why is None:
             continue
         body = {
             "name": view["name"],
@@ -501,6 +647,8 @@ def views(repo: str, project: int | None, said: list[str] | None = None) -> list
         for key in ("group_by", "vertical_group_by"):
             if view.get(key) in ids:
                 body[key] = [ids[view[key]]]
+        if view.get("sort_by") in ids:
+            body["sort_by"] = [[ids[view["sort_by"]], "asc"]]
         try:
             made = json.loads(
                 gh(
@@ -516,45 +664,53 @@ def views(repo: str, project: int | None, said: list[str] | None = None) -> list
                     once=True,
                 )
             )
+            said.append(f"Added {view['name']}{why}: {made['html_url']}")
         except Unsure as unsure:
             # Made before the error, the view is on the board now. If it isn't, GitHub may
             # still be making it, so it isn't asked for again.
             try:
-                there = any(v["name"] == view["name"] for v in board_views(b))
+                there = any(
+                    v["id"] not in old and made_by_views(v, view, set(ids)) == "now"
+                    for v in board_views(b)
+                )
             except Fail:
                 there = False
             if not there:
                 # Still Unsure, so migrate.py, which adds views too, says to run it again.
                 raise Unsure(
-                    f"the view {view['name']} may have been added: {unsure}"
+                    f"the view {view['name']} may have been added: {unsure}{kept}"
                 ) from None
-            said.append(f"Added {view['name']}")
-            continue
-        said.append(f"Added {view['name']}: {made['html_url']}")
+            said.append(f"Added {view['name']}{why}")
+        except Fail as failed:
+            if not old:
+                raise
+            raise Rerun(f"{failed}{kept}") from None
+    for view, _, _, drops in plan:
+        for id in drops:
+            drop(b, id)
+            said.append(f"Removed the old {view['name']}")
     for view in found["views"]["nodes"]:
         if untouched(view):
-            change(
-                lambda v=view["id"]: graphql(
-                    "mutation($v:ID!){deleteProjectV2View(input:{viewId:$v}){projectV2View{id}}}",
-                    v=v,
-                ),
-                lambda v=view["id"]: all(left["id"] != v for left in board_views(b)),
-            )
+            drop(b, view["id"])
             said.append(
                 "Removed View 1, the table of every item a new board starts with"
             )
     return said or [f"{b['title']} already has " + ", ".join(v["name"] for v in VIEWS)]
 
 
-ITEMS = """query($id:ID!,$after:String){node(id:$id){... on ProjectV2{
+ITEMS = (
+    """query($id:ID!,$after:String){node(id:$id){... on ProjectV2{
   workflows(first:20){nodes{name enabled}}
-  views(first:50){nodes{name}}
+  views(first:50){nodes{"""
+    + VIEW
+    + """}}
   fields(first:100){nodes{__typename ... on ProjectV2FieldCommon{name} ... on ProjectV2SingleSelectField{options{name}}}}
   statusUpdates(first:1,orderBy:{field:CREATED_AT,direction:DESC}){nodes{createdAt status body}}
   items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
     status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
     fieldValues(first:100){nodes{... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2FieldCommon{name}}}}}
     content{__typename ... on Issue{number title state} ... on PullRequest{number title state} ... on DraftIssue{title}}}}}}}"""
+)
 
 
 def notice(theirs: str) -> str:
@@ -592,6 +748,10 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
     missing = [v["name"] for v in VIEWS if v["name"] not in have]
     if missing and not theirs:
         lines.append("Views missing: " + ", ".join(missing))
+    # Views views would make again, such as those made before they showed priority.
+    stale = views_to_update(page)
+    if stale and not theirs:
+        lines.append("Views to update: " + ", ".join(stale))
     lines.append(
         "Open milestones: "
         + (
@@ -735,7 +895,8 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser(
         "views",
         parents=[options, writes],
-        help="give the board views of its open work, milestones and recently done issues",
+        help="give the board a Priority field and views of its open work, milestones and "
+        "recently done issues",
     )
     args = parser.parse_args(argv)
 
@@ -775,9 +936,10 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "views":
                 try:
                     out = "\n".join(views(repo, args.project, said))
-                except Unsure as unsure:
+                except Rerun as unsure:
                     raise Fail(
-                        f"{unsure}. Run board.py views again, which adds only the views the board lacks"
+                        f"{str(unsure).rstrip('.')}. Run board.py views again, which makes only "
+                        "the views the board still needs"
                     ) from None
             else:
                 if args.file == "-":

@@ -12,7 +12,7 @@ Keeps a repo's GitHub issues, milestones and Projects board true while Claude wo
 /github-tracking:init
 ```
 
-Run it in a repo with a GitHub remote, or ask Claude to set up a board. It makes a Projects board and links it to the repo, gives it its views, checks the board's workflows and puts the open issues on the board. On a repo that already has a board, it adds only what's missing, so running it on an older board gives the board its views. It makes no labels or milestones.
+Run it in a repo with a GitHub remote, or ask Claude to set up a board. It makes a Projects board and links it to the repo, gives it a Priority field and its views, checks the board's workflows and puts the open issues on the board. On a repo that already has a board, it adds only what's missing, so running it on an older board gives the board its views. It makes no labels or milestones.
 
 ## Show the board and file issues
 
@@ -72,7 +72,7 @@ The track skill tells Claude how the board works and how to change it:
 - `board.py priority` sets an issue's or PR's priority, and gives a board with no Priority field one with P0, P1 and P2.
 - A PR whose body says `Closes #N` closes the issue when it merges, and the board's workflows move both to Done.
 - A milestone stays open after its last issue closes, until something closes it.
-- `board.py show` says where the board stands, lists each status's items by priority with each one's priority shown, and marks what's out of step: a closed item that isn't Done, an open one that is, workflows that are off and views the board lacks.
+- `board.py show` says where the board stands, lists each status's items by priority with each one's priority shown, and marks what's out of step: a closed item that isn't Done, an open one that is, workflows that are off, and views the board lacks or that `views` would make again.
 - When a repo has no board, Claude offers to set one up with `/github-tracking:init`, and remembers if you say no.
 
 It also carries the author's rules for issues, which hold in every repo unless the repo's own CLAUDE.md or issue forms say otherwise:
@@ -99,22 +99,22 @@ board.py move 12 "In Progress"      # an issue or PR by number or URL, added to 
 board.py priority 12 P1             # its priority, matched in any case; a board with no Priority field gets one with P0, P1 and P2
 board.py sub 10 11 12               # 11 and 12 become sub-issues of 10
 board.py update on-track FILE       # a status update: on-track, at-risk, off-track, complete or inactive
-board.py views                      # the board's views of its open work, milestones and recently done issues
+board.py views                      # the board's views of its open work, milestones and recently done issues, P0 first
 ```
 
 `--repo OWNER/NAME` works on another repo's board, and `--project NUMBER` picks one when a repo has several. It needs `gh` signed in with the `project` scope (`gh auth refresh -s project`) and Python 3.11 or later. Stdlib only.
 
 ## Views
 
-A new board has one view, "View 1": a table of every issue and PR, done or not. `views` gives the board three views of its issues instead, each showing an issue's PRs in its row:
+A new board has one view, "View 1": a table of every issue and PR, done or not. `views` gives the board three views of its issues instead, each showing an issue's PRs in its row, and a Priority field with P0, P1 and P2 if it has none:
 
 | View | Shows |
 | --- | --- |
-| Open work | Open issues on a board, a column per status, with labels, milestone, PRs and sub-issue progress |
-| Milestones | Open issues grouped by milestone, with status, labels, PRs and sub-issue progress |
+| Open work | Open issues on a board, a column per status, P0 first, with priority, labels, milestone, PRs and sub-issue progress |
+| Milestones | Open issues grouped by milestone, P0 first, with status, priority, labels, PRs and sub-issue progress |
 | Recently done | Issues closed in the last two weeks, with labels, milestone and the PRs that closed them |
 
-It adds only the ones the board lacks, by name, and removes View 1 if no one has changed it, so the board opens on Open work. `show` lists the ones a board is missing, and `/github-tracking:init` adds them. GitHub's API can't show or sort by the Created, Updated or Closed dates, so Recently done keeps to two weeks rather than putting the newest first.
+It adds the ones the board lacks, by name, and removes View 1 if no one has changed it, so the board opens on Open work. A view an earlier `views` made before its views showed priority, it makes again, and the new view has a new URL. GitHub adds each view after the board's others, and its API can't move one, so once `views` makes a view again, it makes the views after it again too, keeping Open work, Milestones and Recently done in that order. A view it adds goes after the board's others. A view made again loses what the API can't read, such as its column widths. An exact copy of one of its views with the same name, which a run that stopped partway can leave, is removed. It leaves alone a view someone has changed, the board's other views, and the order someone put its views in when it only has views to add. `show` lists the views a board is missing and those `views` would make again, and `/github-tracking:init` adds or makes them. GitHub's API can't show or sort by the Created, Updated or Closed dates, so Recently done keeps to two weeks rather than putting the newest first.
 
 ## Workflows
 
