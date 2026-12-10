@@ -77,10 +77,10 @@ class FakeGitHub:
             "views_to_update": list(self.views_to_update),
             "workflows_off": list(self.workflows_off),
             "items": [
-                {"number": n, "state": "OPEN", "status": st}
+                {"number": n, "repo": self.repo, "state": "OPEN", "status": st}
                 for n, st in self.board_items.items()
             ]
-            + list(self.closed_items),
+            + [{"repo": self.repo} | i for i in self.closed_items],
             "latest_update": self.latest_update,
         }
 
@@ -631,6 +631,24 @@ class OffBoardTest(CorkboardRepo):
         self.assertEqual(self.gh.board_items[accounts["number"]], "In Progress")
         self.assertEqual([c[0] for c in self.gh.calls].count("add_to_board"), 1)
 
+    def test_an_item_from_another_repo_with_its_number_isn_t_it(self):
+        # A board can hold items from other repos, whose numbers name other issues here.
+        self.run_migrate("run")
+        accounts = next(i for i in self.gh.issue_list if i["title"] == "Do EX-1")
+        del self.gh.board_items[accounts["number"]]
+        self.gh.closed_items = [
+            {
+                "number": accounts["number"],
+                "repo": "me/other",
+                "state": "OPEN",
+                "status": "Todo",
+            }
+        ]
+        self.git("reset", "-q", "--hard")
+        self.gh.calls.clear()
+        self.run_migrate("run")
+        self.assertEqual(self.gh.board_items.get(accounts["number"]), "In Progress")
+
 
 class BoardTest(RepoTest):
     def setUp(self):
@@ -714,7 +732,11 @@ class BoardTest(RepoTest):
         self.run_migrate("run")
         self.assertEqual(
             self.gh.calls,
-            [("add_views",), ("move", 5, "Done"), ("set_milestone_state", 1, "closed")],
+            [
+                ("add_views",),
+                ("move", "#5", "Done"),
+                ("set_milestone_state", 1, "closed"),
+            ],
         )
 
     def test_a_closed_item_at_a_status_spelled_done_in_any_case_stays(self):
@@ -728,7 +750,22 @@ class BoardTest(RepoTest):
         _, scan, _ = self.run_migrate("scan")
         self.assertIn("move 2 closed issues and PRs to Done: #5, #9", scan)
         self.run_migrate("run")
-        self.assertEqual(self.gh.calls, [("move", 5, "Done"), ("move", 9, "Done")])
+        self.assertEqual(
+            self.gh.calls, [("move", "#5", "Done"), ("move", "#9", "Done")]
+        )
+
+    def test_a_closed_item_from_another_repo_is_moved_by_its_repo(self):
+        # Its number names another issue here, which move N would move instead.
+        self.gh.closed_items = [
+            {"number": 5, "repo": "me/other", "state": "CLOSED", "status": "Todo"},
+            {"number": 6, "repo": "Me/Game", "state": "CLOSED", "status": "Todo"},
+        ]
+        _, scan, _ = self.run_migrate("scan")
+        self.assertIn("move 2 closed issues and PRs to Done: me/other#5, #6", scan)
+        self.run_migrate("run")
+        self.assertEqual(
+            self.gh.calls, [("move", "me/other#5", "Done"), ("move", "#6", "Done")]
+        )
 
     def test_a_linked_board_s_views_made_before_priority_are_updated(self):
         self.gh.views_to_update = ["Open work", "Milestones", "Recently done"]
