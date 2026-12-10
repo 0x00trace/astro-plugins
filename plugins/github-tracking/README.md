@@ -72,7 +72,7 @@ The track skill tells Claude how the board works and how to change it:
 - `board.py priority` sets an issue's or PR's priority, and gives a board with no Priority field one with P0, P1 and P2.
 - A PR whose body says `Closes #N` closes the issue when it merges, and the board's workflows move both to Done.
 - A milestone stays open after its last issue closes, until something closes it.
-- `board.py show` says where the board stands and marks what's out of step: a closed item that isn't Done, an open one that is, workflows that are off and views the board lacks.
+- `board.py show` says where the board stands, lists each status's items by priority with each one's priority shown, and marks what's out of step: a closed item that isn't Done, an open one that is, workflows that are off and views the board lacks.
 - When a repo has no board, Claude offers to set one up with `/github-tracking:init`, and remembers if you say no.
 
 It also carries the author's rules for issues, which hold in every repo unless the repo's own CLAUDE.md or issue forms say otherwise:
@@ -94,7 +94,7 @@ In a repo on GitHub, load github-tracking's track skill before you start a chang
 `scripts/board.py` makes the board's API calls through the `gh` CLI, for both skills. It finds the board linked to the repo and that board's Status and Priority fields, so no CLAUDE.md keeps a project's ids.
 
 ```
-board.py show                       # open milestones, priorities, items not done, workflows off, the latest status update
+board.py show                       # open milestones, priorities, items not done by priority, workflows off, the latest status update
 board.py move 12 "In Progress"      # an issue or PR by number or URL, added to the board if it isn't there
 board.py priority 12 P1             # its priority, matched in any case; a board with no Priority field gets one with P0, P1 and P2
 board.py sub 10 11 12               # 11 and 12 become sub-issues of 10

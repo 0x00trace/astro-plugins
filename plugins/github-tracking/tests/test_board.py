@@ -56,11 +56,29 @@ def answer(b, query):
     return node
 
 
-def item(status, number=None, title="t", state="OPEN", kind="Issue"):
+def item(
+    status,
+    number=None,
+    title="t",
+    state="OPEN",
+    kind="Issue",
+    priority=None,
+    field="Priority",
+):
     content = {"__typename": kind, "title": title}
     if number is not None:
         content |= {"number": number, "state": state}
-    return {"status": {"name": status} if status else None, "content": content}
+    # Its field values as GitHub lists them: Title's and others as {}, single selects by name.
+    values = [{}]
+    if status:
+        values.append({"name": status, "field": {"name": "Status"}})
+    if priority:
+        values.append({"name": priority, "field": {"name": field}})
+    return {
+        "status": {"name": status} if status else None,
+        "content": content,
+        "fieldValues": {"nodes": values},
+    }
 
 
 FIELDS = {
@@ -797,6 +815,70 @@ class Show(BoardTest):
         )
         self.use(FakeGh(priority=("text", "Priority")))
         self.assertNotIn("Priorities", board.show("o/r", None))
+
+    def test_lists_each_status_s_items_by_priority_and_names_it(self):
+        self.use(
+            FakeGh(
+                priority=("P0", "P1", "P2"),
+                pages=[
+                    [
+                        item("Todo", 24, "second", priority="P1"),
+                        item("Todo", 27, "last", priority="P2"),
+                        item("Todo", 31, "none"),
+                        item("Todo", 25, "first", priority="P0"),
+                        item("In Progress", 32, "travel", priority="P2"),
+                    ],
+                    [
+                        item("Todo", 26, "third", priority="P1"),
+                        item("Todo", 30, "finished", "CLOSED", priority="P0"),
+                        item("Todo", title="an idea", kind="DraftIssue", priority="P2"),
+                        item("Done", 29, "reopened", priority="P1"),
+                    ],
+                ],
+            )
+        )
+        self.assertEqual(
+            board.show("o/r", None).splitlines()[1:],
+            [
+                "Open milestones: none",
+                "Priorities: P0, P1, P2",
+                "Todo:",
+                "  #25 P0 first",
+                "  #30 P0 finished (closed)",
+                "  #24 P1 second",
+                "  #26 P1 third",
+                "  #27 P2 last",
+                "  (draft) P2 an idea",
+                "  #31 none",
+                "In Progress:",
+                "  #32 P2 travel",
+                "Done:",
+                "  #29 P1 reopened (open)",
+                "No status update yet",
+            ],
+        )
+
+    def test_reads_a_priority_field_named_in_any_case(self):
+        fake = self.use(
+            FakeGh(
+                priority=("P0", "P1"),
+                pages=[
+                    [
+                        item("Todo", 2, "later", priority="P1", field="priority"),
+                        item("Todo", 1, "sooner", priority="P0", field="priority"),
+                    ]
+                ],
+            )
+        )
+        renamed = fake.board_fields()
+        for f in renamed:
+            if f.get("name") == "Priority":
+                f["name"] = "priority"
+        fake.board_fields = lambda: renamed
+        self.assertEqual(
+            board.show("o/r", None).splitlines()[3:],
+            ["Todo:", "  #1 P0 sooner", "  #2 P1 later", "No status update yet"],
+        )
 
     def test_lists_the_views_the_board_lacks(self):
         self.use(FakeGh(views=[view("View 1"), view("Milestones")]))

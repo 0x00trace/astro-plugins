@@ -553,6 +553,7 @@ ITEMS = """query($id:ID!,$after:String){node(id:$id){... on ProjectV2{
   statusUpdates(first:1,orderBy:{field:CREATED_AT,direction:DESC}){nodes{createdAt status body}}
   items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
     status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
+    fieldValues(first:100){nodes{... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2FieldCommon{name}}}}}
     content{__typename ... on Issue{number title state} ... on PullRequest{number title state} ... on DraftIssue{title}}}}}}}"""
 
 
@@ -602,12 +603,14 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         )
     )
     field = priority_field(page["fields"]["nodes"])
+    levels = []
     if (
         field
         and field["__typename"] == "ProjectV2SingleSelectField"
         and field["options"]
     ):
-        lines.append("Priorities: " + ", ".join(o["name"] for o in field["options"]))
+        levels = [o["name"] for o in field["options"]]
+        lines.append("Priorities: " + ", ".join(levels))
 
     by_status = defaultdict(list)
     for item in items:
@@ -617,23 +620,38 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         # A draft can't be closed, so at Done it's done.
         if status == "Done" and (closed or c.get("__typename") == "DraftIssue"):
             continue
-        label = (
-            f"#{c['number']} {c['title']}"
-            if "number" in c
-            else f"(draft) {c.get('title', '?')}"
+        # Its priority, by the field's own name, which priority_field matches in any case.
+        level = (
+            next(
+                (
+                    v["name"]
+                    for v in item["fieldValues"]["nodes"]
+                    if (v.get("field") or {}).get("name") == field["name"]
+                ),
+                None,
+            )
+            if levels
+            else None
         )
+        ref = f"#{c['number']}" if "number" in c else "(draft)"
+        label = " ".join(x for x in (ref, level, c.get("title", "?")) if x)
         # A closed item that isn't Done, or an open one that is, is the board out of step.
         if closed:
             label += f" ({c['state'].lower()})"
         elif status == "Done":
             label += " (open)"
-        by_status[status].append(label)
+        # P0 first, then the field's other options in order, then items with none. sorted keeps
+        # the board's order among items of the same priority.
+        rank = levels.index(level) if level in levels else len(levels)
+        by_status[status].append((rank, label))
     order = [o["name"] for o in b["field"]["options"]] + ["No status"]
     for status in sorted(
         by_status, key=lambda s: order.index(s) if s in order else len(order)
     ):
         lines.append(f"{status}:")
-        lines += [f"  {label}" for label in by_status[status]]
+        lines += [
+            f"  {label}" for _, label in sorted(by_status[status], key=lambda x: x[0])
+        ]
 
     latest = page["statusUpdates"]["nodes"]
     if latest:
@@ -676,7 +694,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser(
         "show",
         parents=[options],
-        help="the board's open milestones, priorities, items not done and latest status update",
+        help="the board's open milestones, priorities, items not done by priority and latest status update",
     )
     m = commands.add_parser(
         "move",
