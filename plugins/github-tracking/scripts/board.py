@@ -617,8 +617,9 @@ def views(repo: str, project: int | None, said: list[str] | None = None) -> list
     """Give the board a Priority field if it has none, then make its VIEWS as plan_views says: the
     new views first, then the old ones go, so the board always has one. Then drop an untouched
     View 1 so a new board opens on Open work. An Open work it adds or makes again goes after the
-    views the board keeps, as GitHub's API can't move a view, so then it says which view the board
-    opens on, as soon as it makes Open work, so that's said even when a later view fails.
+    views the board keeps, as GitHub's API can't move a view. Then it says which view the board
+    opens on, unless that one is named Open work too. It says so as soon as it makes Open work, so
+    a run that stops on a later view still says it.
 
     said, when given, gets each change as it's made, so a caller can say what was done even when a
     later view fails."""
