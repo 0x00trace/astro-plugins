@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -535,9 +536,24 @@ def file_issue(
             f"GitHub left off #{number}'s labels {', '.join(dropped)}, "
             f"as you can't label issues in {repo}"
         )
-    set_status(b, made["node_id"], number, option, said)
-    if level:
-        set_priority(b, made["node_id"], number, field, level, said)
+    try:
+        set_status(b, made["node_id"], number, option, said)
+        if level:
+            set_priority(b, made["node_id"], number, field, level, said)
+    except Fail as failed:
+        finish = f"board.py move {number} {shlex.quote(option['name'])}"
+        if level:
+            names = (
+                [o["name"] for o in field["options"]]
+                if field
+                else [p[0] for p in PRIORITIES]
+            )
+            name = next(n for n in names if n.casefold() == level.casefold())
+            finish += f" and board.py priority {number} {shlex.quote(name)}"
+        raise Fail(
+            f"{str(failed).rstrip('.')}. #{number} is filed, so don't file it again: "
+            f"finish it with {finish}"
+        ) from None
     return said
 
 
@@ -1048,11 +1064,17 @@ def main(argv: list[str] | None = None) -> int:
         "only when the user asked for the change",
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser(
+    sh = commands.add_parser(
         "show",
         parents=[options],
         help="the board's open milestones, priorities, items not done by priority, open issues "
         "not on it and latest status update",
+    )
+    sh.add_argument(
+        "--not-mine",
+        action="store_true",
+        help="in a repo that isn't yours, also list what's out of step on its board, as for "
+        "your own; only when the user asked to set up or fix its board",
     )
     f = commands.add_parser(
         "file",
@@ -1139,7 +1161,9 @@ def main(argv: list[str] | None = None) -> int:
                 if theirs:
                     # Said first, so it's there even when the board can't be found.
                     print(notice(theirs), flush=True)
-                out = show(repo, args.project, theirs)
+                # Asked to set up or fix its board, so what's out of step is shown as on the
+                # user's own.
+                out = show(repo, args.project, None if args.not_mine else theirs)
             elif args.command == "file":
                 labels = [
                     n.strip()

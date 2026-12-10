@@ -29,7 +29,7 @@ gh repo view --json nameWithOwner --jq .nameWithOwner
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show
 ```
 
-If the repo has no GitHub remote, say tracking needs one and stop. If `show` starts with `Not yours:`, the repo is a fork or someone else's: say so, and that its board is its maintainers' to set up, and stop unless the user still wants it. If they do, add `--not-mine` to each `board.py` command that changes the board. The first command prints `OWNER/NAME` for the commands below. If `show` says the repo has several boards, ask the user which one and pass `--project NUMBER` to every `board.py` command from then on.
+If the repo has no GitHub remote, say tracking needs one and stop. If `show` starts with `Not yours:`, the repo is a fork or someone else's: say so, and that its board is its maintainers' to set up, and stop unless the user still wants it. If they do, add `--not-mine` to each `board.py` command, `show` too, so it lists what the board lacks as it does on the user's own repos. The first command prints `OWNER/NAME` for the commands below. If `show` says the repo has several boards, ask the user which one and pass `--project NUMBER` to every `board.py` command from then on.
 
 ## 2. Make the board
 

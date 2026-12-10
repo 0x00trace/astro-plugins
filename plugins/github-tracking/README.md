@@ -60,7 +60,7 @@ Done and cancelled items get no issues. Each issue it opens has a hidden `<!-- c
 
 The plugin keeps your rules to your own repos: ones you're an admin of that aren't forks. `board.py` checks that on every run. In any other repo, such as a project you contribute to or a fork whose work goes to its parent:
 
-- `show` starts with `Not yours:` and says why. It leaves out the board's workflows and views, and the repo's open issues that aren't on the board, since those are its maintainers' choice.
+- `show` starts with `Not yours:` and says why. It leaves out the board's workflows and views, and the repo's open issues that aren't on the board, since those are its maintainers' choice. `show --not-mine` lists them as it does on your own repos, which `/github-tracking:init` uses when you still want that repo's board set up.
 - The track skill follows the repo's own process for issues and its board, and changes nothing on GitHub you didn't ask for: no issue for each change, no labels, no moves, and no offer to set up a board. An issue you ask for there is filed with `gh issue create` by the repo's issue forms, and left off the board unless you ask for that too.
 - `file`, `move`, `priority`, `sub`, `update` and `views` refuse to change the repo unless they're given `--not-mine`, which Claude adds only when you asked for that change.
 
@@ -114,14 +114,14 @@ board.py views                                       # the board's views of its 
 | Command | What it does |
 | --- | --- |
 | `show` | Prints the board's URL, its open milestones with how many of their issues are closed, the options of its Priority field, each status's items that aren't done in priority order with each one's priority, the repo's open issues that aren't on the board, and the latest status update. It marks what's out of step: `(closed)` or `(merged)` after an item that isn't at Done, `(open)` after an open item at Done, and the lines `Not on the board:`, `Workflows off:`, `Views missing:` and `Views to update:`. |
-| `file TITLE FILE` | Files an issue with its body from FILE, or from stdin for `-`, and puts it on the board at Todo. `--label NAME` gives it a label, matched in any case and made if the repo lacks it: give `--label` again, or separate names with commas, for more than one. `--priority P1` sets its priority, giving a board with no Priority field one with P0, P1 and P2. `--status` puts it at another status than Todo. It refuses an empty title or body, and checks the board, the status and the priority before it makes anything. |
+| `file TITLE FILE` | Files an issue with its body from FILE, or from stdin for `-`, and puts it on the board at Todo. `--label NAME` gives it a label, matched in any case and made if the repo lacks it: give `--label` again, or separate names with commas, for more than one. `--priority P1` sets its priority, giving a board with no Priority field one with P0, P1 and P2. `--status` puts it at another status than Todo. It refuses an empty title or body, and checks the board, the status and the priority before it makes anything. A label it made stays if GitHub then refuses the issue. If it stops after filing the issue, it says so with the `move` and `priority` commands that finish it, so the issue isn't filed twice. |
 | `move ITEM... STATUS` | Puts each issue or PR, by number or URL, on the board at the status, matched in any case. It finds every item before it moves any, so a number that isn't an issue or PR moves none. |
 | `priority ITEM PRIORITY` | Sets an issue's or PR's priority, matched in any case, adding it to the board first. A board with no Priority field gets one with P0, P1 and P2. |
 | `sub PARENT ISSUE...` | Makes each issue a sub-issue of the parent. Only issues have sub-issues, not PRs. |
 | `update STATUS FILE` | Posts a status update on the board: `on-track`, `at-risk`, `off-track`, `complete` or `inactive`, with its body from FILE, or from stdin for `-`. |
 | `views` | Gives the board a Priority field if it has none, and its views of open work, milestones and recently done issues, as [Views](#views) says. |
 
-`--repo OWNER/NAME` works on another repo's board, and `--project NUMBER` picks one when a repo has several. Both go before or after the command. `--not-mine` lets `file`, `move`, `priority`, `sub`, `update` and `views` change a repo that isn't yours.
+`--repo OWNER/NAME` works on another repo's board, and `--project NUMBER` picks one when a repo has several. Both go before or after the command. `--not-mine` lets `file`, `move`, `priority`, `sub`, `update` and `views` change a repo that isn't yours, and has `show` list what's out of step on its board as on your own.
 
 `board.py` tries a call again after GitHub's temporary errors. After a gateway error (HTTP 502, 503 or 504) it doesn't repeat a write that GitHub may have made, such as filing an issue or posting a status update, and says to look for it first. When a command stops partway, it prints what it changed before its error, such as the number and URL of an issue it filed.
 

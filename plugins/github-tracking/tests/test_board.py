@@ -1281,6 +1281,23 @@ class File(BoardTest):
                 self.assertIn("HTTP 400", err)
                 self.assertEqual(len(fake.filed), 1)
 
+    def test_a_stop_after_filing_says_to_finish_it_rather_than_file_it_again(self):
+        for mutation in ("addProjectV2ItemById", "updateProjectV2ItemFieldValue"):
+            with self.subTest(mutation=mutation):
+                fake = FakeGh(priority=PRIORITIES)
+                self.use(failing(fake, mutation))
+                code, _, err = self.run_main(
+                    "file", "t", "-", "--status", "in progress", "--priority", "p1"
+                )
+                self.assertEqual(code, 1)
+                self.assertIn("HTTP 400", err)
+                self.assertIn(
+                    "#50 is filed, so don't file it again: finish it with "
+                    "board.py move 50 'In Progress' and board.py priority 50 P1",
+                    err,
+                )
+                self.assertEqual(len(fake.filed), 1)
+
     def test_a_label_another_run_made_meanwhile_is_used(self):
         fake = self.use(FakeGh(label_race={"new"}))
         code, out, err = self.run_main("file", "t", "-", "--label", "new")
@@ -1378,6 +1395,25 @@ class NotYours(BoardTest):
         self.assertEqual(code, 0, err)
         self.assertNotIn("Not on the board", out)
         self.assertFalse(any("issues(states:OPEN" in " ".join(c) for c in fake.calls))
+
+    def test_show_with_not_mine_lists_what_the_board_lacks_as_on_the_user_s_own(self):
+        # init on a repo that isn't the user's, when they still want its board set up, reads
+        # what to fix from show: its workflows, its views and the issues not on it.
+        self.use(
+            FakeGh(
+                permission="TRIAGE",
+                workflows=[{"name": "Item closed", "enabled": False}],
+                views=[],
+                issues=[[open_issue(3, "loose", boards=())]],
+            )
+        )
+        code, out, err = self.run_main("show", "--not-mine")
+        self.assertEqual(code, 0, err)
+        lines = out.splitlines()
+        self.assertTrue(lines[0].startswith("Not yours: o/r belongs to o"), out)
+        self.assertIn("Workflows off: Item closed", lines)
+        self.assertIn("Views missing: Open work, Milestones, Recently done", lines)
+        self.assertEqual(lines[-3:-1], ["Not on the board:", "  #3 loose"])
 
     def test_not_mine_lets_the_user_s_own_request_through(self):
         fake = self.use(FakeGh(permission="TRIAGE"))
