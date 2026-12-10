@@ -189,6 +189,15 @@ def load_corkboard(root: Path) -> Corkboard | None:
 # ---------------------------------------------------------------- GitHub
 
 
+def blockers(issue: str) -> set[str]:
+    """The node ids of the issues an issue is blocked by."""
+    found = gb.graphql(
+        "query($i:ID!){node(id:$i){... on Issue{blockedBy(first:100){nodes{id}}}}}",
+        i=issue,
+    )["node"]
+    return {b["id"] for b in ((found or {}).get("blockedBy") or {}).get("nodes", [])}
+
+
 class GitHub:
     """Every call the migration makes to GitHub, through the gh CLI."""
 
@@ -318,6 +327,7 @@ class GitHub:
             title,
             "--format",
             "json",
+            once=True,
         )
         number = json.loads(made)["number"]
         self.link_project(number)
@@ -327,6 +337,8 @@ class GitHub:
         return gb.views(self.repo, self.project)
 
     def post(self, path: str, payload: dict, method: str = "POST") -> dict:
+        # A POST makes something new, which a second one would make again. A PATCH sets
+        # what's there, so it can be made again.
         return json.loads(
             gb.gh(
                 "api",
@@ -336,6 +348,7 @@ class GitHub:
                 "--input",
                 "-",
                 input=json.dumps(payload),
+                once=method == "POST",
             )
         )
 
@@ -388,17 +401,23 @@ class GitHub:
         )
 
     def add_sub_issue(self, parent: str, child: str) -> None:
-        gb.graphql(
-            "mutation($p:ID!,$c:ID!){addSubIssue(input:{issueId:$p,subIssueId:$c}){issue{id}}}",
-            p=parent,
-            c=child,
+        gb.change(
+            lambda: gb.graphql(
+                "mutation($p:ID!,$c:ID!){addSubIssue(input:{issueId:$p,subIssueId:$c}){issue{id}}}",
+                p=parent,
+                c=child,
+            ),
+            lambda: gb.parent_of(child) == parent,
         )
 
     def add_blocked_by(self, issue: str, blocker: str) -> None:
-        gb.graphql(
-            "mutation($i:ID!,$b:ID!){addBlockedBy(input:{issueId:$i,blockingIssueId:$b}){issue{id}}}",
-            i=issue,
-            b=blocker,
+        gb.change(
+            lambda: gb.graphql(
+                "mutation($i:ID!,$b:ID!){addBlockedBy(input:{issueId:$i,blockingIssueId:$b}){issue{id}}}",
+                i=issue,
+                b=blocker,
+            ),
+            lambda: blocker in blockers(issue),
         )
 
     def move(self, number: int, status: str) -> None:
@@ -1039,6 +1058,13 @@ def main(argv: list[str] | None = None, github=None) -> int:
         if p.notes:
             print("For you to look at:")
             print("\n".join(f"  - {x}" for x in p.notes))
+    except gb.Unsure as problem:
+        # A run finds what an earlier one made, such as an issue by its marker, and skips it.
+        print(
+            f"migrate.py: {problem}. Run migrate.py run again, which skips what this run made",
+            file=sys.stderr,
+        )
+        return 1
     except Fail as problem:
         print(f"migrate.py: {problem}", file=sys.stderr)
         return 1

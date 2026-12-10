@@ -86,6 +86,9 @@ def view(name, layout="TABLE_LAYOUT", filter=None, grouped=0, columns=0, sorted=
     }
 
 
+GATEWAY = "gh: HTTP 502: Bad Gateway (https://api.github.com/graphql)"
+
+
 class FakeGh:
     """Answers gh's calls the way GitHub would for one repo, o/r, and records them."""
 
@@ -108,6 +111,8 @@ class FakeGh:
         taken=None,
         create_error="gh: Name has already been taken",
         lookup_error=None,
+        gateway=(),
+        lost=(),
     ):
         """priority is the board's Priority field: None for none, its option names for a
         single select, or ("text", name) for a text field with that name."""
@@ -122,6 +127,12 @@ class FakeGh:
         self.lookup_error = lookup_error
         self.create_failed = False
         self.fork_of = fork_of
+        # gateway: the calls that fail with a gateway error the first time, after they make
+        # their change. A mutation by its name, or "POST views" for making a view.
+        self.gateway, self.gatewayed = set(gateway), set()
+        # lost: the calls that fail with a gateway error before GitHub makes their change.
+        self.lost = set(lost)
+        self.parents = {}
         self.boards = [project()] if boards is None else list(boards)
         self.views = (
             [view(v["name"]) for v in board.VIEWS] if views is None else list(views)
@@ -163,7 +174,12 @@ class FakeGh:
             )
         return fields
 
-    def __call__(self, *args, input=None):
+    def after_change(self, name):
+        if name in self.gateway and name not in self.gatewayed:
+            self.gatewayed.add(name)
+            raise board.Fail(GATEWAY)
+
+    def __call__(self, *args, input=None, once=False):
         self.calls.append(args)
         if args[:2] == ("repo", "view"):
             return "o/r\n"
@@ -171,9 +187,13 @@ class FakeGh:
             body = json.loads(input)
             if body["name"] in self.refuse:
                 raise board.Fail("gh: Field validation errors (HTTP 400)")
+            if "POST views" in self.lost:
+                raise board.Fail(GATEWAY)
             self.posted.append(
                 (args[args.index("--input") - 1], args[args.index("-H") + 1], body)
             )
+            self.views.append(view(body["name"]))
+            self.after_change("POST views")
             return json.dumps(
                 {
                     "html_url": f"https://github.com/users/o/projects/20/views/{len(self.posted) + 1}"
@@ -267,8 +287,26 @@ class FakeGh:
             data = {
                 "node": {"fields": {"nodes": self.board_fields()[: self.first(query)]}}
             }
+        elif "addSubIssue" in query:
+            if vars["c"] in self.parents:
+                raise board.Fail("gh: the issue already has a parent")
+            self.parents[vars["c"]] = vars["p"]
+            data = {"addSubIssue": {"issue": {"id": vars["p"]}}}
+        elif "parent{" in query:
+            parent = self.parents.get(vars["c"])
+            data = {"node": {"parent": parent and {"id": parent}}}
+        elif "deleteProjectV2View" in query:
+            if all(v["id"] != vars["v"] for v in self.views):
+                raise board.Fail(
+                    f"gh: Could not resolve to a node with the global id of '{vars['v']}'"
+                )
+            self.views = [v for v in self.views if v["id"] != vars["v"]]
+            data = {"deleteProjectV2View": {"projectV2View": {"id": vars["v"]}}}
         else:
             data = {}
+        for name in self.gateway:
+            if name in query:
+                self.after_change(name)
         return json.dumps({"data": data})
 
     @staticmethod
@@ -296,6 +334,27 @@ class BoardTest(unittest.TestCase):
         original = board.gh
         board.gh = fake
         self.addCleanup(setattr, board, "gh", original)
+        return fake
+
+    def through_gh(self, fake):
+        """Put the fake behind board's own gh, so its calls made again are tested too. A call the
+        fake fails exits 1 with its message, and gh's waits are kept in self.waits, not slept."""
+        self.fake, self.waits = fake, []
+
+        def run(args, input=None, **_):
+            try:
+                return subprocess.CompletedProcess(
+                    args, 0, fake(*args[1:], input=input), ""
+                )
+            except board.Fail as problem:
+                return subprocess.CompletedProcess(args, 1, "", str(problem))
+
+        for patch in (
+            mock.patch.object(board.subprocess, "run", run),
+            mock.patch.object(board.time, "sleep", self.waits.append),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
         return fake
 
     def run_main(self, *argv, stdin=""):
@@ -886,6 +945,83 @@ class Views(BoardTest):
         self.assertEqual((code, out), (1, ""))
         self.assertIn("board.py: gh: Field validation errors", err)
         self.assertEqual(fake.mutations("deleteProjectV2View"), [])
+
+
+class Gateway(BoardTest):
+    """GitHub can answer a call with a gateway error (HTTP 502) after it made the change."""
+
+    def test_a_sub_issue_linked_before_the_error_is_linked(self):
+        fake = self.through_gh(FakeGh(gateway={"addSubIssue"}))
+        code, out, err = self.run_main("sub", "7", "8")
+        self.assertEqual((code, out, err), (0, "#8 is a sub-issue of #7\n", ""))
+        self.assertEqual(fake.parents, {"I8": "I7"})
+
+    def test_a_status_update_is_sent_once_and_may_have_been_posted(self):
+        fake = self.through_gh(FakeGh(gateway={"createProjectV2StatusUpdate"}))
+        code, out, err = self.run_main("update", "on-track", "-", stdin="All done.\n")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("the status update may have been posted", err)
+        self.assertIn("https://github.com/users/o/projects/20", err)
+        self.assertEqual(len(fake.mutations("createProjectV2StatusUpdate")), 1)
+
+    def test_move_and_priority_make_their_changes_again(self):
+        # Adding an item the board holds, or setting a field to the value it has, changes nothing.
+        for name in ("addProjectV2ItemById", "updateProjectV2ItemFieldValue"):
+            for argv, said in (
+                (("move", "7", "Done"), "#7 is Done on Printborn\n"),
+                (("priority", "7", "P1"), "#7 is P1 on Printborn\n"),
+            ):
+                with self.subTest(mutation=name, command=argv[0]):
+                    fake = self.through_gh(
+                        FakeGh(gateway={name}, priority=["P0", "P1", "P2"])
+                    )
+                    code, out, err = self.run_main(*argv)
+                    self.assertEqual((code, out), (0, said), err)
+                    self.assertEqual(len(fake.mutations(name)), 2)
+                    self.assertEqual(self.waits, [1])
+
+    def test_a_view_made_before_the_error_is_added(self):
+        fake = self.through_gh(FakeGh(views=[view("View 1")], gateway={"POST views"}))
+        code, out, err = self.run_main("views")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Added Open work\n", out)
+        self.assertIn("Removed View 1", out)
+        self.assertEqual(
+            [p[2]["name"] for p in fake.posted], [v["name"] for v in board.VIEWS]
+        )
+        self.assertEqual(
+            [v["name"] for v in fake.views], [v["name"] for v in board.VIEWS]
+        )
+
+    def test_a_view_not_on_the_board_after_the_error_may_have_been_added(self):
+        # GitHub may still be making it, so it isn't asked for again.
+        fake = self.through_gh(FakeGh(views=[view("View 1")], lost={"POST views"}))
+        code, out, err = self.run_main("views")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("the view Open work may have been added", err)
+        self.assertIn("board.py views again", err)
+        self.assertEqual(len([c for c in fake.calls if "--input" in c]), 1)
+        self.assertEqual([v["name"] for v in fake.views], ["View 1"])
+        # migrate.py adds views too, and says to run itself again after an Unsure.
+        self.through_gh(FakeGh(views=[view("View 1")], lost={"POST views"}))
+        with self.assertRaises(board.Unsure):
+            board.views("o/r", None)
+
+    def test_view_1_removed_before_the_error_is_removed(self):
+        fake = self.through_gh(
+            FakeGh(views=[view("View 1")], gateway={"deleteProjectV2View"})
+        )
+        code, out, err = self.run_main("views")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(
+            out.endswith(
+                "Removed View 1, the table of every item a new board starts with\n"
+            ),
+            out,
+        )
+        self.assertEqual(
+            [v["name"] for v in fake.views], [v["name"] for v in board.VIEWS]
+        )
 
 
 class RetryTest(unittest.TestCase):

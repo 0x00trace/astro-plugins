@@ -75,14 +75,24 @@ class NoBoard(Fail):
     """No open board is linked to the repo."""
 
 
+class Unsure(Fail):
+    """GitHub failed a call that it may have made the change for first."""
+
+
 # Errors after which GitHub made no change, so the same call can be made again.
 TRANSIENT = re.compile(
-    r"temporary conflict|try again|secondary rate limit|HTTP 50[23]", re.IGNORECASE
+    r"temporary conflict|try again|secondary rate limit", re.IGNORECASE
 )
+# A gateway error, which can come after GitHub made the change: as gh api says it, and as gh
+# project says it.
+GATEWAY = re.compile(r"HTTP 50[23]|status code: 50[23]")
 WAITS = (1, 3, 9)
 
 
-def gh(*args: str, input: str | None = None) -> str:
+def gh(*args: str, input: str | None = None, once: bool = False) -> str:
+    """Run gh, and make the call again after an error that says to wait. once: the call would
+    make its change again if made twice, such as posting a status update, so after a gateway
+    error it isn't, and gh raises Unsure. Reads and the other changes are made again."""
     for wait in (*WAITS, None):
         try:
             done = subprocess.run(
@@ -93,18 +103,38 @@ def gh(*args: str, input: str | None = None) -> str:
         if done.returncode == 0:
             return done.stdout
         problem = done.stderr.strip() or f"gh {args[0]} failed"
-        if wait is None or not TRANSIENT.search(problem):
+        if once and GATEWAY.search(problem):
+            raise Unsure(
+                f"{problem}. GitHub may have made the change before it failed, "
+                "so it wasn't asked again"
+            )
+        if wait is None or not (TRANSIENT.search(problem) or GATEWAY.search(problem)):
             raise Fail(problem)
         time.sleep(wait)
     raise AssertionError("unreachable")
 
 
-def graphql(query: str, **variables: str | int) -> dict:
+def graphql(query: str, *, once: bool = False, **variables: str | int) -> dict:
     args = ["api", "graphql", "-f", f"query={query}"]
     for key, value in variables.items():
         # -F would read a string like "123" or "true" as a number or a boolean.
         args += ["-F" if isinstance(value, int) else "-f", f"{key}={value}"]
-    return json.loads(gh(*args))["data"]
+    return json.loads(gh(*args, once=once))["data"]
+
+
+def change(make, made) -> None:
+    """Make a change that GitHub refuses once it's made, such as linking a sub-issue. GitHub can
+    make it and still fail, as with a gateway error, after which the call made again is refused.
+    So after a failure, made() says whether the change is there before it counts as failed."""
+    try:
+        make()
+    except Fail as failed:
+        try:
+            if made():
+                return
+        except Fail:
+            pass
+        raise failed from None
 
 
 def this_repo() -> str:
@@ -342,13 +372,22 @@ def sub(repo: str, parent: str, children: list[str]) -> list[str]:
             raise Fail(f"#{number} is a pull request; only an issue can be a sub-issue")
     said = []
     for child_id, _, number in found:
-        graphql(
-            "mutation($p:ID!,$c:ID!){addSubIssue(input:{issueId:$p,subIssueId:$c}){issue{id}}}",
-            p=parent_id,
-            c=child_id,
+        change(
+            lambda c=child_id: graphql(
+                "mutation($p:ID!,$c:ID!){addSubIssue(input:{issueId:$p,subIssueId:$c}){issue{id}}}",
+                p=parent_id,
+                c=c,
+            ),
+            lambda c=child_id: parent_of(c) == parent_id,
         )
         said.append(f"#{number} is a sub-issue of #{parent_number}")
     return said
+
+
+def parent_of(issue: str) -> str | None:
+    """The node id of an issue's parent, or None when it has none."""
+    found = graphql("query($c:ID!){node(id:$c){... on Issue{parent{id}}}}", c=issue)
+    return ((found["node"] or {}).get("parent") or {}).get("id")
 
 
 def update(repo: str, project: int | None, status: str, body: str) -> str:
@@ -359,13 +398,20 @@ def update(repo: str, project: int | None, status: str, body: str) -> str:
     if not body.strip():
         raise Fail("the status update's body is empty")
     b = board(repo, project)
-    posted = graphql(
-        """mutation($p:ID!,$s:ProjectV2StatusUpdateStatus!,$b:String!){createProjectV2StatusUpdate(input:{
-        projectId:$p,status:$s,body:$b}){statusUpdate{createdAt}}}""",
-        p=b["id"],
-        s=status.upper().replace("-", "_"),
-        b=body.strip(),
-    )
+    try:
+        posted = graphql(
+            """mutation($p:ID!,$s:ProjectV2StatusUpdateStatus!,$b:String!){createProjectV2StatusUpdate(input:{
+            projectId:$p,status:$s,body:$b}){statusUpdate{createdAt}}}""",
+            once=True,
+            p=b["id"],
+            s=status.upper().replace("-", "_"),
+            b=body.strip(),
+        )
+    except Unsure as unsure:
+        raise Fail(
+            f"the status update may have been posted: {unsure}. "
+            f"Look at {b['url']} before you post it again"
+        ) from None
     return f"Posted a status update ({status}) on {b['title']} at {posted['createProjectV2StatusUpdate']['statusUpdate']['createdAt']}"
 
 
@@ -389,6 +435,10 @@ def untouched(view: dict) -> bool:
     )
 
 
+def board_views(b: dict) -> list[dict]:
+    return graphql(VIEWS_QUERY, id=b["id"])["node"]["views"]["nodes"]
+
+
 def views(repo: str, project: int | None) -> list[str]:
     """Add the VIEWS the board lacks, then drop an untouched View 1 so the board opens on Open work."""
     b = board(repo, project)
@@ -410,25 +460,44 @@ def views(repo: str, project: int | None) -> list[str]:
         for key in ("group_by", "vertical_group_by"):
             if view.get(key) in ids:
                 body[key] = [ids[view[key]]]
-        made = json.loads(
-            gh(
-                "api",
-                "-X",
-                "POST",
-                "-H",
-                f"X-GitHub-Api-Version: {API_VERSION}",
-                path,
-                "--input",
-                "-",
-                input=json.dumps(body),
+        try:
+            made = json.loads(
+                gh(
+                    "api",
+                    "-X",
+                    "POST",
+                    "-H",
+                    f"X-GitHub-Api-Version: {API_VERSION}",
+                    path,
+                    "--input",
+                    "-",
+                    input=json.dumps(body),
+                    once=True,
+                )
             )
-        )
+        except Unsure as unsure:
+            # Made before the error, the view is on the board now. If it isn't, GitHub may
+            # still be making it, so it isn't asked for again.
+            try:
+                there = any(v["name"] == view["name"] for v in board_views(b))
+            except Fail:
+                there = False
+            if not there:
+                # Still Unsure, so migrate.py, which adds views too, says to run it again.
+                raise Unsure(
+                    f"the view {view['name']} may have been added: {unsure}"
+                ) from None
+            said.append(f"Added {view['name']}")
+            continue
         said.append(f"Added {view['name']}: {made['html_url']}")
     for view in found["views"]["nodes"]:
         if untouched(view):
-            graphql(
-                "mutation($v:ID!){deleteProjectV2View(input:{viewId:$v}){projectV2View{id}}}",
-                v=view["id"],
+            change(
+                lambda v=view["id"]: graphql(
+                    "mutation($v:ID!){deleteProjectV2View(input:{viewId:$v}){projectV2View{id}}}",
+                    v=v,
+                ),
+                lambda v=view["id"]: all(left["id"] != v for left in board_views(b)),
             )
             said.append(
                 "Removed View 1, the table of every item a new board starts with"
@@ -633,7 +702,12 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "sub":
             print("\n".join(sub(repo, args.parent, args.children)))
         elif args.command == "views":
-            print("\n".join(views(repo, args.project)))
+            try:
+                print("\n".join(views(repo, args.project)))
+            except Unsure as unsure:
+                raise Fail(
+                    f"{unsure}. Run board.py views again, which adds only the views the board lacks"
+                ) from None
         else:
             if args.file == "-":
                 body = sys.stdin.read()

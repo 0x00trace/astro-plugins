@@ -1,10 +1,12 @@
 import contextlib
 import io
+import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path, PurePosixPath
+from unittest import mock
 
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "scripts"))
@@ -629,6 +631,120 @@ class ParseTest(unittest.TestCase):
             migrate.relink(text, old, new, URL, {}, True),
             "[b](../b.md) [c](../../src/c.py#L2) [d](https://x/y) [e](#top)",
         )
+
+
+class GatewayTest(unittest.TestCase):
+    """GitHub can answer a call with a gateway error (HTTP 502) after it made the change."""
+
+    def answering(self, answers):
+        """Answer gh's calls in turn, each with (exit code, stdout, stderr), without waits."""
+        calls = []
+
+        def run(args, **_):
+            calls.append(args)
+            code, out, err = answers.pop(0)
+            return subprocess.CompletedProcess(args, code, out, err)
+
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(board.subprocess, "run", run))
+        stack.enter_context(mock.patch.object(board.time, "sleep"))
+        self.addCleanup(stack.close)
+        return calls
+
+    def test_a_link_made_before_the_error_is_made(self):
+        gh = migrate.GitHub("me/game", None)
+        for what, make, found in (
+            (
+                "sub-issue",
+                lambda: gh.add_sub_issue("P", "C"),
+                {"node": {"parent": {"id": "P"}}},
+            ),
+            (
+                "blocked-by",
+                lambda: gh.add_blocked_by("C", "B"),
+                {"node": {"blockedBy": {"nodes": [{"id": "A"}, {"id": "B"}]}}},
+            ),
+        ):
+            with self.subTest(what):
+                # Made again after the 502, it's refused, as it's there already.
+                self.answering(
+                    [
+                        (1, "", "gh: HTTP 502: Bad Gateway"),
+                        (1, "", "gh: the link is there already"),
+                        (0, json.dumps({"data": found}), ""),
+                    ]
+                )
+                make()
+
+    def test_a_check_that_finds_no_issue_gives_the_first_error(self):
+        self.answering(
+            [
+                (1, "", "gh: Could not add the blocker"),
+                (0, json.dumps({"data": {"node": None}}), ""),
+            ]
+        )
+        with self.assertRaisesRegex(board.Fail, "Could not add the blocker"):
+            migrate.GitHub("me/game", None).add_blocked_by("C", "B")
+
+    def test_a_link_that_isn_t_there_fails(self):
+        gh = migrate.GitHub("me/game", None)
+        self.answering(
+            [
+                (1, "", "gh: Sub issue may only have one parent"),
+                (0, json.dumps({"data": {"node": {"parent": {"id": "OTHER"}}}}), ""),
+            ]
+        )
+        with self.assertRaisesRegex(board.Fail, "only have one parent"):
+            gh.add_sub_issue("P", "C")
+
+    def test_gh_project_s_own_form_of_a_gateway_error(self):
+        calls = self.answering(
+            [(1, "", 'non-200 OK status code: 502 Bad Gateway body: "{}"')]
+        )
+        with self.assertRaisesRegex(board.Unsure, "may have made"):
+            migrate.GitHub("me/game", None).create_project("game")
+        self.assertEqual(len(calls), 1)
+
+    def test_what_a_second_call_would_make_again_is_asked_for_once(self):
+        gh = migrate.GitHub("me/game", None)
+        for what, make in (
+            ("issue", lambda: gh.create_issue("t", "b", [], None)),
+            ("milestone", lambda: gh.create_milestone("Slice 1", "")),
+            ("label", lambda: gh.create_label("bug")),
+            ("project", lambda: gh.create_project("game")),
+        ):
+            with self.subTest(what):
+                calls = []
+
+                def run(args, calls=calls, **_):
+                    calls.append(args)
+                    return subprocess.CompletedProcess(
+                        args, 1, "", "gh: HTTP 502: Bad Gateway"
+                    )
+
+                with (
+                    mock.patch.object(board.subprocess, "run", run),
+                    mock.patch.object(board.time, "sleep"),
+                    self.assertRaisesRegex(board.Fail, "may have made"),
+                ):
+                    make()
+                self.assertEqual(len(calls), 1)
+
+    def test_run_says_to_run_it_again(self):
+        gh = migrate.GitHub("me/game", None)
+
+        def fail():
+            raise board.Unsure("gh: HTTP 502: Bad Gateway")
+
+        with mock.patch.object(migrate, "make_plan") as plan:
+            plan.return_value = migrate.Plan(Path("."), gh, None, actions=[("x", fail)])
+            err = io.StringIO()
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(err),
+            ):
+                self.assertEqual(migrate.main(["run"], github=gh), 1)
+        self.assertIn("migrate.py run again", err.getvalue())
 
 
 if __name__ == "__main__":
