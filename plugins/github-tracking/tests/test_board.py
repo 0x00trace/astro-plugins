@@ -843,20 +843,27 @@ class Show(BoardTest):
                 "Open milestones: none",
                 "Priorities: P0, P1, P2",
                 "Todo:",
-                "  #25 P0 first",
-                "  #30 P0 finished (closed)",
-                "  #24 P1 second",
-                "  #26 P1 third",
-                "  #27 P2 last",
-                "  (draft) P2 an idea",
+                "  #25 [P0] first",
+                "  #24 [P1] second",
+                "  #26 [P1] third",
+                "  #27 [P2] last",
+                "  (draft) [P2] an idea",
                 "  #31 none",
+                "  #30 [P0] finished (closed)",
                 "In Progress:",
-                "  #32 P2 travel",
+                "  #32 [P2] travel",
                 "Done:",
-                "  #29 P1 reopened (open)",
+                "  #29 [P1] reopened (open)",
                 "No status update yet",
             ],
         )
+
+    def test_a_field_value_github_gives_as_null_is_skipped(self):
+        # GraphQL's schema lets fieldValues hold null for a value the viewer can't see.
+        todo = item("Todo", 1, "sooner", priority="P0")
+        todo["fieldValues"]["nodes"].insert(0, None)
+        self.use(FakeGh(priority=("P0",), pages=[[todo]]))
+        self.assertIn("  #1 [P0] sooner", board.show("o/r", None).splitlines())
 
     def test_reads_a_priority_field_named_in_any_case(self):
         fake = self.use(
@@ -877,7 +884,7 @@ class Show(BoardTest):
         fake.board_fields = lambda: renamed
         self.assertEqual(
             board.show("o/r", None).splitlines()[3:],
-            ["Todo:", "  #1 P0 sooner", "  #2 P1 later", "No status update yet"],
+            ["Todo:", "  #1 [P0] sooner", "  #2 [P1] later", "No status update yet"],
         )
 
     def test_lists_the_views_the_board_lacks(self):

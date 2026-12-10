@@ -626,7 +626,7 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
                 (
                     v["name"]
                     for v in item["fieldValues"]["nodes"]
-                    if (v.get("field") or {}).get("name") == field["name"]
+                    if v and (v.get("field") or {}).get("name") == field["name"]
                 ),
                 None,
             )
@@ -634,15 +634,20 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
             else None
         )
         ref = f"#{c['number']}" if "number" in c else "(draft)"
-        label = " ".join(x for x in (ref, level, c.get("title", "?")) if x)
+        label = " ".join(
+            x for x in (ref, level and f"[{level}]", c.get("title", "?")) if x
+        )
         # A closed item that isn't Done, or an open one that is, is the board out of step.
         if closed:
             label += f" ({c['state'].lower()})"
         elif status == "Done":
             label += " (open)"
-        # P0 first, then the field's other options in order, then items with none. sorted keeps
-        # the board's order among items of the same priority.
+        # P0 first, then the field's other options in order, then items with none, then closed
+        # items waiting to move to Done, so the first item in Todo is the one to start next.
+        # sorted keeps the board's order among items of the same rank.
         rank = levels.index(level) if level in levels else len(levels)
+        if closed and levels:
+            rank = len(levels) + 1
         by_status[status].append((rank, label))
     order = [o["name"] for o in b["field"]["options"]] + ["No status"]
     for status in sorted(
