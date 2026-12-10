@@ -81,7 +81,12 @@ class NoBoard(Fail):
     """No open board is linked to the repo."""
 
 
-class Unsure(Fail):
+class Rerun(Fail):
+    """A stop partway through a change, which running the command again finishes. The caller says
+    what to run."""
+
+
+class Unsure(Rerun):
     """GitHub failed a call that it may have made the change for first."""
 
 
@@ -629,6 +634,7 @@ def views(repo: str, project: int | None, said: list[str] | None = None) -> list
     path = f"{'users' if owner['__typename'] == 'User' else 'orgs'}/{owner['login']}/projectsV2/{b['number']}/views"
     plan = plan_views(found["views"]["nodes"], set(ids))
     old = {id for *_, drops in plan for id in drops}
+    kept = "; the board keeps its old views until a run gets through" if old else ""
     for view, _, why, _ in plan:
         if why is None:
             continue
@@ -672,16 +678,13 @@ def views(repo: str, project: int | None, said: list[str] | None = None) -> list
             if not there:
                 # Still Unsure, so migrate.py, which adds views too, says to run it again.
                 raise Unsure(
-                    f"the view {view['name']} may have been added: {unsure}"
+                    f"the view {view['name']} may have been added: {unsure}{kept}"
                 ) from None
             said.append(f"Added {view['name']}{why}")
         except Fail as failed:
             if not old:
                 raise
-            raise Fail(
-                f"{failed}. Run board.py views again to finish: the board keeps its old views "
-                "until then"
-            ) from None
+            raise Rerun(f"{failed}{kept}") from None
     for view, _, _, drops in plan:
         for id in drops:
             drop(b, id)
@@ -933,9 +936,10 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "views":
                 try:
                     out = "\n".join(views(repo, args.project, said))
-                except Unsure as unsure:
+                except Rerun as unsure:
                     raise Fail(
-                        f"{unsure}. Run board.py views again, which makes only the views the board still needs"
+                        f"{str(unsure).rstrip('.')}. Run board.py views again, which makes only "
+                        "the views the board still needs"
                     ) from None
             else:
                 if args.file == "-":

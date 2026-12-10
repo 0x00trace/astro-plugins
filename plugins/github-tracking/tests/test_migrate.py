@@ -728,6 +728,19 @@ class BoardTest(RepoTest):
         self.run_migrate("run")
         self.assertEqual(self.gh.calls, [("add_views",)])
 
+    def test_views_stopped_partway_says_to_run_migrate_again(self):
+        self.gh.views_to_update = ["Open work"]
+
+        def refused():
+            raise board.Rerun(
+                "gh: refused; the board keeps its old views until a run gets through"
+            )
+
+        self.gh.add_views = refused
+        code, _, err = self.run_migrate("run")
+        self.assertEqual(code, 1)
+        self.assertIn("Run migrate.py run again", err)
+
     def test_a_tidy_repo_has_nothing_to_migrate(self):
         code, out, _ = self.run_migrate("run")
         self.assertEqual(code, 0)

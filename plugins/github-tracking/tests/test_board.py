@@ -1479,7 +1479,24 @@ class Views(BoardTest):
         code, _, err = self.run_main("views")
         self.assertEqual(code, 1)
         self.assertIn("Field validation errors", err)
+        self.assertIn("the board keeps its old views", err)
         self.assertIn("board.py views again", err)
+
+    def test_views_leaves_saying_what_to_run_again_to_its_caller(self):
+        # migrate.py adds views too, and says to run itself again.
+        for kw in ({"refuse": ("Milestones",)}, {"lost": {("POST", "Milestones")}}):
+            with self.subTest(**kw):
+                self.through_gh(
+                    FakeGh(
+                        views=[made(v, before=True) for v in board.VIEWS],
+                        priority=PRIORITIES,
+                        **kw,
+                    )
+                )
+                with self.assertRaises(board.Fail) as stopped:
+                    board.views("o/r", None)
+                self.assertIn("the board keeps its old views", str(stopped.exception))
+                self.assertNotIn("board.py", str(stopped.exception))
 
 
 class Gateway(BoardTest):

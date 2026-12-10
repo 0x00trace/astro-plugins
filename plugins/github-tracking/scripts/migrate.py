@@ -1203,7 +1203,7 @@ def main(argv: list[str] | None = None, github=None) -> int:
         if p.notes:
             print("For you to look at:")
             print("\n".join(f"  - {x}" for x in p.notes))
-    except gb.Unsure as problem:
+    except gb.Rerun as problem:
         # A run finds what an earlier one made, such as an issue by its marker, and skips it.
         print(
             f"migrate.py: {problem}. Run migrate.py run again, which skips what this run made",
