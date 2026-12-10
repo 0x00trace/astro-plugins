@@ -2,10 +2,10 @@
 """Make the GitHub Projects calls that keep a repo's board true, through the gh CLI.
 
 It finds the board linked to the repo and the board's Status and Priority fields itself, so no
-repo needs to keep a project's ids in its CLAUDE.md. Commands: show where the board stands, move an
-issue or PR to a status (adding it to the board first), make issues sub-issues of another,
-set an issue's or PR's priority, post a status update, and give the board its views. Stdlib
-only, so any python3 runs it.
+repo needs to keep a project's ids in its CLAUDE.md. Commands: show where the board stands, file an
+issue onto the board, move issues and PRs to a status (adding them to the board first), make
+issues sub-issues of another, set an issue's or PR's priority, post a status update, and give the
+board its views. Stdlib only, so any python3 runs it.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -283,13 +284,8 @@ def place(
     said[-1] = done
 
 
-def move(
-    repo: str, project: int | None, ref: str, status: str, said: list[str] | None = None
-) -> list[str]:
-    """Put an item on the board at a status. said, when given, gets each change as it's made, as
-    in views."""
-    said = [] if said is None else said
-    b = board(repo, project)
+def status_option(b: dict, status: str) -> dict:
+    """The board's Status option with that name, in any case."""
     options = b["field"]["options"]
     option = pick(options, status)
     if not option:
@@ -297,7 +293,10 @@ def move(
             f"the board {b['title']} has no status {status!r}; it has "
             + ", ".join(o["name"] for o in options)
         )
-    node, _, number = content(repo, ref)
+    return option
+
+
+def set_status(b: dict, node: str, number: int, option: dict, said: list[str]) -> None:
     place(
         b["id"],
         node,
@@ -307,6 +306,24 @@ def move(
         f"#{number} is on {b['title']}, but its status may not be {option['name']}",
         f"#{number} is {option['name']} on {b['title']}",
     )
+
+
+def move(
+    repo: str,
+    project: int | None,
+    refs: list[str],
+    status: str,
+    said: list[str] | None = None,
+) -> list[str]:
+    """Put items on the board at a status. Each is found before any moves, so a bad one moves
+    none. said, when given, gets each change as it's made, as in views."""
+    said = [] if said is None else said
+    b = board(repo, project)
+    option = status_option(b, status)
+    # By node id, so an item given twice, by number and by URL, moves once.
+    found = {node: number for node, _, number in (content(repo, r) for r in refs)}
+    for node, number in found.items():
+        set_status(b, node, number, option, said)
     return said
 
 
@@ -368,12 +385,10 @@ def add_priority_field(b: dict, said: list[str]) -> dict:
     return field
 
 
-def priority(
-    repo: str, project: int | None, ref: str, level: str, said: list[str] | None = None
-) -> list[str]:
-    """Set an item's priority, giving the board a Priority field with PRIORITIES if it has none.
-    said, when given, gets each change as it's made, as in views."""
-    b = board(repo, project)
+def priority_for(b: dict, level: str) -> dict | None:
+    """The board's Priority field, when level is one of its options, or None when the board has no
+    Priority field and level is one of PRIORITIES, which set_priority gives it. Fails on any
+    other level, before anything changes."""
     field = board_priority(b)
     if field and not field["options"]:
         raise no_options(b, field)
@@ -390,9 +405,19 @@ def priority(
             f"the board {b['title']} has no Priority field, and the one board.py gives a "
             f"board has {', '.join(names)}, not {level!r}"
         )
-    # Find the item before making the field, so a bad one leaves the board as it was.
-    node, _, number = content(repo, ref)
-    said = [] if said is None else said
+    return field
+
+
+def set_priority(
+    b: dict,
+    node: str,
+    number: int,
+    field: dict | None,
+    level: str,
+    said: list[str],
+) -> None:
+    """Set an item's priority, giving the board a Priority field with PRIORITIES if it has none
+    (field None, from priority_for)."""
     if not field:
         field = add_priority_field(b, said)
     option = pick(field["options"], level)
@@ -410,6 +435,132 @@ def priority(
         f"#{number} is on {b['title']}, but its priority may not be {option['name']}",
         f"#{number} is {option['name']} on {b['title']}",
     )
+
+
+def priority(
+    repo: str, project: int | None, ref: str, level: str, said: list[str] | None = None
+) -> list[str]:
+    """Set an item's priority, giving the board a Priority field with PRIORITIES if it has none.
+    said, when given, gets each change as it's made, as in views."""
+    b = board(repo, project)
+    field = priority_for(b, level)
+    # Find the item before making the field, so a bad one leaves the board as it was.
+    node, _, number = content(repo, ref)
+    said = [] if said is None else said
+    set_priority(b, node, number, field, level, said)
+    return said
+
+
+def labels_of(repo: str) -> dict[str, str]:
+    """The repo's labels, by their names in lower case. GitHub matches a label's name in any case."""
+    names = gh(
+        "api", f"repos/{repo}/labels?per_page=100", "--paginate", "--jq", ".[].name"
+    )
+    return {n.casefold(): n for n in names.splitlines() if n}
+
+
+def make_label(repo: str, name: str, said: list[str]) -> None:
+    """Make a label the repo lacks, as gh label create would, with GitHub's own default color."""
+    try:
+        gh("api", f"repos/{repo}/labels", "-X", "POST", "-f", f"name={name}")
+        said.append(f"Made the label {name} in {repo}")
+    except Fail as failed:
+        # Another run may have made it meanwhile, or a retried call made it before the retry
+        # failed. If not, say why the make failed.
+        try:
+            there = name.casefold() in labels_of(repo)
+        except Fail:
+            raise failed from None
+        if not there:
+            raise
+        said.append(f"{repo} has the label {name} now")
+
+
+def file_issue(
+    repo: str,
+    project: int | None,
+    title: str,
+    body: str,
+    labels: list[str],
+    level: str | None,
+    status: str,
+    said: list[str] | None = None,
+    not_mine: bool = False,
+) -> list[str]:
+    """File an issue with its labels, making any the repo lacks, and put it on the board at a
+    status and priority. not_mine: it was given --not-mine, which the commands a stop after
+    filing says to finish with need too. The board, status and priority are checked before anything is made, so
+    a bad one files nothing. said, when given, gets each change as it's made, as in views."""
+    said = [] if said is None else said
+    if not title.strip():
+        raise Fail("an issue needs a title")
+    # As for a status update: an empty body is a file or a pipe that didn't hold it.
+    if not body.strip():
+        raise Fail("the issue's body is empty")
+    b = board(repo, project)
+    # The repo and board this run found, for the commands a stop says to run next, which may run
+    # in another repo's checkout, or after another board is linked.
+    again = f" --repo {shlex.quote(repo)} --project {b['number']}" + (
+        " --not-mine" if not_mine else ""
+    )
+    option = status_option(b, status)
+    field = priority_for(b, level) if level else None
+    have = labels_of(repo) if labels else {}
+    names = []
+    for label in labels:
+        if label.casefold() in {n.casefold() for n in names}:
+            continue
+        if label.casefold() not in have:
+            make_label(repo, label, said)
+        names.append(have.get(label.casefold(), label))
+    try:
+        made = json.loads(
+            gh(
+                "api",
+                f"repos/{repo}/issues",
+                "-X",
+                "POST",
+                "--input",
+                "-",
+                input=json.dumps(
+                    {"title": title.strip(), "body": body, "labels": names}
+                ),
+                once=True,
+            )
+        )
+    except Unsure as unsure:
+        raise Fail(
+            f"the issue may have been filed: {unsure}. Look for it with gh issue list "
+            f"--repo {shlex.quote(repo)} before you file it again"
+        ) from None
+    number = made["number"]
+    said.append(f"Filed #{number}: {made['html_url']}")
+    # GitHub leaves off the labels of someone who can't label the repo's issues, and says nothing.
+    kept = {(label or {}).get("name", "").casefold() for label in made["labels"]}
+    dropped = [n for n in names if n.casefold() not in kept]
+    if dropped:
+        said.append(
+            f"GitHub left off #{number}'s labels {', '.join(dropped)}, "
+            f"as you can't label issues in {repo}"
+        )
+    try:
+        set_status(b, made["node_id"], number, option, said)
+        if level:
+            set_priority(b, made["node_id"], number, field, level, said)
+    except Fail as failed:
+        finish = f"board.py move {number} {shlex.quote(option['name'])}{again}"
+        if level:
+            names = (
+                [o["name"] for o in field["options"]]
+                if field
+                else [p[0] for p in PRIORITIES]
+            )
+            name = next(n for n in names if n.casefold() == level.casefold())
+            finish += f" and board.py priority {number} {shlex.quote(name)}{again}"
+        raise Fail(
+            f"{str(failed).rstrip('.')}. #{number} is filed, so don't file it again: "
+            f"finish it with {finish}"
+        ) from None
     return said
 
 
@@ -734,6 +885,35 @@ ITEMS = (
 )
 
 
+# The repo's open issues, oldest first, with the boards each is on. An issue archived on a board
+# is still among its projectItems.
+OPEN_ISSUES = """query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
+  issues(states:OPEN,first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){
+  pageInfo{hasNextPage endCursor} nodes{number title projectItems(first:100){nodes{project{id}}}}}}}"""
+
+
+def off_board(repo: str, board_id: str) -> list[str]:
+    """The repo's open issues that aren't on the board, as `#N title`, oldest first. The API can't
+    turn on a board's auto-add workflow, so an issue filed on GitHub's site, by a bot or with gh
+    issue create stays off the board until something puts it there."""
+    owner, name = repo.split("/")
+    missing, after = [], None
+    while True:
+        issues = graphql(
+            OPEN_ISSUES, owner=owner, name=name, **({"after": after} if after else {})
+        )["repository"]["issues"]
+        for issue in filter(None, issues["nodes"]):
+            boards = {
+                ((i or {}).get("project") or {}).get("id")
+                for i in issue["projectItems"]["nodes"]
+            }
+            if board_id not in boards:
+                missing.append(f"#{issue['number']} {issue['title']}")
+        if not issues["pageInfo"]["hasNextPage"]:
+            return missing
+        after = issues["pageInfo"]["endCursor"]
+
+
 def notice(theirs: str) -> str:
     return (
         f"Not yours: {theirs}. Follow its own process for issues and its board, "
@@ -839,6 +1019,11 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         lines += [
             f"  {label}" for _, label in sorted(by_status[status], key=lambda x: x[0])
         ]
+    # Which issues go on a board is its owner's choice, so they're missing only from the user's own.
+    missing = [] if theirs else off_board(repo, b["id"])
+    if missing:
+        lines.append("Not on the board:")
+        lines += [f"  {issue}" for issue in missing]
 
     latest = page["statusUpdates"]["nodes"]
     if latest:
@@ -850,6 +1035,14 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
     else:
         lines.append("No status update yet")
     return "\n".join(lines)
+
+
+def read_body(path: str) -> str:
+    """A Markdown file's text, or stdin's for -."""
+    if path == "-":
+        return sys.stdin.read()
+    with open(path) as file:
+        return file.read()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -878,17 +1071,47 @@ def main(argv: list[str] | None = None) -> int:
         "only when the user asked for the change",
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser(
+    sh = commands.add_parser(
         "show",
         parents=[options],
-        help="the board's open milestones, priorities, items not done by priority and latest status update",
+        help="the board's open milestones, priorities, items not done by priority, open issues "
+        "not on it and latest status update",
+    )
+    sh.add_argument(
+        "--not-mine",
+        action="store_true",
+        help="in a repo that isn't yours, also list what's out of step on its board, as for "
+        "your own; only when the user asked to set up or fix its board",
+    )
+    f = commands.add_parser(
+        "file",
+        parents=[options, writes],
+        help="file an issue, making its labels if the repo lacks them, and put it on the board "
+        "at Todo",
+    )
+    f.add_argument("title", help="the issue's title")
+    f.add_argument("file", help="a Markdown file with its body, or - for stdin")
+    f.add_argument(
+        "--label",
+        action="append",
+        default=[],
+        help="a label, made if the repo lacks it; give it again, or separate them with "
+        "commas, for more than one",
+    )
+    f.add_argument(
+        "--priority",
+        help="one of the board's priorities, such as P1; a board with no Priority field gets "
+        "one with " + ", ".join(p[0] for p in PRIORITIES),
+    )
+    f.add_argument(
+        "--status", default="Todo", help="its status on the board; Todo by default"
     )
     m = commands.add_parser(
         "move",
         parents=[options, writes],
-        help="put an issue or PR on the board, at a status",
+        help="put issues or PRs on the board, at a status",
     )
-    m.add_argument("item", help="its number or URL")
+    m.add_argument("items", nargs="+", metavar="item", help="each one's number or URL")
     m.add_argument(
         "status",
         help="one of the board's statuses, such as Todo, 'In Progress' or Done",
@@ -945,9 +1168,31 @@ def main(argv: list[str] | None = None) -> int:
                 if theirs:
                     # Said first, so it's there even when the board can't be found.
                     print(notice(theirs), flush=True)
-                out = show(repo, args.project, theirs)
+                # Asked to set up or fix its board, so what's out of step is shown as on the
+                # user's own.
+                out = show(repo, args.project, None if args.not_mine else theirs)
+            elif args.command == "file":
+                labels = [
+                    n.strip()
+                    for given in args.label
+                    for n in given.split(",")
+                    if n.strip()
+                ]
+                out = "\n".join(
+                    file_issue(
+                        repo,
+                        args.project,
+                        args.title,
+                        read_body(args.file),
+                        labels,
+                        args.priority,
+                        args.status,
+                        said,
+                        args.not_mine,
+                    )
+                )
             elif args.command == "move":
-                out = "\n".join(move(repo, args.project, args.item, args.status, said))
+                out = "\n".join(move(repo, args.project, args.items, args.status, said))
             elif args.command == "priority":
                 out = "\n".join(
                     priority(repo, args.project, args.item, args.priority, said)
@@ -963,12 +1208,7 @@ def main(argv: list[str] | None = None) -> int:
                         "the views the board still needs"
                     ) from None
             else:
-                if args.file == "-":
-                    body = sys.stdin.read()
-                else:
-                    with open(args.file) as file:
-                        body = file.read()
-                out = update(repo, args.project, args.status, body)
+                out = update(repo, args.project, args.status, read_body(args.file))
         except BaseException:
             # Any stop, Ctrl-C too: the changes made before it are on GitHub now.
             if said:
