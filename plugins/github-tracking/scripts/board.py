@@ -243,14 +243,24 @@ def pick(options: list[dict], name: str) -> dict | None:
     return next((o for o in options if o["name"].casefold() == name.casefold()), None)
 
 
-def place(board_id: str, node: str, field: str, option: str) -> None:
-    """Put an issue or PR on the board if it isn't there, and set one of its single-select fields."""
+def place(
+    board_id: str,
+    node: str,
+    field: str,
+    option: str,
+    said: list[str],
+    on: str,
+    done: str,
+) -> None:
+    """Put an issue or PR on the board if it isn't there, and set one of its single-select fields.
+    said gets on once the item is on the board, and then done in its place once the field is set."""
     # Adding an item the board already holds returns the item it has.
     item = graphql(
         "mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}",
         p=board_id,
         c=node,
     )["addProjectV2ItemById"]["item"]["id"]
+    said.append(on)
     graphql(
         """mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,
         fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}""",
@@ -259,9 +269,15 @@ def place(board_id: str, node: str, field: str, option: str) -> None:
         f=field,
         o=option,
     )
+    said[-1] = done
 
 
-def move(repo: str, project: int | None, ref: str, status: str) -> str:
+def move(
+    repo: str, project: int | None, ref: str, status: str, said: list[str] | None = None
+) -> list[str]:
+    """Put an item on the board at a status. said, when given, gets each change as it's made, as
+    in views."""
+    said = [] if said is None else said
     b = board(repo, project)
     options = b["field"]["options"]
     option = pick(options, status)
@@ -271,8 +287,16 @@ def move(repo: str, project: int | None, ref: str, status: str) -> str:
             + ", ".join(o["name"] for o in options)
         )
     node, _, number = content(repo, ref)
-    place(b["id"], node, b["field"]["id"], option["id"])
-    return f"#{number} is {option['name']} on {b['title']}"
+    place(
+        b["id"],
+        node,
+        b["field"]["id"],
+        option["id"],
+        said,
+        f"#{number} is on {b['title']}, but its status may not be {option['name']}",
+        f"#{number} is {option['name']} on {b['title']}",
+    )
+    return said
 
 
 FIELDS_QUERY = "query($id:ID!){node(id:$id){... on ProjectV2{" + FIELDS + "}}}"
@@ -302,8 +326,11 @@ def no_options(b: dict, field: dict) -> Fail:
     )
 
 
-def priority(repo: str, project: int | None, ref: str, level: str) -> list[str]:
-    """Set an item's priority, giving the board a Priority field with PRIORITIES if it has none."""
+def priority(
+    repo: str, project: int | None, ref: str, level: str, said: list[str] | None = None
+) -> list[str]:
+    """Set an item's priority, giving the board a Priority field with PRIORITIES if it has none.
+    said, when given, gets each change as it's made, as in views."""
     b = board(repo, project)
     field = board_priority(b)
     if field and not field["options"]:
@@ -323,7 +350,7 @@ def priority(repo: str, project: int | None, ref: str, level: str) -> list[str]:
         )
     # Find the item before making the field, so a bad one leaves the board as it was.
     node, _, number = content(repo, ref)
-    said = []
+    said = [] if said is None else said
     if not field:
         options = ",".join(
             f"{{name:{json.dumps(name)},color:{color},description:{json.dumps(about)}}}"
@@ -336,7 +363,7 @@ def priority(repo: str, project: int | None, ref: str, level: str) -> list[str]:
                 ... on ProjectV2SingleSelectField{{id name options{{id name}}}}}}}}}}""",
                 p=b["id"],
             )["createProjectV2Field"]["projectV2Field"]
-            said.append(f"Added a Priority field to {b['title']}, with ")
+            added = f"Added a Priority field to {b['title']}"
         except Fail as failed:
             # Another run, such as a second session filing an issue, may have made it meanwhile,
             # or a retried call made it before the retry failed. If not, say why the create failed.
@@ -348,20 +375,31 @@ def priority(repo: str, project: int | None, ref: str, level: str) -> list[str]:
                 raise
             if not field["options"]:
                 raise no_options(b, field) from None
-            said.append(f"{b['title']} has a Priority field now, with ")
-        said[-1] += ", ".join(o["name"] for o in field["options"])
+            added = f"{b['title']} has a Priority field now"
+        # One whole line, so a stop right after it still says what the field has.
+        said.append(f"{added}, with " + ", ".join(o["name"] for o in field["options"]))
     option = pick(field["options"], level)
     if not option:
         raise Fail(
             f"the board {b['title']} has no priority {level!r}; it has "
             + ", ".join(o["name"] for o in field["options"])
         )
-    place(b["id"], node, field["id"], option["id"])
-    said.append(f"#{number} is {option['name']} on {b['title']}")
+    place(
+        b["id"],
+        node,
+        field["id"],
+        option["id"],
+        said,
+        f"#{number} is on {b['title']}, but its priority may not be {option['name']}",
+        f"#{number} is {option['name']} on {b['title']}",
+    )
     return said
 
 
-def sub(repo: str, parent: str, children: list[str]) -> list[str]:
+def sub(
+    repo: str, parent: str, children: list[str], said: list[str] | None = None
+) -> list[str]:
+    """Make children sub-issues of parent. said, when given, gets each link as it's made, as in views."""
     parent_id, kind, parent_number = content(repo, parent)
     if kind != "Issue":
         raise Fail(f"#{parent_number} is a pull request; only an issue has sub-issues")
@@ -370,7 +408,7 @@ def sub(repo: str, parent: str, children: list[str]) -> list[str]:
     for _, kind, number in found:
         if kind != "Issue":
             raise Fail(f"#{number} is a pull request; only an issue can be a sub-issue")
-    said = []
+    said = [] if said is None else said
     for child_id, _, number in found:
         change(
             lambda c=child_id: graphql(
@@ -439,15 +477,18 @@ def board_views(b: dict) -> list[dict]:
     return graphql(VIEWS_QUERY, id=b["id"])["node"]["views"]["nodes"]
 
 
-def views(repo: str, project: int | None) -> list[str]:
-    """Add the VIEWS the board lacks, then drop an untouched View 1 so the board opens on Open work."""
+def views(repo: str, project: int | None, said: list[str] | None = None) -> list[str]:
+    """Add the VIEWS the board lacks, then drop an untouched View 1 so the board opens on Open work.
+
+    said, when given, gets each change as it's made, so a caller can say what was done even when a
+    later view fails."""
     b = board(repo, project)
     found = graphql(VIEWS_QUERY, id=b["id"])["node"]
     ids = {f["name"]: f["databaseId"] for f in found["fields"]["nodes"] if "name" in f}
     have = {v["name"] for v in found["views"]["nodes"]}
     owner = found["owner"]
     path = f"{'users' if owner['__typename'] == 'User' else 'orgs'}/{owner['login']}/projectsV2/{b['number']}/views"
-    said = []
+    said = [] if said is None else said
     for view in VIEWS:
         if view["name"] in have:
             continue
@@ -690,31 +731,43 @@ def main(argv: list[str] | None = None) -> int:
                 f"{theirs}, so its issues and board follow its own process. Change them only "
                 "when the user asks, and then add --not-mine"
             )
-        if args.command == "show":
-            if theirs:
-                # Said first, so it's there even when the board can't be found.
-                print(notice(theirs), flush=True)
-            print(show(repo, args.project, theirs))
-        elif args.command == "move":
-            print(move(repo, args.project, args.item, args.status))
-        elif args.command == "priority":
-            print("\n".join(priority(repo, args.project, args.item, args.priority)))
-        elif args.command == "sub":
-            print("\n".join(sub(repo, args.parent, args.children)))
-        elif args.command == "views":
-            try:
-                print("\n".join(views(repo, args.project)))
-            except Unsure as unsure:
-                raise Fail(
-                    f"{unsure}. Run board.py views again, which adds only the views the board lacks"
-                ) from None
-        else:
-            if args.file == "-":
-                body = sys.stdin.read()
+        # What move, priority, sub and views have done so far, such as an item they put on the
+        # board or found there, said even when one stops partway.
+        said = []
+        try:
+            if args.command == "show":
+                if theirs:
+                    # Said first, so it's there even when the board can't be found.
+                    print(notice(theirs), flush=True)
+                out = show(repo, args.project, theirs)
+            elif args.command == "move":
+                out = "\n".join(move(repo, args.project, args.item, args.status, said))
+            elif args.command == "priority":
+                out = "\n".join(
+                    priority(repo, args.project, args.item, args.priority, said)
+                )
+            elif args.command == "sub":
+                out = "\n".join(sub(repo, args.parent, args.children, said))
+            elif args.command == "views":
+                try:
+                    out = "\n".join(views(repo, args.project, said))
+                except Unsure as unsure:
+                    raise Fail(
+                        f"{unsure}. Run board.py views again, which adds only the views the board lacks"
+                    ) from None
             else:
-                with open(args.file) as file:
-                    body = file.read()
-            print(update(repo, args.project, args.status, body))
+                if args.file == "-":
+                    body = sys.stdin.read()
+                else:
+                    with open(args.file) as file:
+                        body = file.read()
+                out = update(repo, args.project, args.status, body)
+        except BaseException:
+            # Any stop, Ctrl-C too: the changes made before it are on GitHub now.
+            if said:
+                print("\n".join(said), flush=True)
+            raise
+        print(out)
     except (Fail, OSError) as problem:
         print(f"board.py: {problem}", file=sys.stderr)
         return 1
