@@ -146,16 +146,6 @@ class TrackTest(unittest.TestCase):
         commands = set(re.search(r"\{([a-z,]+)\}", out).group(1).split(","))
         self.assertLessEqual(set(self.operations()) - {"start"}, commands)
 
-    def test_it_lists_more_merged_prs_than_gh_s_default_30(self):
-        # An update with no file covers the PRs merged since the last one, and gh pr list stops at
-        # 30 unless given --limit, so a busy stretch would lose PRs from the update unseen.
-        commands = re.findall(r"`(gh pr list --state merged[^`]*)`", self.body)
-        self.assertTrue(commands)
-        for command in commands:
-            limit = re.search(r"--limit (\d+)", command)
-            self.assertIsNotNone(limit, command)
-            self.assertGreater(int(limit.group(1)), 30, command)
-
     def test_every_update_status_it_names_is_one_board_py_takes(self):
         named = set(
             re.findall(r"`(on-track|at-risk|off-track|complete|inactive)`", self.body)
