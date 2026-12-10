@@ -501,10 +501,9 @@ def canon(name: str) -> str:
 
 
 def made_by_views(view: dict, spec: dict, have: set[str]) -> str | None:
-    """ "now" when a view is spec as views makes it, given the names of the board's fields.
-    "before" when it's spec as views made it before its views showed priority: without the
-    Priority field, or with it shown but not sorted by, as some boards' views were made by hand.
-    None for any other view, such as one someone has changed since."""
+    """Whether a view is spec as views makes it now ("now"), as it made it before its views
+    showed priority ("before"), or neither (None), such as one someone has changed since, given
+    the names of the board's fields."""
 
     def names(key: str) -> list[str]:
         return [canon(n["name"]) for n in view[key]["nodes"] if n and n.get("name")]
@@ -529,9 +528,65 @@ def made_by_views(view: dict, spec: dict, have: set[str]) -> str | None:
         (f, "ASC") for f in [spec.get("sort_by")] if f in have
     ]:
         return "now"
-    if not sort and shown in (wanted, wanted - {"Priority"}):
+    if not sort and shown == wanted - {"Priority"}:
         return "before"
     return None
+
+
+def plan_views(
+    nodes: list[dict], have: set[str]
+) -> list[tuple[dict, str | None, str | None, list[str]]]:
+    """What views does with each of VIEWS, given the board's views and the names of its fields:
+    (spec, the view it keeps, why it makes the view, the views it drops). why is "" to add a view
+    the board lacks, and says why for one it makes again. A view someone changed, or one of
+    theirs by that name, leaves its spec out.
+
+    GitHub adds a view after the board's others and can't move one. So once one is added or made
+    again, those after it are made again too, keeping VIEWS in order, and a view out of that order
+    is made again. When nothing else needs doing, the board's own order is left alone."""
+    plans = []
+    for spec in VIEWS:
+        named = [(at, v) for at, v in enumerate(nodes) if v["name"] == spec["name"]]
+        mine = [
+            (at, v["id"], kind)
+            for at, v in named
+            if (kind := made_by_views(v, spec, have)) in ("now", "before")
+        ]
+        if not named or mine:
+            plans.append((spec, mine))
+    if all(len(mine) == 1 and mine[0][2] == "now" for _, mine in plans):
+        return [(spec, mine[0][1], None, []) for spec, mine in plans]
+    out, last, prev, moved = [], -1, None, False
+    for spec, mine in plans:
+        now = [(at, id) for at, id, kind in mine if kind == "now" and at > last]
+        if now and not moved:
+            last, keep = now[0]
+            why = None
+        else:
+            keep = None
+            if not mine:
+                why = ""
+            elif not any(kind == "now" for *_, kind in mine):
+                why = " again, with each issue's priority, P0 first"
+            else:
+                why = f" again, to keep it after {prev}"
+            moved = True
+        out.append((spec, keep, why, [id for _, id, _ in mine if id != keep]))
+        prev = spec["name"]
+    return out
+
+
+def views_to_update(page: dict) -> list[str]:
+    """The VIEWS views would make again, or drop an old copy of, on a board as ITEMS reads it.
+    views gives a board with no Priority field one first, so the board is read as if it had one."""
+    fields = {canon(f["name"]) for f in page["fields"]["nodes"] if f.get("name")}
+    return [
+        spec["name"]
+        for spec, _, why, drops in plan_views(
+            page["views"]["nodes"], fields | {"Priority"}
+        )
+        if why or (why is None and drops)
+    ]
 
 
 def board_views(b: dict) -> list[dict]:
@@ -550,12 +605,9 @@ def drop(b: dict, view: str) -> None:
 
 
 def views(repo: str, project: int | None, said: list[str] | None = None) -> list[str]:
-    """Give the board a Priority field if it has none, add the VIEWS it lacks, and make again each
-    one an earlier views made before its views showed priority. Then drop an untouched View 1 so
-    the board opens on Open work. A view someone has changed is left as it is.
-
-    GitHub adds a view after the board's others and can't move one, so once a view is made again,
-    the VIEWS after it are made again too, to keep them in order.
+    """Give the board a Priority field if it has none, then make its VIEWS as plan_views says: the
+    new views first, then the old ones go, so the board always has one. Then drop an untouched
+    View 1 so the board opens on Open work.
 
     said, when given, gets each change as it's made, so a caller can say what was done even when a
     later view fails."""
@@ -571,75 +623,58 @@ def views(repo: str, project: int | None, said: list[str] | None = None) -> list
     }
     owner = found["owner"]
     path = f"{'users' if owner['__typename'] == 'User' else 'orgs'}/{owner['login']}/projectsV2/{b['number']}/views"
-    first = None  # the first of VIEWS made again
-    for view in VIEWS:
-        named = [v for v in found["views"]["nodes"] if v["name"] == view["name"]]
-        mine = {
-            v["id"]: kind
-            for v in named
-            if (kind := made_by_views(v, view, set(ids))) in ("now", "before")
+    plan = plan_views(found["views"]["nodes"], set(ids))
+    old = {id for *_, drops in plan for id in drops}
+    for view, _, why, _ in plan:
+        if why is None:
+            continue
+        body = {
+            "name": view["name"],
+            "layout": view["layout"],
+            "filter": view["filter"],
+            "visible_fields": [ids[f] for f in view["fields"] if f in ids],
         }
-        if named and not mine:
-            continue  # someone's own view by that name
-        if not named:
-            why = ""
-        elif "now" not in mine.values():
-            why = " again, with each issue's priority, P0 first"
-            first = first or view["name"]
-        elif first:
-            why = f" again, to keep it after {first}"
-        else:
-            why = None
-        if why is not None:
-            body = {
-                "name": view["name"],
-                "layout": view["layout"],
-                "filter": view["filter"],
-                "visible_fields": [ids[f] for f in view["fields"] if f in ids],
-            }
-            for key in ("group_by", "vertical_group_by"):
-                if view.get(key) in ids:
-                    body[key] = [ids[view[key]]]
-            if view.get("sort_by") in ids:
-                body["sort_by"] = [[ids[view["sort_by"]], "asc"]]
-            try:
-                made = json.loads(
-                    gh(
-                        "api",
-                        "-X",
-                        "POST",
-                        "-H",
-                        f"X-GitHub-Api-Version: {API_VERSION}",
-                        path,
-                        "--input",
-                        "-",
-                        input=json.dumps(body),
-                        once=True,
-                    )
+        for key in ("group_by", "vertical_group_by"):
+            if view.get(key) in ids:
+                body[key] = [ids[view[key]]]
+        if view.get("sort_by") in ids:
+            body["sort_by"] = [[ids[view["sort_by"]], "asc"]]
+        try:
+            made = json.loads(
+                gh(
+                    "api",
+                    "-X",
+                    "POST",
+                    "-H",
+                    f"X-GitHub-Api-Version: {API_VERSION}",
+                    path,
+                    "--input",
+                    "-",
+                    input=json.dumps(body),
+                    once=True,
                 )
-                said.append(f"Added {view['name']}{why}: {made['html_url']}")
-            except Unsure as unsure:
-                # Made before the error, the view is on the board now. If it isn't, GitHub may
-                # still be making it, so it isn't asked for again.
-                try:
-                    there = any(
-                        v["id"] not in mine
-                        and made_by_views(v, view, set(ids)) == "now"
-                        for v in board_views(b)
-                    )
-                except Fail:
-                    there = False
-                if not there:
-                    # Still Unsure, so migrate.py, which adds views too, says to run it again.
-                    raise Unsure(
-                        f"the view {view['name']} may have been added: {unsure}"
-                    ) from None
-                said.append(f"Added {view['name']}{why}")
-        # The old one goes once the board has the new one, so the board always has one.
-        for old, kind in mine.items():
-            if why or kind == "before":
-                drop(b, old)
-                said.append(f"Removed the old {view['name']}")
+            )
+            said.append(f"Added {view['name']}{why}: {made['html_url']}")
+        except Unsure as unsure:
+            # Made before the error, the view is on the board now. If it isn't, GitHub may
+            # still be making it, so it isn't asked for again.
+            try:
+                there = any(
+                    v["id"] not in old and made_by_views(v, view, set(ids)) == "now"
+                    for v in board_views(b)
+                )
+            except Fail:
+                there = False
+            if not there:
+                # Still Unsure, so migrate.py, which adds views too, says to run it again.
+                raise Unsure(
+                    f"the view {view['name']} may have been added: {unsure}"
+                ) from None
+            said.append(f"Added {view['name']}{why}")
+    for view, _, _, drops in plan:
+        for id in drops:
+            drop(b, id)
+            said.append(f"Removed the old {view['name']}")
     for view in found["views"]["nodes"]:
         if untouched(view):
             drop(b, view["id"])
@@ -699,18 +734,8 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
     missing = [v["name"] for v in VIEWS if v["name"] not in have]
     if missing and not theirs:
         lines.append("Views missing: " + ", ".join(missing))
-    # Views an earlier views made before they showed priority, which views makes again. It
-    # gives a board with no Priority field one first.
-    fields = {canon(f["name"]) for f in page["fields"]["nodes"] if f.get("name")}
-    stale = []
-    for spec in VIEWS:
-        kinds = {
-            made_by_views(v, spec, fields | {"Priority"})
-            for v in page["views"]["nodes"]
-            if v["name"] == spec["name"]
-        }
-        if "before" in kinds and "now" not in kinds:
-            stale.append(spec["name"])
+    # Views views would make again, such as those made before they showed priority.
+    stale = views_to_update(page)
     if stale and not theirs:
         lines.append("Views to update: " + ", ".join(stale))
     lines.append(

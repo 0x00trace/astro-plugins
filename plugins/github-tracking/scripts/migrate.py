@@ -284,6 +284,7 @@ class GitHub:
         updates = page["statusUpdates"]["nodes"]
         return {
             "views": {v["name"] for v in page["views"]["nodes"]},
+            "views_to_update": gb.views_to_update(page),
             "workflows_off": [
                 w["name"] for w in page["workflows"]["nodes"] if not w["enabled"]
             ],
@@ -674,11 +675,19 @@ def plan_board(p: Plan) -> None:
             f"board {p.board['number']} ({p.board['title']}) is linked to {gh.repo}"
         )
         missing = [v["name"] for v in gb.VIEWS if v["name"] not in state["views"]]
-        if missing:
+        update = state["views_to_update"]
+        if missing or update:
+            what = " and ".join(
+                part
+                for part in (
+                    missing and f"add the board's missing views: {', '.join(missing)}",
+                    update and f"update its views: {', '.join(update)}",
+                )
+                if part
+            )
             p.do(
-                f"add the board's missing views: {', '.join(missing)}, with board.py views, "
-                "which also gives the board a Priority field if it has none and makes again "
-                "the views it made before they showed priority",
+                f"{what}, with board.py views, which also gives the board a Priority field "
+                "if it has none",
                 gh.add_views,
             )
         stale = [

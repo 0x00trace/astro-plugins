@@ -31,6 +31,7 @@ class FakeGitHub:
         self.board_items = {}  # issue number -> status
         self.closed_items = []  # {number, state, status}, on the board already
         self.views = {v["name"] for v in board.VIEWS}
+        self.views_to_update = []
         self.workflows_off = []
         self.latest_update = None
         self.linked = linked
@@ -73,6 +74,7 @@ class FakeGitHub:
     def board_state(self, b):
         return {
             "views": set(self.views),
+            "views_to_update": list(self.views_to_update),
             "workflows_off": list(self.workflows_off),
             "items": [
                 {"number": n, "state": "OPEN", "status": st}
@@ -98,6 +100,7 @@ class FakeGitHub:
     def add_views(self):
         self.log("add_views")
         self.views = {v["name"] for v in board.VIEWS}
+        self.views_to_update = []
         return []
 
     def create_milestone(self, title, description):
@@ -713,6 +716,17 @@ class BoardTest(RepoTest):
             self.gh.calls,
             [("add_views",), ("move", 5, "Done"), ("set_milestone_state", 1, "closed")],
         )
+
+    def test_a_linked_board_s_views_made_before_priority_are_updated(self):
+        self.gh.views_to_update = ["Open work", "Milestones", "Recently done"]
+        _, scan, _ = self.run_migrate("scan")
+        self.assertIn(
+            "update its views: Open work, Milestones, Recently done, with board.py views, "
+            "which also gives the board a Priority field if it has none",
+            scan,
+        )
+        self.run_migrate("run")
+        self.assertEqual(self.gh.calls, [("add_views",)])
 
     def test_a_tidy_repo_has_nothing_to_migrate(self):
         code, out, _ = self.run_migrate("run")
