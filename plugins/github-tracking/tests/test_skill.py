@@ -15,6 +15,11 @@ import migrate
 
 SKILLS = ["track", "init", "migrate"]
 BOARD_SKILLS = ["track", "init"]
+# The gh commands each board skill runs without a permission prompt. Each only reads.
+GH_READS = {
+    "track": {"gh issue view", "gh issue list", "gh pr view", "gh pr list"},
+    "init": {"gh repo view"},
+}
 
 
 def skill(name):
@@ -85,13 +90,22 @@ class BoardSkillsTest(unittest.TestCase):
             code, _ = help_text(board.main, [command, "--help"])
             self.assertEqual(code, 0, command)
 
-    def test_every_gh_command_init_pre_approves_only_reads(self):
-        # Making a board, a label or a milestone changes GitHub, so the user sees each one asked for.
-        front, body = skill("init")
-        approved = re.findall(r"Bash\((gh [a-z]+ [a-z]+) \*\)", front["allowed-tools"])
-        self.assertEqual(set(approved), {"gh repo view"})
-        for command in approved:
-            self.assertRegex(body, rf"(?m)^{command} ")
+    def test_every_gh_command_each_pre_approves_only_reads(self):
+        # Making a board, filing an issue or closing one with gh changes GitHub without board.py's
+        # check that the repo is the user's, so the user sees each one asked for. A read changes
+        # nothing, and an unapproved one stops the skill for a permission prompt all the same.
+        for name, reads in GH_READS.items():
+            with self.subTest(name):
+                front, body = skill(name)
+                approved = set(
+                    re.findall(r"Bash\((gh [a-z]+ [a-z]+) \*\)", front["allowed-tools"])
+                )
+                self.assertEqual(approved, reads)
+                for command in approved:
+                    self.assertIn(command.split()[2], {"view", "list"}, command)
+                named = set(re.findall(r"\bgh [a-z]+ [a-z]+", body))
+                named_reads = {c for c in named if c.split()[2] in {"view", "list"}}
+                self.assertEqual(named_reads, approved)
 
 
 class TrackTest(unittest.TestCase):
@@ -101,13 +115,22 @@ class TrackTest(unittest.TestCase):
     def operations(self):
         return re.findall(r"(?:\[|\| )([a-z]+)", self.front["argument-hint"])
 
-    def test_it_pre_approves_only_board_py(self):
+    def test_it_pre_approves_board_py_and_gh_reads_only(self):
         # Claude loads track before every change, so approving gh issue create or gh label create
         # here would let it file issues and make labels in any repo. board.py file checks first
         # that the repo is the user's, and refuses one that isn't without --not-mine.
         self.assertEqual(
-            self.front["allowed-tools"],
-            "Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *)",
+            self.front["allowed-tools"].split(", "),
+            ["Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *)"]
+            + [
+                f"Bash({command} *)"
+                for command in [
+                    "gh issue view",
+                    "gh issue list",
+                    "gh pr view",
+                    "gh pr list",
+                ]
+            ],
         )
 
     def test_it_places_its_argument_once(self):
