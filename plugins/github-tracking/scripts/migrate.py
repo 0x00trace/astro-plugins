@@ -586,9 +586,19 @@ def unlinked(body: str) -> tuple[str, list[str], bool | None]:
     return head, ids, intact
 
 
+def above_footer(head: str) -> str:
+    """An issue's text above the footer migrate.py gave it, or all of it when the footer is gone.
+    Line ends as GitHub's web editor can save them are read as plain ones."""
+    head = head.replace("\r\n", "\n")
+    found = head.rfind("\n\nMoved from corkboard ")
+    if found != -1:
+        return head[:found]
+    return "" if head.startswith("Moved from corkboard ") else head
+
+
 def as_text(head: str, ids, prefix: str, links: dict) -> list[str]:
     """Those of ids with an issue or PR to link to that are still text in head, above its footer."""
-    text = head.rpartition("\n\n")[0]
+    text = above_footer(head)
     return [
         i
         for i in by_number(ids)

@@ -333,7 +333,7 @@ class RunTest(CorkboardRepo):
         self.assertRegex(
             body,
             r"Moved from corkboard EX-3 · priority medium · created 2026-11-15\n"
-            r"<!-- corkboard: EX-3 sha256:[0-9a-f]{16} -->$",
+            r"<!-- corkboard: EX-3 sha256:[0-9a-f]{16} -->\Z",
         )
         self.assertEqual(self.issues["Do EX-4"]["labels"], ["bug"])
 
@@ -484,7 +484,7 @@ class CutShortTest(CorkboardRepo):
         self.assertIn("Accounts: EX-3, EX-4 and EX-5.", self.accounts["body"])
         self.assertRegex(
             self.accounts["body"],
-            r"\n<!-- corkboard: EX-1 sha256:[0-9a-f]{16} unlinked:EX-3,EX-4,EX-5 -->$",
+            r"\n<!-- corkboard: EX-1 sha256:[0-9a-f]{16} unlinked:EX-3,EX-4,EX-5 -->\Z",
         )
 
     def test_a_rerun_links_them_once_they_have_issues(self):
@@ -507,7 +507,7 @@ class CutShortTest(CorkboardRepo):
         self.assertRegex(
             body,
             r"Moved from corkboard EX-1 · priority medium · created 2026-11-15\n"
-            r"<!-- corkboard: EX-1 sha256:[0-9a-f]{16} unlinked:EX-5 -->$",
+            r"<!-- corkboard: EX-1 sha256:[0-9a-f]{16} unlinked:EX-5 -->\Z",
         )
         self.assertEqual(migrate.MARKER.search(body).group(1), "EX-1")
 
@@ -517,7 +517,7 @@ class CutShortTest(CorkboardRepo):
         self.assertEqual(code, 0, err)
         self.assertIn(f"and [EX-5]({URL}/pull/13).", self.accounts["body"])
         self.assertRegex(
-            self.accounts["body"], r"\n<!-- corkboard: EX-1 sha256:[0-9a-f]{16} -->$"
+            self.accounts["body"], r"\n<!-- corkboard: EX-1 sha256:[0-9a-f]{16} -->\Z"
         )
 
     def test_an_issue_edited_since_is_left_and_named(self):
@@ -532,6 +532,21 @@ class CutShortTest(CorkboardRepo):
             "and PRs by hand",
             out,
         )
+
+    def test_an_edit_in_github_s_web_editor_or_without_the_footer_is_named(self):
+        # The web editor can save a body with Windows line ends, and the footer is the user's to
+        # take out.
+        body = self.accounts["body"]
+        for edited in (
+            body.replace("Accounts", "Edited").replace("\n", "\r\n"),
+            re.sub(r"\n\nMoved from corkboard [^\n]*", "", body),
+        ):
+            with self.subTest(edited=edited):
+                self.accounts["body"] = edited
+                _, out, _ = self.run_migrate("scan")
+                self.assertIn(
+                    f"#{self.accounts['number']} (EX-1) has EX-3, EX-4 as text", out
+                )
 
     def test_text_added_after_the_marker_is_an_edit(self):
         self.accounts["body"] += "\nA note of mine."
