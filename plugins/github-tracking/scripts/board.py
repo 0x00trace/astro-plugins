@@ -83,9 +83,9 @@ class Unsure(Fail):
 TRANSIENT = re.compile(
     r"temporary conflict|try again|secondary rate limit", re.IGNORECASE
 )
-# A gateway error, which can come after GitHub made the change: as gh api says it, and as gh
-# project says it.
-GATEWAY = re.compile(r"HTTP 50[23]|status code: 50[23]")
+# A gateway error (502 Bad Gateway, 503 Service Unavailable or 504 Gateway Timeout), which can
+# come after GitHub made the change: as gh api says it, and as gh project says it.
+GATEWAY = re.compile(r"HTTP 50[234]|status code: 50[234]")
 WAITS = (1, 3, 9)
 
 

@@ -634,7 +634,7 @@ class ParseTest(unittest.TestCase):
 
 
 class GatewayTest(unittest.TestCase):
-    """GitHub can answer a call with a gateway error (HTTP 502) after it made the change."""
+    """GitHub can answer a call with a gateway error (HTTP 502, 503 or 504) after it made the change."""
 
     def answering(self, answers):
         """Answer gh's calls in turn, each with (exit code, stdout, stderr), without waits."""
