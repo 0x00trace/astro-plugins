@@ -1057,7 +1057,7 @@ def main(argv: list[str] | None = None) -> int:
         help="file an issue, making its labels if the repo lacks them, and put it on the board "
         "at Todo",
     )
-    f.add_argument("title")
+    f.add_argument("title", help="the issue's title")
     f.add_argument("file", help="a Markdown file with its body, or - for stdin")
     f.add_argument(
         "--label",

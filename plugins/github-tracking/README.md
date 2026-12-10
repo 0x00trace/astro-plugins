@@ -1,6 +1,6 @@
 # github-tracking
 
-Keeps a repo's GitHub issues, milestones and Projects board true while Claude works, so you can see on GitHub where a project stands instead of asking. Three skills: `/github-tracking:init` sets up a repo's board, `/github-tracking:migrate` moves a repo's corkboard items onto it, and `track` says which work gets an issue and how the board works. Claude loads track in a repo with a GitHub remote before it starts a change, whenever it opens, starts, files or finishes an issue or PR, and when you ask where a project stands. You can also run it as `/github-tracking:track`, with an operation such as `show` or `file`.
+Keeps a repo's GitHub issues, milestones and Projects board true while Claude works, so you can see on GitHub where a project stands instead of asking. Three skills: `/github-tracking:init` sets up a repo's board, `/github-tracking:migrate` moves a repo's corkboard items onto it, and `track` says which work gets an issue and how the board works. Claude loads track in a repo with a GitHub remote before it starts a change, whenever it opens, starts, files or finishes an issue or PR, and when you ask where a project stands. You can also run it as `/github-tracking:track`, with an operation such as `show` or `file`. All three use [`scripts/board.py`](#boardpy), which makes the board's API calls.
 
 ```
 /plugin install github-tracking --marketplace astrosteveo/astro-plugins
@@ -12,25 +12,27 @@ Keeps a repo's GitHub issues, milestones and Projects board true while Claude wo
 /github-tracking:init
 ```
 
-Run it in a repo with a GitHub remote, or ask Claude to set up a board. It makes a Projects board and links it to the repo, gives it a Priority field and its views, checks the board's workflows and puts the open issues on the board. On a repo that already has a board, it adds only what's missing, so running it on an older board gives the board its views. It makes no labels or milestones.
+Run it in a repo with a GitHub remote, or ask Claude to set up a board. It makes a Projects board and links it to the repo, gives it a Priority field and its views, checks the board's workflows, and puts the repo's open issues that aren't on the board on it at Todo, in one `board.py move`. On a repo that already has a board, it adds only what's missing, so running it on an older board gives the board its views. It makes no labels or milestones.
 
 ## Show the board and file issues
 
 ```
 /github-tracking:track show
 /github-tracking:track file the hub's dashboard lists a removed repo
+/github-tracking:track start 42
+/github-tracking:track move 31 40 Todo
 ```
 
 The first word after `/github-tracking:track` picks the operation:
 
 | Argument | What Claude does |
 | --- | --- |
-| `show` | Says where the project stands: what's in progress, what's next, and anything out of step on the board, with the command that fixes each. |
-| `file DESCRIPTION` | Writes an issue from the description by the track skill's rules, files it, puts it on the board at Todo with a priority if the board has them, and gives you its URL. It asks first only when the description doesn't say what's wrong or what to change. |
+| `show` | Says where the project stands: what's in progress, what's next, and anything out of step on the board, such as open issues that aren't on it, with the command that fixes each. Words after `show` say what to report on. |
+| `file DESCRIPTION` | Writes an issue from the description by the track skill's rules and files it with `board.py file`, which makes any label the repo lacks and puts the issue on the board at Todo, with a priority if the board has them. Gives you its URL. It asks first only when the description doesn't say what's wrong or what to change. |
 | `start ISSUE` | Reads the issue, moves it to In Progress and starts work on it. If the session already has an issue in progress, Claude finishes it or moves it back to Todo first. Other issues at In Progress are left as they are, since other sessions may be working on them. |
-| `move ITEM STATUS`, `priority ITEM PRIORITY`, `sub PARENT ISSUE...` or `update STATUS [FILE]` | Runs that `board.py` command. `update` with no file has Claude write the status update from the board and the PRs merged since the last one. |
+| `move ITEM... STATUS`, `priority ITEM PRIORITY`, `sub PARENT ISSUE...` or `update STATUS [FILE]` | Runs that `board.py` command. `update` with no file has Claude write the status update from the board and the PRs merged since the last one. |
 
-The operation is your request, so Claude doesn't ask again before it changes GitHub. Outside bypass mode, `gh issue create` and `gh label create` still ask for permission, since the skill pre-approves only `board.py`. With no argument, or words that don't start with an operation, Claude does what you asked.
+The operation is your request, so Claude doesn't ask again before it changes GitHub. The track skill pre-approves `board.py`, so filing an issue, moving it and the other `board.py` commands run without a permission prompt. In a repo that isn't yours, `board.py` refuses to change anything unless it's given `--not-mine`, as [below](#repos-that-arent-yours) says. Outside bypass mode, `gh` commands, such as the `gh issue view` that `start` runs, still ask for permission. With no argument, or words that don't start with an operation, Claude does what you asked.
 
 ## Migrate a repo
 
@@ -58,9 +60,9 @@ Done and cancelled items get no issues. Each issue it opens has a hidden `<!-- c
 
 The plugin keeps your rules to your own repos: ones you're an admin of that aren't forks. `board.py` checks that on every run. In any other repo, such as a project you contribute to or a fork whose work goes to its parent:
 
-- `show` starts with `Not yours:` and says why, and leaves out the board's workflows and views, which are its maintainers' choice.
-- The track skill follows the repo's own process for issues and its board, and changes nothing on GitHub you didn't ask for: no issue for each change, no labels, no moves, and no offer to set up a board.
-- `move`, `priority`, `sub`, `update` and `views` refuse to change the repo unless they're given `--not-mine`, which Claude adds only when you asked for that change.
+- `show` starts with `Not yours:` and says why. It leaves out the board's workflows and views, and the repo's open issues that aren't on the board, since those are its maintainers' choice.
+- The track skill follows the repo's own process for issues and its board, and changes nothing on GitHub you didn't ask for: no issue for each change, no labels, no moves, and no offer to set up a board. An issue you ask for there is filed with `gh issue create` by the repo's issue forms, and left off the board unless you ask for that too.
+- `file`, `move`, `priority`, `sub`, `update` and `views` refuse to change the repo unless they're given `--not-mine`, which Claude adds only when you asked for that change.
 
 In a clone of a fork that has an `upstream` remote, `gh` and so `board.py` work on the parent repo, where the issues and PRs go.
 
@@ -68,18 +70,19 @@ In a clone of a fork that has an `upstream` remote, `gh` and so `board.py` work 
 
 The track skill tells Claude how the board works and how to change it:
 
-- `board.py` moves an issue or PR to a status, adding it to the board first, because the API can't turn on a board's auto-add workflow.
+- `board.py file` files an issue onto the board in one command: it makes the labels the repo lacks, files the issue, puts it at Todo and sets its priority.
+- `board.py move` moves issues and PRs to a status, adding them to the board first, because the API can't turn on a board's auto-add workflow.
 - `board.py priority` sets an issue's or PR's priority, and gives a board with no Priority field one with P0, P1 and P2.
 - A PR whose body says `Closes #N` closes the issue when it merges, and the board's workflows move both to Done.
 - A milestone stays open after its last issue closes, until something closes it.
-- `board.py show` says where the board stands, lists each status's items by priority with each one's priority shown, and marks what's out of step: a closed item that isn't Done, an open one that is, workflows that are off, and views the board lacks or that `views` would make again.
+- `board.py show` says where the board stands, lists each status's items by priority with each one's priority shown, and marks what's out of step: a closed item that isn't Done, an open one that is, the repo's open issues that aren't on the board, workflows that are off, and views the board lacks or that `views` would make again.
 - When a repo has no board, Claude offers to set one up with `/github-tracking:init`, and remembers if you say no.
 
 It also carries the author's rules for issues, which hold in every repo unless the repo's own CLAUDE.md or issue forms say otherwise:
 
 - Every change Claude commits gets an issue, except a trivial fix, and the issue moves to In Progress when the work starts. On a board whose Priority field has options, each new issue gets one of them. Each session keeps to one issue in progress at a time, and leaves other sessions' issues alone.
 - Work Claude finds along the way gets its own issue instead of growing the current change.
-- An issue's title is the commit scope and what to change, in lowercase, and its commit type is a label. Its body has Problem, Goal and Acceptance criteria, so someone who wasn't in the conversation can start on it.
+- An issue's title is the commit scope and what to change, in lowercase, and its commit type is a label, made if the repo lacks it. Its body has Problem, Goal and Acceptance criteria, so someone who wasn't in the conversation can start on it.
 - A PR's body says `Closes #N` for each issue it finishes, and each criterion is ticked before the PR merges.
 
 Branches, commits, merges and status updates stay yours to set in your own CLAUDE.md and the repo's rules. Claude loads skills by their descriptions, so to have it load track before every change, add a line like this to your CLAUDE.md:
@@ -89,20 +92,50 @@ Branches, commits, merges and status updates stay yours to set in your own CLAUD
 In a repo on GitHub, load github-tracking's track skill before you start a change. It says which work gets an issue and how to write and track one.
 ```
 
-## The script
+## The scripts
 
-`scripts/board.py` makes the board's API calls through the `gh` CLI, for both skills. It finds the board linked to the repo and that board's Status and Priority fields, so no CLAUDE.md keeps a project's ids.
+Both need `gh` signed in with the `project` scope (`gh auth refresh -s project`) and Python 3.11 or later, and use only Python's standard library.
+
+### board.py
+
+`scripts/board.py` makes the board's API calls through the `gh` CLI, for all three skills. It finds the board linked to the repo and that board's Status and Priority fields, so no CLAUDE.md keeps a project's ids.
 
 ```
-board.py show                       # open milestones, priorities, items not done by priority, workflows off, the latest status update
-board.py move 12 "In Progress"      # an issue or PR by number or URL, added to the board if it isn't there
-board.py priority 12 P1             # its priority, matched in any case; a board with no Priority field gets one with P0, P1 and P2
-board.py sub 10 11 12               # 11 and 12 become sub-issues of 10
-board.py update on-track FILE       # a status update: on-track, at-risk, off-track, complete or inactive
-board.py views                      # the board's views of its open work, milestones and recently done issues, P0 first
+board.py show                                        # where the board stands
+board.py file "TITLE" FILE --label fix --priority P1 # file an issue, its body from FILE or - for stdin, onto the board at Todo
+board.py move 12 "In Progress"                       # an issue or PR by number or URL, added to the board if it isn't there
+board.py move 31 40 Todo                             # several at once
+board.py priority 12 P1                              # its priority
+board.py sub 10 11 12                                # 11 and 12 become sub-issues of 10
+board.py update on-track FILE                        # a status update, its body from FILE or - for stdin
+board.py views                                       # the board's views of its open work, milestones and recently done issues
 ```
 
-`--repo OWNER/NAME` works on another repo's board, and `--project NUMBER` picks one when a repo has several. It needs `gh` signed in with the `project` scope (`gh auth refresh -s project`) and Python 3.11 or later. Stdlib only.
+| Command | What it does |
+| --- | --- |
+| `show` | Prints the board's URL, its open milestones with how many of their issues are closed, the options of its Priority field, each status's items that aren't done in priority order with each one's priority, the repo's open issues that aren't on the board, and the latest status update. It marks what's out of step: `(closed)` or `(merged)` after an item that isn't at Done, `(open)` after an open item at Done, and the lines `Not on the board:`, `Workflows off:`, `Views missing:` and `Views to update:`. |
+| `file TITLE FILE` | Files an issue with its body from FILE, or from stdin for `-`, and puts it on the board at Todo. `--label NAME` gives it a label, matched in any case and made if the repo lacks it: give `--label` again, or separate names with commas, for more than one. `--priority P1` sets its priority, giving a board with no Priority field one with P0, P1 and P2. `--status` puts it at another status than Todo. It checks the board, the status and the priority before it makes anything. |
+| `move ITEM... STATUS` | Puts each issue or PR, by number or URL, on the board at the status, matched in any case. It finds every item before it moves any, so a number that isn't an issue or PR moves none. |
+| `priority ITEM PRIORITY` | Sets an issue's or PR's priority, matched in any case, adding it to the board first. A board with no Priority field gets one with P0, P1 and P2. |
+| `sub PARENT ISSUE...` | Makes each issue a sub-issue of the parent. Only issues have sub-issues, not PRs. |
+| `update STATUS FILE` | Posts a status update on the board: `on-track`, `at-risk`, `off-track`, `complete` or `inactive`, with its body from FILE, or from stdin for `-`. |
+| `views` | Gives the board a Priority field if it has none, and its views of open work, milestones and recently done issues, as [Views](#views) says. |
+
+`--repo OWNER/NAME` works on another repo's board, and `--project NUMBER` picks one when a repo has several. Both go before or after the command. `--not-mine` lets `file`, `move`, `priority`, `sub`, `update` and `views` change a repo that isn't yours.
+
+`board.py` tries a call again after GitHub's temporary errors. After a gateway error (HTTP 502, 503 or 504) it doesn't repeat a write that GitHub may have made, such as filing an issue or posting a status update, and says to look for it first. When a command stops partway, it prints what it changed before its error, such as the number and URL of an issue it filed.
+
+### migrate.py
+
+`scripts/migrate.py` is what `/github-tracking:migrate` runs, from anywhere in the repo:
+
+```
+migrate.py scan               # reads only: what it found and what run would do
+migrate.py run                # does it, and commits nothing
+migrate.py scan --prefix AP   # in a repo whose .project/ is gone, link IDs such as AP-12 to the PRs that name them
+```
+
+`--project NUMBER` picks the board when the repo has several, as for `board.py`.
 
 ## Views
 
@@ -124,5 +157,5 @@ The board's own workflows do part of the job: Item closed and Pull request merge
 
 ```
 python3 -m unittest discover -s plugins/github-tracking/tests
-claude plugin validate plugins/github-tracking
+claude plugin validate --strict plugins/github-tracking
 ```

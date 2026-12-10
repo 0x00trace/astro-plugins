@@ -1,7 +1,7 @@
 ---
 name: init
 description: Set up GitHub tracking for a repo with a GitHub remote - a Projects board linked to the repo, with a Priority field, views of its open work, milestones and recently done issues, and the repo's open issues on it. On a repo that already has a board, adds only what's missing or out of date, such as the views. Use when the user asks to set up, start or initialize a GitHub project, board, views or issue tracking for a repo, or says yes to setting one up.
-allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(gh repo view *), Bash(gh issue list *)
+allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(gh repo view *)
 ---
 
 # Set up tracking on GitHub
@@ -15,7 +15,7 @@ It makes no labels or milestones. The track skill makes an issue's label when th
 ```
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show                    # where the board stands, or that the repo has none
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py views                   # give the board a Priority field and its views
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 12 Todo            # an issue or PR, by number or URL
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 31 40 Todo         # issues or PRs, by number or URL
 ```
 
 If gh says it lacks the `project` scope, ask the user to run `! gh auth refresh -s project`.
@@ -27,7 +27,6 @@ Run these in one turn:
 ```
 gh repo view --json nameWithOwner --jq .nameWithOwner
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show
-gh issue list --state open --limit 200 --json number,title
 ```
 
 If the repo has no GitHub remote, say tracking needs one and stop. If `show` starts with `Not yours:`, the repo is a fork or someone else's: say so, and that its board is its maintainers' to set up, and stop unless the user still wants it. If they do, add `--not-mine` to each `board.py` command that changes the board. The first command prints `OWNER/NAME` for the commands below. If `show` says the repo has several boards, ask the user which one and pass `--project NUMBER` to every `board.py` command from then on.
@@ -51,7 +50,7 @@ Run `show` again. A new board has its workflows on. If it lists Item closed, Pul
 
 ## 5. Put the open issues on it
 
-Put each open issue that's not on the board on it as Todo: `board.py move N Todo`. `show` lists every item that isn't done, and marks an open one at Done, so an open issue it doesn't list isn't on the board. Leave the ones it lists where they are.
+`show` lists the repo's open issues that aren't on the board under `Not on the board:`. Put them all on it as Todo with one `move`, such as `board.py move 31 40 41 Todo`. Leave the issues already on the board where they are.
 
 ## 6. Report
 

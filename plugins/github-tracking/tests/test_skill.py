@@ -77,7 +77,9 @@ class BoardSkillsTest(unittest.TestCase):
             name: set(re.findall(r"board\.py (?:--\S+ \S+ )*([a-z]+)", skill(name)[1]))
             for name in BOARD_SKILLS
         }
-        self.assertEqual(named["track"], {"show", "move", "priority", "sub", "update"})
+        self.assertEqual(
+            named["track"], {"show", "file", "move", "priority", "sub", "update"}
+        )
         self.assertEqual(named["init"], {"show", "views", "move"})
         for command in named["track"] | named["init"]:
             code, _ = help_text(board.main, [command, "--help"])
@@ -87,7 +89,7 @@ class BoardSkillsTest(unittest.TestCase):
         # Making a board, a label or a milestone changes GitHub, so the user sees each one asked for.
         front, body = skill("init")
         approved = re.findall(r"Bash\((gh [a-z]+ [a-z]+) \*\)", front["allowed-tools"])
-        self.assertEqual(set(approved), {"gh repo view", "gh issue list"})
+        self.assertEqual(set(approved), {"gh repo view"})
         for command in approved:
             self.assertRegex(body, rf"(?m)^{command} ")
 
@@ -100,8 +102,9 @@ class TrackTest(unittest.TestCase):
         return re.findall(r"(?:\[|\| )([a-z]+)", self.front["argument-hint"])
 
     def test_it_pre_approves_only_board_py(self):
-        # Claude loads track before every change, so approving gh issue create here would also
-        # cover issues it files without being asked.
+        # Claude loads track before every change, so approving gh issue create or gh label create
+        # here would let it file issues and make labels in any repo. board.py file checks first
+        # that the repo is the user's, and refuses one that isn't without --not-mine.
         self.assertEqual(
             self.front["allowed-tools"],
             "Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *)",
@@ -111,14 +114,14 @@ class TrackTest(unittest.TestCase):
         # Without the placeholder, Claude Code appends the argument after the last section.
         self.assertEqual(self.body.count("$ARGUMENTS"), 1)
 
-    def test_every_operation_but_file_and_start_is_a_board_py_command(self):
+    def test_every_operation_but_start_is_a_board_py_command(self):
         self.assertEqual(
             self.operations(),
             ["show", "file", "start", "move", "priority", "sub", "update"],
         )
         _, out = help_text(board.main, ["--help"])
         commands = set(re.search(r"\{([a-z,]+)\}", out).group(1).split(","))
-        self.assertLessEqual(set(self.operations()) - {"file", "start"}, commands)
+        self.assertLessEqual(set(self.operations()) - {"start"}, commands)
 
     def test_every_update_status_it_names_is_one_board_py_takes(self):
         named = set(
