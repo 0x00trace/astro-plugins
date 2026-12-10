@@ -44,7 +44,13 @@ class Server:
                 try:
                     message = json.loads(raw)
                 except ValueError:
-                    self.send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
+                    self.send(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": None,
+                            "error": {"code": -32700, "message": "parse error"},
+                        }
+                    )
                     continue
                 for one in message if isinstance(message, list) else [message]:
                     if isinstance(one, dict):
@@ -60,13 +66,19 @@ class Server:
             worker.join(timeout=30)
 
     def dispatch(self, message: dict) -> None:
-        method, rid, params = message.get("method"), message.get("id"), message.get("params") or {}
+        method, rid, params = (
+            message.get("method"),
+            message.get("id"),
+            message.get("params") or {},
+        )
         if method is None:
             return
         if method == "tools/call":
             stop = threading.Event()
             self.stops[rid] = stop
-            worker = threading.Thread(target=self.call, args=(rid, params, stop), daemon=True)
+            worker = threading.Thread(
+                target=self.call, args=(rid, params, stop), daemon=True
+            )
             self.workers.add(worker)
             worker.start()
             return
@@ -90,7 +102,13 @@ class Server:
         elif method == "tools/list":
             result = {"tools": self.tools()}
         else:
-            self.send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"no method {method}"}})
+            self.send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "error": {"code": -32601, "message": f"no method {method}"},
+                }
+            )
             return
         self.send({"jsonrpc": "2.0", "id": rid, "result": result})
 
@@ -106,17 +124,26 @@ class Server:
         except jobs.TrioError as exc:
             text, is_error = str(exc), True
         except Exception as exc:  # noqa: BLE001 - a tool error must reach the agent, not kill the server
-            text, is_error = f"trio failed inside {name}: {type(exc).__name__}: {exc}", True
+            text, is_error = (
+                f"trio failed inside {name}: {type(exc).__name__}: {exc}",
+                True,
+            )
         finally:
             if conn is not None:
                 conn.close()
             self.stops.pop(rid, None)
             self.workers.discard(threading.current_thread())
         try:
-            self.send({
-                "jsonrpc": "2.0", "id": rid,
-                "result": {"content": [{"type": "text", "text": text}], "isError": is_error},
-            })
+            self.send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "result": {
+                        "content": [{"type": "text", "text": text}],
+                        "isError": is_error,
+                    },
+                }
+            )
         except (OSError, ValueError):
             pass  # the client closed the pipe
 
@@ -160,11 +187,18 @@ class Server:
                     "the peer continues with what it already knows."
                 ),
             },
-            "model": {"type": "string", "description": "A model other than the peer's default."},
-            "effort": {"type": "string", "description": "Reasoning effort: low, medium, high or xhigh."},
+            "model": {
+                "type": "string",
+                "description": "A model other than the peer's default.",
+            },
+            "effort": {
+                "type": "string",
+                "description": "Reasoning effort: low, medium, high or xhigh.",
+            },
             "wait_seconds": {
                 **waiting,
-                "description": waiting["description"] + " 0 returns the job id at once, to run two peers at the same time.",
+                "description": waiting["description"]
+                + " 0 returns the job id at once, to run two peers at the same time.",
             },
         }
         read_only = {"readOnlyHint": True}
@@ -180,7 +214,11 @@ class Server:
             },
             {
                 "name": "ask",
-                "annotations": {"title": "Ask a peer (read-only)", "readOnlyHint": True, "openWorldHint": True},
+                "annotations": {
+                    "title": "Ask a peer (read-only)",
+                    "readOnlyHint": True,
+                    "openWorldHint": True,
+                },
                 "description": (
                     f"Ask another coding agent ({names}) a question or for a review, research or a "
                     "diagnosis, and get its answer. It runs headless and read-only in cwd with its own "
@@ -188,11 +226,19 @@ class Server:
                     "the paths, what you know, what to send back. Returns the answer, or a job id when "
                     "it is still running after wait_seconds: then call wait."
                 ),
-                "inputSchema": {"type": "object", "properties": task, "required": ["peer", "prompt", "cwd"]},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": task,
+                    "required": ["peer", "prompt", "cwd"],
+                },
             },
             {
                 "name": "assign",
-                "annotations": {"title": "Assign a peer work that changes files", "readOnlyHint": False, "openWorldHint": True},
+                "annotations": {
+                    "title": "Assign a peer work that changes files",
+                    "readOnlyHint": False,
+                    "openWorldHint": True,
+                },
                 "description": (
                     f"Hand another coding agent ({names}) a task that changes files in cwd. Like ask, "
                     "but the peer may write, with the permissions the user gave that agent. The job "
@@ -200,7 +246,11 @@ class Server:
                     "meanwhile, and a second assign there is refused: give each writer its own git "
                     "worktree to run two at once. Check the result yourself when the job ends."
                 ),
-                "inputSchema": {"type": "object", "properties": task, "required": ["peer", "prompt", "cwd"]},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": task,
+                    "required": ["peer", "prompt", "cwd"],
+                },
             },
             {
                 "name": "wait",
@@ -208,7 +258,13 @@ class Server:
                 "description": "Wait for a job that ask or assign left running, and get its answer when it ends.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {"job": {"type": "string", "description": "The job id, like j12."}, "wait_seconds": waiting},
+                    "properties": {
+                        "job": {
+                            "type": "string",
+                            "description": "The job id, like j12.",
+                        },
+                        "wait_seconds": waiting,
+                    },
                     "required": ["job"],
                 },
             },
@@ -218,7 +274,12 @@ class Server:
                 "description": "Stop a running job and free its write lock.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {"job": {"type": "string", "description": "The job id, like j12."}},
+                    "properties": {
+                        "job": {
+                            "type": "string",
+                            "description": "The job id, like j12.",
+                        }
+                    },
                     "required": ["job"],
                 },
             },
@@ -233,7 +294,11 @@ class Server:
                     "type": "object",
                     "properties": {
                         "text": {"type": "string"},
-                        "to": {"type": "string", "enum": ["all", *peers.roster()], "description": "Who it is for. Default all."},
+                        "to": {
+                            "type": "string",
+                            "enum": ["all", *peers.roster()],
+                            "description": "Who it is for. Default all.",
+                        },
                         "cwd": cwd,
                     },
                     "required": ["text", "cwd"],
@@ -249,8 +314,14 @@ class Server:
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "after": {"type": "integer", "description": "Only messages with an id above this one."},
-                        "wait_seconds": {"type": "integer", "description": f"With after: wait up to this long (at most {self.max_wait}) for a newer message."},
+                        "after": {
+                            "type": "integer",
+                            "description": "Only messages with an id above this one.",
+                        },
+                        "wait_seconds": {
+                            "type": "integer",
+                            "description": f"With after: wait up to this long (at most {self.max_wait}) for a newer message.",
+                        },
                         "cwd": cwd,
                     },
                     "required": ["cwd"],
@@ -272,7 +343,9 @@ class Server:
         and the session may since have moved to another checkout, such as a git worktree."""
         cwd = args.get("cwd")
         if not isinstance(cwd, str) or not os.path.isabs(cwd):
-            raise jobs.TrioError("pass cwd: the absolute path of the directory you are working in")
+            raise jobs.TrioError(
+                "pass cwd: the absolute path of the directory you are working in"
+            )
         return os.path.realpath(cwd)
 
     def _room(self, args: dict) -> str:
@@ -289,8 +362,15 @@ class Server:
         if stop.is_set():
             raise jobs.TrioError("cancelled before it started")
         job = jobs.start(
-            conn, args.get("peer"), args.get("prompt"), caller=self.me, cwd=self._cwd(args),
-            write=write, thread=args.get("thread"), model=args.get("model"), effort=args.get("effort"),
+            conn,
+            args.get("peer"),
+            args.get("prompt"),
+            caller=self.me,
+            cwd=self._cwd(args),
+            write=write,
+            thread=args.get("thread"),
+            model=args.get("model"),
+            effort=args.get("effort"),
         )
         job = jobs.wait(conn, job["id"], self._wait(args), stop)
         if stop.is_set() and job["status"] not in jobs.FINAL:
@@ -306,7 +386,9 @@ class Server:
         return self._start(conn, args, stop, True)
 
     def tool_wait(self, conn, args, stop):
-        return render.job_text(jobs.wait(conn, jobs.parse_id(args.get("job")), self._wait(args), stop))
+        return render.job_text(
+            jobs.wait(conn, jobs.parse_id(args.get("job")), self._wait(args), stop)
+        )
 
     def tool_cancel(self, conn, args, stop):
         text, _ = render.job_text(jobs.cancel(conn, jobs.parse_id(args.get("job"))))
@@ -317,7 +399,9 @@ class Server:
         if not text:
             raise jobs.TrioError("the message is empty")
         room = self._room(args)
-        mid = store.post(conn, room, self._sender(conn), text, to=args.get("to") or "all")
+        mid = store.post(
+            conn, room, self._sender(conn), text, to=args.get("to") or "all"
+        )
         return f"Posted #{mid} on the board for {room}.", False
 
     def tool_read(self, conn, args, stop):

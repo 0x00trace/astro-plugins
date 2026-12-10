@@ -55,9 +55,20 @@ SEVERAL_VALUES = {
     "--disallowedTools",
     "--disallowed-tools",
 }
-NO_VALUE = {"--strict-mcp-config", "--restricted", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"}
+NO_VALUE = {
+    "--strict-mcp-config",
+    "--restricted",
+    "--dangerously-skip-permissions",
+    "--allow-dangerously-skip-permissions",
+}
 # Options whose values can be paths, which the run resolves from another folder.
-PATH_VALUES = {"--settings", "--plugin-dir", "--mcp-config", "--add-dir", "--system-prompt-file"}
+PATH_VALUES = {
+    "--settings",
+    "--plugin-dir",
+    "--mcp-config",
+    "--add-dir",
+    "--system-prompt-file",
+}
 # Options whose text the run adds ahead of its own instructions, since it appends those itself.
 APPENDED = {"--append-system-prompt", "--append-system-prompt-file"}
 
@@ -78,7 +89,17 @@ AGY_SINGLE_DASH = re.compile(r"-[a-z][a-z-]+(=.*)?", re.DOTALL)
 # The built-in tools of a lean run. Claude Code's default tools and every plugin and MCP server add
 # to what each turn reads: 33k tokens before any work, against 15k for a lean run (measured 2026-12-03).
 # A background session must enter a worktree before its file tools edit the checkout, hence EnterWorktree.
-LEAN_TOOLS = ("Bash", "Read", "Edit", "Write", "Glob", "Grep", "Agent", "TaskStop", "EnterWorktree")
+LEAN_TOOLS = (
+    "Bash",
+    "Read",
+    "Edit",
+    "Write",
+    "Glob",
+    "Grep",
+    "Agent",
+    "TaskStop",
+    "EnterWorktree",
+)
 AGY_STRIP_ENV = {
     "ANTIGRAVITY_AGENT",
     "ANTIGRAVITY_CONVERSATION_ID",
@@ -97,7 +118,9 @@ def detect_runtime(requested: str = "auto") -> str:
         return requested
     if os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CLAUDE_PID"):
         return "claude"
-    if os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or os.environ.get("ANTIGRAVITY_AGENT"):
+    if os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or os.environ.get(
+        "ANTIGRAVITY_AGENT"
+    ):
         return "antigravity"
     return "claude"
 
@@ -106,7 +129,10 @@ def goal(plan: str) -> str:
     """The text under the plan's "# Goal" heading, on one line."""
     lines = plan.splitlines()
     try:
-        start = next(i for i, line in enumerate(lines) if line.strip().lower() == "# goal") + 1
+        start = (
+            next(i for i, line in enumerate(lines) if line.strip().lower() == "# goal")
+            + 1
+        )
     except StopIteration:
         raise ValueError('the plan has no "# Goal" heading') from None
     body = []
@@ -118,13 +144,21 @@ def goal(plan: str) -> str:
     if not text or text.startswith("<"):
         raise ValueError('the plan\'s "# Goal" section holds no condition')
     if len(text) > GOAL_LIMIT:
-        raise ValueError(f"the goal's condition has {len(text)} characters, and /goal takes at most {GOAL_LIMIT}")
+        raise ValueError(
+            f"the goal's condition has {len(text)} characters, and /goal takes at most {GOAL_LIMIT}"
+        )
     return text
 
 
 def absolute(value: str, base: Path | None) -> str:
     """A relative path made absolute from base; JSON, URLs and absolute paths as they are."""
-    if base is None or not value or value.lstrip()[:1] in ("{", "[") or value[0] in "/~" or "://" in value:
+    if (
+        base is None
+        or not value
+        or value.lstrip()[:1] in ("{", "[")
+        or value[0] in "/~"
+        or "://" in value
+    ):
         return value
     return str(base / value)
 
@@ -174,13 +208,17 @@ def _filter_options(
     return kept
 
 
-def kept_options(argv: list[str], drop: set[str] = frozenset(), base: Path | None = None) -> list[str]:
+def kept_options(
+    argv: list[str], drop: set[str] = frozenset(), base: Path | None = None
+) -> list[str]:
     """The options in a claude command line that a background run repeats, with
     relative paths made absolute from base, the folder the command ran in.
 
     Everything else is left out: the prompt, --resume, --name, --autocompact and
     other options that belong to one launch. Nothing after a bare -- counts."""
-    return _filter_options(argv, ONE_VALUE, SEVERAL_VALUES, NO_VALUE, PATH_VALUES, drop, base)
+    return _filter_options(
+        argv, ONE_VALUE, SEVERAL_VALUES, NO_VALUE, PATH_VALUES, drop, base
+    )
 
 
 def option_values(options: list[str], name: str) -> list[str]:
@@ -189,7 +227,9 @@ def option_values(options: list[str], name: str) -> list[str]:
     for i, part in enumerate(options):
         key, has_value, value = part.partition("=")
         if key == name:
-            values.append(value if has_value else (options[i + 1] if i + 1 < len(options) else ""))
+            values.append(
+                value if has_value else (options[i + 1] if i + 1 < len(options) else "")
+            )
     return values
 
 
@@ -212,7 +252,9 @@ def caller_appended(argv: list[str], base: Path | None = None) -> str:
             i += 1
         if name.endswith("-file"):
             try:
-                value = Path(absolute(value, base)).expanduser().read_text(encoding="utf-8")
+                value = (
+                    Path(absolute(value, base)).expanduser().read_text(encoding="utf-8")
+                )
             except OSError as error:
                 raise ValueError(f"can't read {name} {value}: {error}") from error
         parts.append(value)
@@ -226,7 +268,11 @@ def compaction_off(argv: list[str], base: Path | None = None) -> str | None:
     for value in option_values(kept_options(argv, set(), base), "--settings"):
         inline = value.lstrip().startswith("{")
         try:
-            data = json.loads(value if inline else Path(value).expanduser().read_text(encoding="utf-8"))
+            data = json.loads(
+                value
+                if inline
+                else Path(value).expanduser().read_text(encoding="utf-8")
+            )
         except (OSError, json.JSONDecodeError):
             continue
         if isinstance(data, dict) and data.get("autoCompactEnabled") is False:
@@ -234,7 +280,9 @@ def compaction_off(argv: list[str], base: Path | None = None) -> str | None:
     return None
 
 
-def kept_agy_options(argv: list[str], drop: set[str] = frozenset(), base: Path | None = None) -> list[str]:
+def kept_agy_options(
+    argv: list[str], drop: set[str] = frozenset(), base: Path | None = None
+) -> list[str]:
     """The options in an agy command line that a background run repeats, with
     relative paths made absolute from base, the folder the command ran in.
 
@@ -242,8 +290,12 @@ def kept_agy_options(argv: list[str], drop: set[str] = frozenset(), base: Path |
     other options that belong to one launch. Nothing after a bare -- counts. agy reads
     its flags with Go's flag package, which takes -mode as well as --mode, so a long flag
     with one dash counts as the same flag with two."""
-    argv = argv[:1] + [f"-{part}" if AGY_SINGLE_DASH.fullmatch(part) else part for part in argv[1:]]
-    return _filter_options(argv, AGY_ONE_VALUE, set(), AGY_NO_VALUE, AGY_PATH_VALUES, drop, base)
+    argv = argv[:1] + [
+        f"-{part}" if AGY_SINGLE_DASH.fullmatch(part) else part for part in argv[1:]
+    ]
+    return _filter_options(
+        argv, AGY_ONE_VALUE, set(), AGY_NO_VALUE, AGY_PATH_VALUES, drop, base
+    )
 
 
 def _read_proc_cmdline(pdir: Path) -> list[str]:
@@ -265,7 +317,9 @@ def own_command_line(pid: str | None) -> tuple[list[str], Path] | None:
         return None
 
 
-def agy_command_line(start_pid: int | None = None, proc_root: Path = Path("/proc")) -> tuple[list[str], Path] | None:
+def agy_command_line(
+    start_pid: int | None = None, proc_root: Path = Path("/proc")
+) -> tuple[list[str], Path] | None:
     """Walk ancestor processes in /proc to find the calling agy process's command line and folder."""
     hint = os.environ.get("ANTIGRAVITY_AGENTAPI_EXE")
     targets = {"agy"}
@@ -291,12 +345,20 @@ def agy_command_line(start_pid: int | None = None, proc_root: Path = Path("/proc
 def wait_for_goal(run_id: str, tries: int = 20, pause: float = 2.0) -> str | None:
     """What the run's screen says about /goal: "set", the error it shows, or None."""
     for _ in range(tries):
-        shown = subprocess.run(["claude", "logs", run_id], check=False, capture_output=True, text=True).stdout or ""
+        shown = (
+            subprocess.run(
+                ["claude", "logs", run_id], check=False, capture_output=True, text=True
+            ).stdout
+            or ""
+        )
         text = " ".join(ESCAPES.sub(" ", shown).split())
         # The prompt is on the screen too; the command's answer follows a ⎿ mark.
         if re.search(r"⎿\s*Goal set\b", text):
             return "set"
-        refused = re.search(r"(Goal condition is limited[^.]*|/goal (?:is )?(?:not available|unavailable)[^.]*)", text)
+        refused = re.search(
+            r"(Goal condition is limited[^.]*|/goal (?:is )?(?:not available|unavailable)[^.]*)",
+            text,
+        )
         if refused:
             return refused.group(1)
         time.sleep(pause)
@@ -344,16 +406,28 @@ def wait_for_agy_goal(
                 if "goal" in expanded:
                     started = ("set", "")
                 else:
-                    started = ("no-goal", "/goal did not expand; check disableSlashCommands")
+                    started = (
+                        "no-goal",
+                        "/goal did not expand; check disableSlashCommands",
+                    )
             if kind == "result":
-                res = event.get("result") if isinstance(event.get("result"), dict) else {}
+                res = (
+                    event.get("result") if isinstance(event.get("result"), dict) else {}
+                )
                 cid = str(res.get("conversation_id") or conv_id)
                 if res.get("status") == "ERROR":
-                    return cid, "error", perm_mode, str(res.get("error") or "run failed")
+                    return (
+                        cid,
+                        "error",
+                        perm_mode,
+                        str(res.get("error") or "run failed"),
+                    )
         if started:
             return conv_id, started[0], perm_mode, started[1]
         if proc.poll() is not None:
-            detail = " ".join(text.split())[:300] or f"exited with code {proc.returncode}"
+            detail = (
+                " ".join(text.split())[:300] or f"exited with code {proc.returncode}"
+            )
             return conv_id, "exited", perm_mode, detail
         time.sleep(pause)
     return conv_id, "timeout", perm_mode, "no init event yet"
@@ -361,17 +435,32 @@ def wait_for_agy_goal(
 
 def agy_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
     """Environment for an independent background agy run with 100k auto-compaction."""
-    env = {k: v for k, v in (os.environ if base_env is None else base_env).items() if k not in AGY_STRIP_ENV}
+    env = {
+        k: v
+        for k, v in (os.environ if base_env is None else base_env).items()
+        if k not in AGY_STRIP_ENV
+    }
     env["AGY_CLI_AUTO_COMPACT_OVERRIDE"] = "100000"
     return env
 
 
 def enabled_plugins() -> list[dict]:
     """The plugins Claude Code has enabled, as claude plugin list --json lists them."""
-    done = subprocess.run(["claude", "plugin", "list", "--json"], check=False, capture_output=True, text=True)
+    done = subprocess.run(
+        ["claude", "plugin", "list", "--json"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
     if done.returncode != 0:
-        raise ValueError(f"claude plugin list failed: {' '.join((done.stdout + done.stderr).split())[:200]}")
-    return [p for p in json.loads(done.stdout) if isinstance(p, dict) and p.get("enabled") and p.get("id")]
+        raise ValueError(
+            f"claude plugin list failed: {' '.join((done.stdout + done.stderr).split())[:200]}"
+        )
+    return [
+        p
+        for p in json.loads(done.stdout)
+        if isinstance(p, dict) and p.get("enabled") and p.get("id")
+    ]
 
 
 def has_tool_hooks(plugin: dict) -> bool:
@@ -382,7 +471,9 @@ def has_tool_hooks(plugin: dict) -> bool:
         return False
     root = Path(str(plugin["installPath"]))
     try:
-        declared = json.loads((root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")).get("hooks")
+        declared = json.loads(
+            (root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
+        ).get("hooks")
     except (OSError, json.JSONDecodeError, AttributeError):
         declared = None
     named = []
@@ -425,24 +516,44 @@ def lean_options(
     if not keep_mcp and "--strict-mcp-config" not in names:
         options.append("--strict-mcp-config")
     if "--tools" in names or "--restricted" in names:
-        notes.append("--tools stays as this session set it, so a --restricted run gets no tool it removed")
+        notes.append(
+            "--tools stays as this session set it, so a --restricted run gets no tool it removed"
+        )
     else:
-        tools = LEAN_TOOLS + (("Skill",) if keep else ()) + (("ToolSearch",) if keep_mcp else ())
+        tools = (
+            LEAN_TOOLS
+            + (("Skill",) if keep else ())
+            + (("ToolSearch",) if keep_mcp else ())
+        )
         options += ["--tools", ",".join(tools)]
-    providers = {agent.partition(":")[0] for agent in option_values(kept, "--agent") if ":" in agent}
+    providers = {
+        agent.partition(":")[0]
+        for agent in option_values(kept, "--agent")
+        if ":" in agent
+    }
     on = set(keep) | set(guarded)
     off = {
         p: False
         for p in plugins
-        if not p.startswith("long-run@") and not p.endswith("@builtin") and p not in on and p.partition("@")[0] not in providers
+        if not p.startswith("long-run@")
+        and not p.endswith("@builtin")
+        and p not in on
+        and p.partition("@")[0] not in providers
     }
     held = [p for p in plugins if p in guarded and p not in keep]
     if held:
-        notes.append(f"kept {', '.join(held)} on, since a PreToolUse hook in it can refuse tool calls")
+        notes.append(
+            f"kept {', '.join(held)} on, since a PreToolUse hook in it can refuse tool calls"
+        )
     if "--settings" in names:
-        notes.append("plugins stay on, since this session's --settings can't be merged with another")
+        notes.append(
+            "plugins stay on, since this session's --settings can't be merged with another"
+        )
     elif off:
-        options += ["--settings", json.dumps({"enabledPlugins": off}, separators=(",", ":"))]
+        options += [
+            "--settings",
+            json.dumps({"enabledPlugins": off}, separators=(",", ":")),
+        ]
     return options, notes
 
 
@@ -456,29 +567,53 @@ def build(
     extra: list[str] = (),
     drop_also: set[str] = frozenset(),
 ) -> list[str]:
-    drop = {name for name, value in (("--model", model), ("--effort", effort)) if value} | set(drop_also)
+    drop = {
+        name for name, value in (("--model", model), ("--effort", effort)) if value
+    } | set(drop_also)
     # The absolute path still finds the plan, which git ignores, if the run moves into a worktree.
     plan = plan.resolve()
-    instructions = RUN.read_text(encoding="utf-8").replace("{plan}", str(plan)).replace("{usage}", str(USAGE))
+    instructions = (
+        RUN.read_text(encoding="utf-8")
+        .replace("{plan}", str(plan))
+        .replace("{usage}", str(USAGE))
+    )
     appended = caller_appended(caller, base)
     if appended:
         instructions = f"{appended}\n\n{instructions}"
-    command = ["claude", "--bg", "--name", f"long-run-{plan.stem}", "--autocompact", "100000"]
+    command = [
+        "claude",
+        "--bg",
+        "--name",
+        f"long-run-{plan.stem}",
+        "--autocompact",
+        "100000",
+    ]
     command += kept_options(caller, drop, base) + list(extra)
     if model:
         command += ["--model", model]
     if effort:
         command += ["--effort", effort]
-    return command + ["--append-system-prompt", instructions, f"/goal {goal(plan_text)}"]
+    return command + [
+        "--append-system-prompt",
+        instructions,
+        f"/goal {goal(plan_text)}",
+    ]
 
 
 def build_antigravity(
-    plan: Path, plan_text: str, caller: list[str], model: str | None, effort: str | None, base: Path | None = None
+    plan: Path,
+    plan_text: str,
+    caller: list[str],
+    model: str | None,
+    effort: str | None,
+    base: Path | None = None,
 ) -> list[str]:
     drop = {name for name, value in (("--model", model), ("--effort", effort)) if value}
     plan = plan.resolve()
     instructions = (
-        RUN_ANTIGRAVITY.read_text(encoding="utf-8").replace("{plan}", str(plan)).replace("{usage}", str(USAGE))
+        RUN_ANTIGRAVITY.read_text(encoding="utf-8")
+        .replace("{plan}", str(plan))
+        .replace("{usage}", str(USAGE))
     )
     prompt = f"/goal {goal(plan_text)}\n\n{instructions}"
     command = ["agy", "--output-format", "stream-json"]
@@ -511,10 +646,16 @@ def _run_claude(args: argparse.Namespace, plan_text: str) -> int:
         if not args.keep_mcp:
             # --strict-mcp-config still loads the servers that --mcp-config names.
             drop_also = {"--mcp-config"}
-    command = build(args.plan, plan_text, argv_, args.model, args.effort, base, extra, drop_also)
+    command = build(
+        args.plan, plan_text, argv_, args.model, args.effort, base, extra, drop_also
+    )
     # Option values can hold secrets, such as inline JSON for --settings: show only the names.
-    names = sorted({part.partition("=")[0] for part in command[6:-3] if part.startswith("--")})
-    print(f"Run: long-run-{args.plan.stem}, with claude --bg, --autocompact 100000 and {', '.join(names) or 'no other options'}.")
+    names = sorted(
+        {part.partition("=")[0] for part in command[6:-3] if part.startswith("--")}
+    )
+    print(
+        f"Run: long-run-{args.plan.stem}, with claude --bg, --autocompact 100000 and {', '.join(names) or 'no other options'}."
+    )
     for note in notes:
         print(f"Lean: {note}.")
     if args.dry_run:
@@ -531,7 +672,9 @@ def _run_claude(args: argparse.Namespace, plan_text: str) -> int:
     if state == "set":
         print("The run's /goal took the condition.")
         return 0
-    print(f"The run started as {found.group(1)}, but /goal didn't confirm the condition: {state or 'no answer yet'}.")
+    print(
+        f"The run started as {found.group(1)}, but /goal didn't confirm the condition: {state or 'no answer yet'}."
+    )
     return 3
 
 
@@ -544,9 +687,13 @@ def _run_antigravity(args: argparse.Namespace, plan_text: str) -> int:
             "--without-launch-options only if they agree"
         )
     argv_, base = caller or ([], None)
-    command = build_antigravity(args.plan, plan_text, argv_, args.model, args.effort, base)
+    command = build_antigravity(
+        args.plan, plan_text, argv_, args.model, args.effort, base
+    )
     # Option values can hold secrets, such as inline JSON for --settings: show only the names.
-    names = sorted({part.partition("=")[0] for part in command[3:-2] if part.startswith("--")})
+    names = sorted(
+        {part.partition("=")[0] for part in command[3:-2] if part.startswith("--")}
+    )
     print(
         f"Run: long-run-{args.plan.stem}, with agy -p, AGY_CLI_AUTO_COMPACT_OVERRIDE=100000"
         f" and {', '.join(names) or 'no other options'}."
@@ -569,7 +716,9 @@ def _run_antigravity(args: argparse.Namespace, plan_text: str) -> int:
         pid_path.write_text(f"{proc.pid}\n", encoding="utf-8")
     except OSError as error:
         # The run has started: say so, so that a retry doesn't start a second copy.
-        print(f"The run started as pid {proc.pid}, but {pid_path} can't be written: {error}.")
+        print(
+            f"The run started as pid {proc.pid}, but {pid_path} can't be written: {error}."
+        )
     conv_id, status, perm_mode, detail = wait_for_agy_goal(log_path, proc)
     if status == "no-goal":
         # Without /goal the plan would run as an ordinary prompt: stop it.
@@ -593,19 +742,28 @@ def _run_antigravity(args: argparse.Namespace, plan_text: str) -> int:
         print(f"Can't start the run: {detail}.", file=sys.stderr)
         return 2
     who = conv_id or f"pid {proc.pid}"
-    print(f"The run started as {who} (log {log_path}), but /goal didn't confirm the condition: {detail}.")
+    print(
+        f"The run started as {who} (log {log_path}), but /goal didn't confirm the condition: {detail}."
+    )
     return 3
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("plan", type=Path, nargs="?", help="the plan file, such as .long-run/fix-tests-1a2b3c4d.md")
+    parser.add_argument(
+        "plan",
+        type=Path,
+        nargs="?",
+        help="the plan file, such as .long-run/fix-tests-1a2b3c4d.md",
+    )
     parser.add_argument(
         "--check-compaction",
         action="store_true",
         help="only report whether this Claude Code session's --settings turn compaction off, printing no option values",
     )
-    parser.add_argument("--model", help="the model the run uses; the calling session's by default")
+    parser.add_argument(
+        "--model", help="the model the run uses; the calling session's by default"
+    )
     parser.add_argument("--effort", help="the effort level the run uses")
     parser.add_argument(
         "--runtime",
@@ -613,7 +771,11 @@ def main(argv: list[str] | None = None) -> int:
         default="auto",
         help="which CLI to launch (default: detect from the current session's environment)",
     )
-    parser.add_argument("--dry-run", action="store_true", help="print the options instead of starting the run")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the options instead of starting the run",
+    )
     parser.add_argument(
         "--lean",
         action="store_true",
@@ -644,7 +806,11 @@ def main(argv: list[str] | None = None) -> int:
             print("Can't read this session's command line.", file=sys.stderr)
             return 2
         where = compaction_off(*caller)
-        print(f"Compaction is off: autoCompactEnabled is false in {where}." if where else "No --settings of this session turn compaction off.")
+        print(
+            f"Compaction is off: autoCompactEnabled is false in {where}."
+            if where
+            else "No --settings of this session turn compaction off."
+        )
         return 1 if where else 0
     if args.plan is None:
         parser.error("give the plan file")
@@ -653,7 +819,9 @@ def main(argv: list[str] | None = None) -> int:
         runtime = detect_runtime(args.runtime)
         if runtime == "antigravity":
             if args.lean:
-                print("--lean applies to Claude Code only, so the run starts without it.")
+                print(
+                    "--lean applies to Claude Code only, so the run starts without it."
+                )
             return _run_antigravity(args, plan_text)
         return _run_claude(args, plan_text)
     except (OSError, ValueError) as error:

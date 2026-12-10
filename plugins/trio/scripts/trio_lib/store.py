@@ -61,7 +61,11 @@ def connect() -> sqlite3.Connection:
 def _git(cwd: str, *args: str) -> str | None:
     try:
         run = subprocess.run(
-            ["git", "-C", cwd, *args], capture_output=True, text=True, timeout=10, check=False
+            ["git", "-C", cwd, *args],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -89,7 +93,9 @@ def room_for(cwd: str) -> str:
     return os.path.dirname(common) if os.path.basename(common) == ".git" else common
 
 
-def post(conn, room: str, sender: str, text: str, to: str = "all", kind: str = "msg") -> int:
+def post(
+    conn, room: str, sender: str, text: str, to: str = "all", kind: str = "msg"
+) -> int:
     cur = conn.execute(
         "INSERT INTO messages (room, sender, recipient, kind, text, ts) VALUES (?,?,?,?,?,?)",
         (room, sender, to, kind, text, time.time()),
@@ -97,15 +103,19 @@ def post(conn, room: str, sender: str, text: str, to: str = "all", kind: str = "
     return cur.lastrowid
 
 
-def read(conn, room: str, after: int | None = None, limit: int = 30) -> list[sqlite3.Row]:
+def read(
+    conn, room: str, after: int | None = None, limit: int = 30
+) -> list[sqlite3.Row]:
     """Messages newer than after, oldest first; with no after, the latest ones."""
     if after is None:
         rows = conn.execute(
-            "SELECT * FROM messages WHERE room=? ORDER BY id DESC LIMIT ?", (room, limit)
+            "SELECT * FROM messages WHERE room=? ORDER BY id DESC LIMIT ?",
+            (room, limit),
         ).fetchall()
         return rows[::-1]
     return conn.execute(
-        "SELECT * FROM messages WHERE room=? AND id>? ORDER BY id LIMIT ?", (room, after, limit)
+        "SELECT * FROM messages WHERE room=? AND id>? ORDER BY id LIMIT ?",
+        (room, after, limit),
     ).fetchall()
 
 

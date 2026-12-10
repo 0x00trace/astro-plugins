@@ -15,19 +15,27 @@ CODEX_TIMEOUT = 600
 
 
 def _link() -> Path:
-    return Path(os.environ.get("TRIO_BIN_DIR") or os.path.expanduser("~/.local/bin")) / "trio"
+    return (
+        Path(os.environ.get("TRIO_BIN_DIR") or os.path.expanduser("~/.local/bin"))
+        / "trio"
+    )
 
 
 def _sh(*argv: str) -> tuple[int, str]:
     try:
-        run = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
+        run = subprocess.run(
+            argv, capture_output=True, text=True, timeout=60, check=False
+        )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 1, str(exc)
     return run.returncode, (run.stdout + run.stderr).strip()
 
 
 def _codex_config() -> Path:
-    return Path(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")) / "config.toml"
+    return (
+        Path(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"))
+        / "config.toml"
+    )
 
 
 def set_codex_timeout(path: Path, seconds: int) -> bool:
@@ -37,7 +45,10 @@ def set_codex_timeout(path: Path, seconds: int) -> bool:
         lines = path.read_bytes().decode("utf-8").splitlines(keepends=True)
     except (OSError, ValueError):
         return False
-    start = next((n for n, line in enumerate(lines) if line.strip() == "[mcp_servers.trio]"), None)
+    start = next(
+        (n for n, line in enumerate(lines) if line.strip() == "[mcp_servers.trio]"),
+        None,
+    )
     if start is None:
         return False
     if not lines[start].endswith("\n"):
@@ -54,7 +65,9 @@ def set_codex_timeout(path: Path, seconds: int) -> bool:
     # Write a copy and swap it in: a write that fails part-way must not cost the user's config.
     tmp = path.with_name(path.name + ".trio-tmp")
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, path.stat().st_mode & 0o777)
+        fd = os.open(
+            tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, path.stat().st_mode & 0o777
+        )
         with os.fdopen(fd, "wb") as f:
             f.write("".join(lines).encode("utf-8"))
             f.flush()
@@ -97,7 +110,9 @@ def _remove(harness: str) -> tuple[int, str]:
 def _has(harness: str) -> bool:
     if harness == "agy":
         code, out = _sh("agy", "mcp", "list")
-        return code == 0 and any(line.split()[:1] == ["trio"] for line in out.splitlines())
+        return code == 0 and any(
+            line.split()[:1] == ["trio"] for line in out.splitlines()
+        )
     return _sh(harness, "mcp", "get", "trio")[0] == 0
 
 
@@ -139,7 +154,10 @@ def uninstall() -> int:
 def doctor() -> int:
     link = _link()
     ok = link.is_symlink() and os.path.realpath(link) == os.path.realpath(jobs.ENTRY)
-    print(f"{link}: " + ("ok" if ok else f"missing or not this copy ({jobs.ENTRY}): run trio install"))
+    print(
+        f"{link}: "
+        + ("ok" if ok else f"missing or not this copy ({jobs.ENTRY}): run trio install")
+    )
     bad = not ok
     for harness in MAX_WAIT:
         if shutil.which(harness) is None:
@@ -147,5 +165,8 @@ def doctor() -> int:
             continue
         has = _has(harness)
         bad = bad or not has
-        print(f"{harness}: installed, trio " + ("registered" if has else "NOT registered: run trio install"))
+        print(
+            f"{harness}: installed, trio "
+            + ("registered" if has else "NOT registered: run trio install")
+        )
     return 1 if bad else 0

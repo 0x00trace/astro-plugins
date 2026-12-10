@@ -24,10 +24,18 @@ resumed = argv[argv.index(flag) + 1] if flag in argv else None
 forked = kind == "codex" and argv[1:2] == ["fork"]
 if forked:
     resumed = argv[2]
-session = f"{resumed}-fork{time.time_ns()}" if forked else resumed or f"{kind}-session-1"
+session = (
+    f"{resumed}-fork{time.time_ns()}" if forked else resumed or f"{kind}-session-1"
+)
 
 with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as log:
-    record = {"kind": kind, "argv": argv, "prompt": prompt, "cwd": os.getcwd(), "job": os.environ.get("TRIO_JOB")}
+    record = {
+        "kind": kind,
+        "argv": argv,
+        "prompt": prompt,
+        "cwd": os.getcwd(),
+        "job": os.environ.get("TRIO_JOB"),
+    }
     log.write(json.dumps(record) + "\n")
 
 sandbox = None
@@ -42,7 +50,11 @@ if kind == "codex":
     if found:
         sandbox = found.group(1)
     else:
-        sandbox = "from-config" if forked or not resumed else saved.get(resumed, "from-config")
+        sandbox = (
+            "from-config"
+            if forked or not resumed
+            else saved.get(resumed, "from-config")
+        )
     saved[session] = sandbox
     with open(saved_path, "w", encoding="utf-8") as f:
         json.dump(saved, f)
@@ -50,13 +62,25 @@ if kind == "codex":
 if resumed and resumed.startswith("gone"):
     if kind == "codex":
         verb = "fork" if forked else "resume"
-        print(f"Error: thread/{verb}: thread/{verb} failed: no rollout found for thread id {resumed} (code -32600)", file=sys.stderr)
+        print(
+            f"Error: thread/{verb}: thread/{verb} failed: no rollout found for thread id {resumed} (code -32600)",
+            file=sys.stderr,
+        )
     elif kind == "claude":
         print(f"No conversation found with session ID: {resumed}")
     else:
         missing = f'conversation "{resumed}" not found'
         print(f"error: {missing}", file=sys.stderr)
-        print(json.dumps({"conversation_id": resumed, "status": "ERROR", "response": "", "error": missing}))
+        print(
+            json.dumps(
+                {
+                    "conversation_id": resumed,
+                    "status": "ERROR",
+                    "response": "",
+                    "error": missing,
+                }
+            )
+        )
     sys.exit(1)
 
 if kind == "codex":
@@ -84,7 +108,9 @@ if "FAIL" in prompt:
     print("boom", file=sys.stderr)
     sys.exit(1)
 
-answer = f"{kind} got: {prompt.strip().splitlines()[-1]}" + (" (forked)" if forked else " (resumed)" if resumed else "")
+answer = f"{kind} got: {prompt.strip().splitlines()[-1]}" + (
+    " (forked)" if forked else " (resumed)" if resumed else ""
+)
 if write_error:
     answer = write_error
 found = re.search(r"NEST=(\w+)", prompt)
@@ -93,18 +119,62 @@ if found:
     if "NOENV" in prompt:
         env.pop("TRIO_JOB", None)
     run = subprocess.run(
-        [sys.executable, os.environ["TRIO_ENTRY"], "assign" if "ASSIGN" in prompt else "ask",
-         found.group(1), os.environ.get("FAKE_NESTED", "nested question"), "--as", kind],
-        capture_output=True, text=True, env=env, check=False,
+        [
+            sys.executable,
+            os.environ["TRIO_ENTRY"],
+            "assign" if "ASSIGN" in prompt else "ask",
+            found.group(1),
+            os.environ.get("FAKE_NESTED", "nested question"),
+            "--as",
+            kind,
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
     )
     answer = f"nested rc={run.returncode}: {(run.stdout + run.stderr).strip()}"
 
 if kind == "codex":
-    print(json.dumps({"type": "item.completed", "item": {"type": "error", "message": "a hook warning"}}))
-    print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "working"}}))
-    print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": answer}}))
+    print(
+        json.dumps(
+            {
+                "type": "item.completed",
+                "item": {"type": "error", "message": "a hook warning"},
+            }
+        )
+    )
+    print(
+        json.dumps(
+            {
+                "type": "item.completed",
+                "item": {"type": "agent_message", "text": "working"},
+            }
+        )
+    )
+    print(
+        json.dumps(
+            {
+                "type": "item.completed",
+                "item": {"type": "agent_message", "text": answer},
+            }
+        )
+    )
     print(json.dumps({"type": "turn.completed", "usage": {}}))
 elif kind == "claude":
-    print(json.dumps({"type": "result", "result": answer, "session_id": session, "is_error": False}))
+    print(
+        json.dumps(
+            {
+                "type": "result",
+                "result": answer,
+                "session_id": session,
+                "is_error": False,
+            }
+        )
+    )
 else:
-    print(json.dumps({"conversation_id": session, "status": "SUCCESS", "response": answer + "\n"}))
+    print(
+        json.dumps(
+            {"conversation_id": session, "status": "SUCCESS", "response": answer + "\n"}
+        )
+    )

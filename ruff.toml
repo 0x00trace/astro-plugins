@@ -1,2 +1,7 @@
 # Skill scripts and their tests must run on Python 3.11+.
 target-version = "py311"
+# trio's entry point is Python with no .py ending. The PostToolUse hook in .claude/settings.json
+# names the files these two lists add or leave out, so change it with them.
+extend-include = ["plugins/trio/scripts/trio"]
+# The eval fixtures keep their planted bugs and their style as they are (see CLAUDE.md).
+extend-exclude = ["plugins/*/evals/fixtures"]
