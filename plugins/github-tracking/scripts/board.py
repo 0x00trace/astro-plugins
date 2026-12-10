@@ -616,7 +616,8 @@ def drop(b: dict, view: str) -> None:
 def views(repo: str, project: int | None, said: list[str] | None = None) -> list[str]:
     """Give the board a Priority field if it has none, then make its VIEWS as plan_views says: the
     new views first, then the old ones go, so the board always has one. Then drop an untouched
-    View 1 so the board opens on Open work.
+    View 1 so a new board opens on Open work. An added Open work goes after the views the board
+    keeps, as GitHub's API can't move a view, so then it says which view the board opens on.
 
     said, when given, gets each change as it's made, so a caller can say what was done even when a
     later view fails."""
@@ -695,6 +696,17 @@ def views(repo: str, project: int | None, said: list[str] | None = None) -> list
             said.append(
                 "Removed View 1, the table of every item a new board starts with"
             )
+    left = [
+        v["name"]
+        for v in found["views"]["nodes"]
+        if v["id"] not in old and not untouched(v)
+    ]
+    first = VIEWS[0]["name"]
+    if left and any(view is VIEWS[0] and why == "" for view, _, why, _ in plan):
+        said.append(
+            f"{b['title']} opens on {left[0]}, its first view. GitHub's API can't move a view,"
+            f" so drag the {first} tab to the front on GitHub to open the board on {first}"
+        )
     return said or [f"{b['title']} already has " + ", ".join(v["name"] for v in VIEWS)]
 
 

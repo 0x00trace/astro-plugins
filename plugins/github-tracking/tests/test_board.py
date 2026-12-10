@@ -1074,6 +1074,14 @@ class NotYours(BoardTest):
         self.assertFalse(out.startswith("Not yours"), out)
 
 
+def opens_on(first):
+    """What views says when the board opens on first rather than on the Open work it added."""
+    return (
+        f"Printborn opens on {first}, its first view. GitHub's API can't move a view,"
+        " so drag the Open work tab to the front on GitHub to open the board on Open work"
+    )
+
+
 class Views(BoardTest):
     def test_adds_the_views_a_new_board_lacks_then_drops_its_view_1(self):
         fake = self.use(FakeGh(views=[view("View 1")]))
@@ -1457,15 +1465,42 @@ class Views(BoardTest):
         self.assertEqual((fake.posted, fake.mutations("deleteProjectV2View")), ([], []))
 
     def test_adding_a_missing_view_leaves_the_others(self):
+        # Making Milestones and Recently done again to put Open work first would give them new
+        # URLs and lose their column widths, so Open work goes last and views says how to move it.
         _, ms, rd = board.VIEWS
         fake, out = self.made_again([made(ms), made(rd)], priority=PRIORITIES)
         self.assertEqual(
-            out, ["Added Open work: https://github.com/users/o/projects/20/views/2"]
+            out,
+            [
+                "Added Open work: https://github.com/users/o/projects/20/views/2",
+                opens_on("Milestones"),
+            ],
         )
         self.assertEqual(
             [v["id"] for v in fake.views],
             ["V-Milestones", "V-Recently done", "V-new-1"],
         )
+
+    def test_says_which_view_the_board_opens_on_when_open_work_isn_t_first(self):
+        ow, ms, rd = board.VIEWS
+        mine = view("Board", layout="BOARD_LAYOUT", columns=1)
+        for views, first in (
+            # A View 1 someone changed stays first.
+            ([view("View 1", filter="is:open")], "View 1"),
+            # The board's own views stay before the ones views adds.
+            ([mine, made(rd)], "Board"),
+            # Milestones made again goes after Open work, so Board is first.
+            ([made(ms, before=True), mine], "Board"),
+            # With nothing kept before it, Open work is first.
+            ([view("View 1")], None),
+            ([made(ms, before=True), made(rd)], None),
+            # Open work made again, not added, keeps the board's own order.
+            ([mine, made(ow, before=True), made(ms), made(rd)], None),
+        ):
+            with self.subTest(views=[v["id"] for v in views]):
+                _, out = self.made_again(views, priority=PRIORITIES)
+                said = [line for line in out if " opens on " in line]
+                self.assertEqual(said, [opens_on(first)] if first else [])
 
     def test_a_view_refused_partway_says_to_run_views_again(self):
         # The board has both copies of the views made so far until a rerun drops the old ones.
