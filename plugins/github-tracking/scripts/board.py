@@ -243,14 +243,24 @@ def pick(options: list[dict], name: str) -> dict | None:
     return next((o for o in options if o["name"].casefold() == name.casefold()), None)
 
 
-def place(board_id: str, node: str, field: str, option: str) -> None:
-    """Put an issue or PR on the board if it isn't there, and set one of its single-select fields."""
+def place(
+    board_id: str,
+    node: str,
+    field: str,
+    option: str,
+    said: list[str],
+    on: str,
+    done: str,
+) -> None:
+    """Put an issue or PR on the board if it isn't there, and set one of its single-select fields.
+    said gets on once the item is on the board, and then done in its place once the field is set."""
     # Adding an item the board already holds returns the item it has.
     item = graphql(
         "mutation($p:ID!,$c:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$c}){item{id}}}",
         p=board_id,
         c=node,
     )["addProjectV2ItemById"]["item"]["id"]
+    said.append(on)
     graphql(
         """mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,
         fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}""",
@@ -259,9 +269,15 @@ def place(board_id: str, node: str, field: str, option: str) -> None:
         f=field,
         o=option,
     )
+    said[-1] = done
 
 
-def move(repo: str, project: int | None, ref: str, status: str) -> str:
+def move(
+    repo: str, project: int | None, ref: str, status: str, said: list[str] | None = None
+) -> list[str]:
+    """Put an item on the board at a status. said, when given, gets each change as it's made, as
+    in views."""
+    said = [] if said is None else said
     b = board(repo, project)
     options = b["field"]["options"]
     option = pick(options, status)
@@ -271,8 +287,16 @@ def move(repo: str, project: int | None, ref: str, status: str) -> str:
             + ", ".join(o["name"] for o in options)
         )
     node, _, number = content(repo, ref)
-    place(b["id"], node, b["field"]["id"], option["id"])
-    return f"#{number} is {option['name']} on {b['title']}"
+    place(
+        b["id"],
+        node,
+        b["field"]["id"],
+        option["id"],
+        said,
+        f"#{number} is on {b['title']}, but its status isn't set to {option['name']}",
+        f"#{number} is {option['name']} on {b['title']}",
+    )
+    return said
 
 
 FIELDS_QUERY = "query($id:ID!){node(id:$id){... on ProjectV2{" + FIELDS + "}}}"
@@ -339,7 +363,7 @@ def priority(
                 ... on ProjectV2SingleSelectField{{id name options{{id name}}}}}}}}}}""",
                 p=b["id"],
             )["createProjectV2Field"]["projectV2Field"]
-            said.append(f"Added a Priority field to {b['title']}, with ")
+            added = f"Added a Priority field to {b['title']}"
         except Fail as failed:
             # Another run, such as a second session filing an issue, may have made it meanwhile,
             # or a retried call made it before the retry failed. If not, say why the create failed.
@@ -351,16 +375,24 @@ def priority(
                 raise
             if not field["options"]:
                 raise no_options(b, field) from None
-            said.append(f"{b['title']} has a Priority field now, with ")
-        said[-1] += ", ".join(o["name"] for o in field["options"])
+            added = f"{b['title']} has a Priority field now"
+        # One whole line, so a stop right after it still says what the field has.
+        said.append(f"{added}, with " + ", ".join(o["name"] for o in field["options"]))
     option = pick(field["options"], level)
     if not option:
         raise Fail(
             f"the board {b['title']} has no priority {level!r}; it has "
             + ", ".join(o["name"] for o in field["options"])
         )
-    place(b["id"], node, field["id"], option["id"])
-    said.append(f"#{number} is {option['name']} on {b['title']}")
+    place(
+        b["id"],
+        node,
+        field["id"],
+        option["id"],
+        said,
+        f"#{number} is on {b['title']}, but its priority isn't set to {option['name']}",
+        f"#{number} is {option['name']} on {b['title']}",
+    )
     return said
 
 
@@ -699,27 +731,26 @@ def main(argv: list[str] | None = None) -> int:
                 f"{theirs}, so its issues and board follow its own process. Change them only "
                 "when the user asks, and then add --not-mine"
             )
-        # What priority, sub and views have changed so far, said even when one stops partway.
+        # What move, priority, sub and views have changed so far, said even when one stops
+        # partway.
         said = []
         try:
             if args.command == "show":
                 if theirs:
                     # Said first, so it's there even when the board can't be found.
                     print(notice(theirs), flush=True)
-                print(show(repo, args.project, theirs))
+                out = show(repo, args.project, theirs)
             elif args.command == "move":
-                print(move(repo, args.project, args.item, args.status))
+                out = "\n".join(move(repo, args.project, args.item, args.status, said))
             elif args.command == "priority":
-                print(
-                    "\n".join(
-                        priority(repo, args.project, args.item, args.priority, said)
-                    )
+                out = "\n".join(
+                    priority(repo, args.project, args.item, args.priority, said)
                 )
             elif args.command == "sub":
-                print("\n".join(sub(repo, args.parent, args.children, said)))
+                out = "\n".join(sub(repo, args.parent, args.children, said))
             elif args.command == "views":
                 try:
-                    print("\n".join(views(repo, args.project, said)))
+                    out = "\n".join(views(repo, args.project, said))
                 except Unsure as unsure:
                     raise Fail(
                         f"{unsure}. Run board.py views again, which adds only the views the board lacks"
@@ -730,12 +761,13 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     with open(args.file) as file:
                         body = file.read()
-                print(update(repo, args.project, args.status, body))
+                out = update(repo, args.project, args.status, body)
         except BaseException:
             # Any stop, Ctrl-C too: the changes made before it are on GitHub now.
             if said:
                 print("\n".join(said), flush=True)
             raise
+        print(out)
     except (Fail, OSError) as problem:
         print(f"board.py: {problem}", file=sys.stderr)
         return 1

@@ -465,6 +465,26 @@ class Move(BoardTest):
             board.move("o/r", None, "7", "Doing")
         self.assertEqual(fake.mutations("addProjectV2ItemById"), [])
 
+    def test_a_failure_after_adding_the_item_says_it_s_on_the_board(self):
+        # Adding the item is a change of its own, made before its field is set.
+        for argv, said in (
+            (
+                ("move", "7", "Done"),
+                "#7 is on Printborn, but its status isn't set to Done",
+            ),
+            (
+                ("priority", "7", "P1"),
+                "#7 is on Printborn, but its priority isn't set to P1",
+            ),
+        ):
+            with self.subTest(command=argv[0]):
+                fake = FakeGh(priority=("P0", "P1", "P2"))
+                self.use(failing(fake, "updateProjectV2ItemFieldValue"))
+                code, out, err = self.run_main(*argv)
+                self.assertEqual((code, out), (1, said + "\n"))
+                self.assertIn("HTTP 400", err)
+                self.assertEqual(len(fake.mutations("addProjectV2ItemById")), 1)
+
     def test_a_missing_issue_or_a_bad_ref(self):
         self.use(FakeGh())
         with self.assertRaisesRegex(board.Fail, "no issue or PR #40"):
@@ -473,6 +493,17 @@ class Move(BoardTest):
             board.Fail, "neither an issue or PR number nor its URL"
         ):
             board.move("o/r", None, "seven", "Todo")
+
+
+def failing(fake, mutation):
+    """The fake, with mutation refused."""
+
+    def gh(*args, input=None, once=False):
+        if mutation in args[3]:
+            raise board.Fail("gh: Something went wrong (HTTP 400)")
+        return fake(*args, input=input, once=once)
+
+    return gh
 
 
 class Priority(BoardTest):
@@ -504,18 +535,13 @@ class Priority(BoardTest):
         )
 
     def test_a_failure_after_adding_the_field_still_says_it_added_it(self):
-        fake = FakeGh()
-
-        def gh(*args, input=None, once=False):
-            if "updateProjectV2ItemFieldValue" in args[3]:
-                raise board.Fail("gh: Something went wrong (HTTP 400)")
-            return fake(*args, input=input, once=once)
-
-        self.use(gh)
+        self.use(failing(FakeGh(), "updateProjectV2ItemFieldValue"))
         code, out, err = self.run_main("priority", "7", "P1")
-        self.assertEqual(
-            (code, out), (1, "Added a Priority field to Printborn, with P0, P1, P2\n")
+        said = (
+            "Added a Priority field to Printborn, with P0, P1, P2\n"
+            "#7 is on Printborn, but its priority isn't set to P1\n"
         )
+        self.assertEqual((code, out), (1, said))
         self.assertIn("HTTP 400", err)
 
     def test_uses_the_board_s_priority_field_and_matches_in_any_case(self):
