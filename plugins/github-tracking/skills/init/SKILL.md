@@ -43,7 +43,7 @@ gh project link NUMBER --owner OWNER --repo OWNER/NAME
 
 ## 3. Give it its views
 
-Run `board.py views`, unless the user has said they don't want them. It gives a board with no Priority field one with P0, P1 and P2. It adds Open work (a column per status), Milestones (open issues grouped by milestone) and Recently done (closed in the last two weeks), each with an issue's PRs in its row, and Open work and Milestones list P0 first. It adds only the ones the board lacks, and makes again those an earlier `views` made before they showed priority, and the ones after them to keep the views in order, which gives them new URLs. It removes the "View 1" a new board starts with if no one has changed it, and leaves other views alone.
+Run `board.py views`, unless the user has said they don't want them. It gives a board with no Priority field one with P0, P1 and P2. It adds Open work (a column per status), Milestones (open issues grouped by milestone) and Recently done (closed in the last two weeks), each with an issue's PRs in its row, and Open work and Milestones list P0 first. It adds only the ones the board lacks, and makes again those an earlier `views` made before they showed priority, and the ones after them to keep the views in order, which gives them new URLs. It removes the "View 1" a new board starts with if no one has changed it, and leaves other views alone. An Open work it adds or makes again goes after the views the board keeps, as GitHub's API can't move a view: when `views` says which view the board opens on, pass that on to the user with how to move the Open work tab.
 
 ## 4. Check its workflows
 

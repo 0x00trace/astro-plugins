@@ -1074,6 +1074,14 @@ class NotYours(BoardTest):
         self.assertFalse(out.startswith("Not yours"), out)
 
 
+def opens_on(first):
+    """What views says when the board opens on first rather than on the Open work it added."""
+    return (
+        f"Printborn opens on {first}, its first view. GitHub's API can't move a view,"
+        " so drag the Open work tab to the front on GitHub to open the board on Open work"
+    )
+
+
 class Views(BoardTest):
     def test_adds_the_views_a_new_board_lacks_then_drops_its_view_1(self):
         fake = self.use(FakeGh(views=[view("View 1")]))
@@ -1457,14 +1465,67 @@ class Views(BoardTest):
         self.assertEqual((fake.posted, fake.mutations("deleteProjectV2View")), ([], []))
 
     def test_adding_a_missing_view_leaves_the_others(self):
+        # Making Milestones and Recently done again to put Open work first would give them new
+        # URLs and lose their column widths, so Open work goes last and views says how to move it.
         _, ms, rd = board.VIEWS
         fake, out = self.made_again([made(ms), made(rd)], priority=PRIORITIES)
         self.assertEqual(
-            out, ["Added Open work: https://github.com/users/o/projects/20/views/2"]
+            out,
+            [
+                "Added Open work: https://github.com/users/o/projects/20/views/2",
+                opens_on("Milestones"),
+            ],
         )
         self.assertEqual(
             [v["id"] for v in fake.views],
             ["V-Milestones", "V-Recently done", "V-new-1"],
+        )
+
+    def test_says_which_view_the_board_opens_on_when_open_work_isn_t_first(self):
+        ow, ms, rd = board.VIEWS
+        mine = view("Board", layout="BOARD_LAYOUT", columns=1)
+        for views, first in (
+            # A View 1 someone changed stays first.
+            ([view("View 1", filter="is:open")], "View 1"),
+            # The board's own views stay before the ones views adds.
+            ([mine, made(rd)], "Board"),
+            # Milestones made again goes after Open work, so Board is first.
+            ([made(ms, before=True), mine], "Board"),
+            # Open work made again goes after the views the board keeps.
+            ([made(ow, before=True), mine, made(ms), made(rd)], "Board"),
+            ([mine, made(ow, before=True), made(ms), made(rd)], "Board"),
+            # With nothing kept before it, Open work is first.
+            ([view("View 1")], None),
+            ([made(ms, before=True), made(rd)], None),
+            ([made(v, before=True) for v in board.VIEWS], None),
+            # Open work kept, with only views after it to add.
+            ([mine, made(ow)], None),
+            # A view of someone's own named Open work is first, so the board opens on it.
+            ([view("Open work", filter="is:open"), made(ow, before=True)], None),
+        ):
+            with self.subTest(views=[v["id"] for v in views]):
+                _, out = self.made_again(views, priority=PRIORITIES)
+                said = [line for line in out if " opens on " in line]
+                self.assertEqual(said, [opens_on(first)] if first else [])
+
+    def test_a_stopped_run_still_says_where_the_board_opens(self):
+        # A rerun finds Open work and doesn't add it, so this run is the one that can say it.
+        self.use(
+            FakeGh(
+                views=[view("Board", layout="BOARD_LAYOUT", columns=1)],
+                priority=PRIORITIES,
+                refuse=("Milestones",),
+            )
+        )
+        code, out, err = self.run_main("views")
+        self.assertEqual(code, 1)
+        self.assertIn("Field validation errors", err)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "Added Open work: https://github.com/users/o/projects/20/views/2",
+                opens_on("Board"),
+            ],
         )
 
     def test_a_view_refused_partway_says_to_run_views_again(self):
@@ -1572,6 +1633,20 @@ class Gateway(BoardTest):
         )
         with self.assertRaises(board.Unsure):
             board.views("o/r", None)
+
+    def test_open_work_lost_behind_a_kept_view_still_says_where_the_board_opens(self):
+        # If GitHub made it after all, a rerun keeps it and says nothing.
+        self.through_gh(
+            FakeGh(
+                views=[view("Board", layout="BOARD_LAYOUT", columns=1)],
+                priority=PRIORITIES,
+                lost={"POST views"},
+            )
+        )
+        code, out, err = self.run_main("views")
+        self.assertEqual(code, 1)
+        self.assertIn("the view Open work may have been added", err)
+        self.assertEqual(out.splitlines(), [opens_on("Board")])
 
     def test_a_view_lost_partway_still_says_which_it_added(self):
         self.through_gh(

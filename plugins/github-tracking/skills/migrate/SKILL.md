@@ -39,10 +39,10 @@ Show the scan's plan and your edits as your reply, and end your turn there. Don'
 
 ## 3. Migrate
 
-Once the user approves, run `run` with the same options. It prints each step as it does it, and each issue it opens. If it stops on an error, fix the cause and run it again: it picks up where it stopped.
+Once the user approves, run `run` with the same options. It prints each step as it does it, and each issue it opens and what `board.py views` did. If it stops on an error, fix the cause and run it again: it picks up where it stopped.
 
 Then make the edits the user approved. If `docs/` now has pages and the repo has no `mkdocs.yml`, and the docs-site plugin's `/docs-site:init` is available, run it so the docs have a site.
 
 ## 4. Report
 
-Say what changed on GitHub, with the board's URL, and which files changed. `git status` shows the file changes, which are left for the user's own rules on branches and commits.
+Say what changed on GitHub, with the board's URL, and which files changed. When the run says which view the board opens on, pass that on with how to move the Open work tab. `git status` shows the file changes, which are left for the user's own rules on branches and commits.

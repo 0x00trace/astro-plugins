@@ -97,7 +97,7 @@ class FakeGitHub:
         self.linked = True
         return 9
 
-    def add_views(self):
+    def add_views(self, said=None):
         self.log("add_views")
         self.views = {v["name"] for v in board.VIEWS}
         self.views_to_update = []
@@ -728,10 +728,70 @@ class BoardTest(RepoTest):
         self.run_migrate("run")
         self.assertEqual(self.gh.calls, [("add_views",)])
 
+    def test_run_prints_what_views_says_even_when_it_stops(self):
+        # Such as which view the board opens on when Open work goes after the views it keeps.
+        self.gh.views_to_update = ["Open work"]
+        said_by_views = [
+            "Added Open work: https://github.com/users/o/projects/20/views/5",
+            (
+                "r opens on Milestones, its first view. GitHub's API can't move a view, so drag"
+                " the Open work tab to the front on GitHub to open the board on Open work"
+            ),
+        ]
+        for stops in (False, True):
+            with self.subTest(stops=stops):
+
+                def views(said=None, stops=stops):
+                    said = [] if said is None else said
+                    said += said_by_views
+                    if stops:
+                        raise board.Rerun("gh: refused")
+                    return said
+
+                self.gh.add_views = views
+                code, out, _ = self.run_migrate("run")
+                self.assertEqual(code, int(stops))
+                for line in said_by_views:
+                    self.assertIn(f"\n   {line}\n", out)
+
+    def test_what_a_stopped_run_did_comes_before_its_error_in_one_pipe(self):
+        # As when Claude runs migrate.py: stdout to a pipe is buffered, and stderr isn't.
+        arrived = []
+
+        class Pipe(io.RawIOBase):
+            def writable(self):
+                return True
+
+            def write(self, b):
+                arrived.append(bytes(b).decode())
+                return len(b)
+
+        def refused(said):
+            said.append(
+                "Added Open work: https://github.com/users/o/projects/20/views/5"
+            )
+            raise board.Rerun("gh: refused")
+
+        self.gh.views_to_update = ["Open work"]
+        self.gh.add_views = refused
+        out = io.TextIOWrapper(io.BufferedWriter(Pipe()))
+        err = io.TextIOWrapper(io.BufferedWriter(Pipe()), line_buffering=True)
+        with (
+            contextlib.chdir(self.root),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = migrate.main(["run"], github=self.gh)
+        out.flush()
+        text = "".join(arrived)
+        self.assertEqual(code, 1)
+        self.assertLess(text.index("1. update its views"), text.index("migrate.py: "))
+        self.assertLess(text.index("   Added Open work"), text.index("migrate.py: "))
+
     def test_views_stopped_partway_says_to_run_migrate_again(self):
         self.gh.views_to_update = ["Open work"]
 
-        def refused():
+        def refused(said=None):
             raise board.Rerun(
                 "gh: refused; the board keeps its old views until a run gets through"
             )
