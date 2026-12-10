@@ -675,7 +675,12 @@ def plan_board(p: Plan) -> None:
         )
         missing = [v["name"] for v in gb.VIEWS if v["name"] not in state["views"]]
         if missing:
-            p.do(f"add the board's missing views: {', '.join(missing)}", gh.add_views)
+            p.do(
+                f"add the board's missing views: {', '.join(missing)}, with board.py views, "
+                "which also gives the board a Priority field if it has none and makes again "
+                "the views it made before they showed priority",
+                gh.add_views,
+            )
         stale = [
             i
             for i in state["items"]
@@ -734,7 +739,9 @@ def plan_board(p: Plan) -> None:
 
         p.do(f"make a board named {title} and link it to {gh.repo}", create)
     p.do(
-        "give the board any of its views it lacks: "
+        "give the board a Priority field with "
+        + ", ".join(p[0] for p in gb.PRIORITIES)
+        + " if it has none, and any of its views it lacks: "
         + ", ".join(v["name"] for v in gb.VIEWS),
         gh.add_views,
     )

@@ -84,6 +84,7 @@ Branches, commits, merges and status updates follow the user's own rules and the
 - `(closed)` or `(merged)` after an item that isn't at Done, and `(open)` after an open item at Done. Fix each with `move`.
 - `Workflows off:` the board's workflows that are switched off.
 - `Views missing:` the board's views of open work, milestones and recently done issues that it lacks. `/github-tracking:init` adds them, and only them.
+- `Views to update:` the board's views of open work and milestones as they were made before they showed each issue's priority. `/github-tracking:init` makes them again, which gives them new URLs.
 
 ## Errors
 

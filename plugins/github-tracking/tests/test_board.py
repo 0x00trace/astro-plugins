@@ -92,16 +92,63 @@ FIELDS = {
 }
 
 
-def view(name, layout="TABLE_LAYOUT", filter=None, grouped=0, columns=0, sorted=0):
+def view(
+    name,
+    layout="TABLE_LAYOUT",
+    filter=None,
+    grouped=0,
+    columns=0,
+    sorted=0,
+    fields=(),
+    group=(),
+    column=(),
+    sort=(),
+    id=None,
+):
+    """A view as GitHub gives it. grouped, columns and sorted: how many unnamed fields it groups,
+    makes columns or sorts by, when it doesn't matter which."""
+
+    def nodes(names, count):
+        names = list(names) or [f"Field {n}" for n in range(count)]
+        return {"totalCount": len(names), "nodes": [{"name": n} for n in names]}
+
+    sort = list(sort) or [(f"Field {n}", "ASC") for n in range(sorted)]
     return {
-        "id": f"V-{name}",
+        "id": id or f"V-{name}",
         "name": name,
         "layout": layout,
         "filter": filter,
-        "groupByFields": {"totalCount": grouped},
-        "verticalGroupByFields": {"totalCount": columns},
-        "sortByFields": {"totalCount": sorted},
+        "fields": {"nodes": [{"name": f} for f in fields]},
+        "groupByFields": nodes(group, grouped),
+        "verticalGroupByFields": nodes(column, columns),
+        "sortByFields": {
+            "totalCount": len(sort),
+            "nodes": [{"direction": d, "field": {"name": f}} for f, d in sort],
+        },
     }
+
+
+def made(spec, before=False, priority_shown=False):
+    """A view as board.py views makes spec now, or as it made it before its views showed
+    priority. priority_shown: before, but with Priority shown, as some boards' views were made by
+    hand."""
+    return view(
+        spec["name"],
+        f"{spec['layout'].upper()}_LAYOUT",
+        spec["filter"],
+        fields=[
+            f
+            for f in spec["fields"]
+            if f in FIELDS or (f == "Priority" and (not before or priority_shown))
+        ],
+        group=[spec["group_by"]] if "group_by" in spec else [],
+        column=[spec["vertical_group_by"]] if "vertical_group_by" in spec else [],
+        sort=[(spec["sort_by"], "ASC")] if "sort_by" in spec and not before else [],
+        id=f"V-{spec['name']}" + (" before" if before else ""),
+    )
+
+
+PRIORITIES = ("P0", "P1", "P2")
 
 
 GATEWAY = "gh: HTTP 502: Bad Gateway (https://api.github.com/graphql)"
@@ -156,10 +203,12 @@ class FakeGh:
         self.gateway_error = gateway_error
         self.parents = {}
         self.boards = [project()] if boards is None else list(boards)
-        self.views = (
-            [view(v["name"]) for v in board.VIEWS] if views is None else list(views)
-        )
-        self.fields = fields
+        self.views = [made(v) for v in board.VIEWS] if views is None else list(views)
+        self.fields = dict(fields)
+        if priority is not None:
+            self.fields[
+                priority[1] if priority and priority[0] == "text" else "Priority"
+            ] = 20
         self.owner = {"__typename": owner[0], "login": owner[1]}
         self.refuse = refuse
         self.posted = []
@@ -178,6 +227,12 @@ class FakeGh:
         fields = [
             {"__typename": "ProjectV2Field", "name": "Title"},
             {"__typename": "ProjectV2SingleSelectField", "name": "Status"} | STATUS,
+        ]
+        fields += [
+            {"__typename": "ProjectV2Field", "name": name}
+            for name in self.fields
+            if name not in ("Title", "Status", "Priority")
+            and (not self.priority or name != self.priority[-1])
         ]
         fields += [
             {"__typename": "ProjectV2Field", "name": f"Field {n}"}
@@ -214,7 +269,19 @@ class FakeGh:
             self.posted.append(
                 (args[args.index("--input") - 1], args[args.index("-H") + 1], body)
             )
-            self.views.append(view(body["name"]))
+            names = {i: n for n, i in self.fields.items()}
+            self.views.append(
+                view(
+                    body["name"],
+                    f"{body['layout'].upper()}_LAYOUT",
+                    body["filter"],
+                    fields=[names[i] for i in body["visible_fields"]],
+                    group=[names[i] for i in body.get("group_by", [])],
+                    column=[names[i] for i in body.get("vertical_group_by", [])],
+                    sort=[(names[i], d.upper()) for i, d in body.get("sort_by", [])],
+                    id=f"V-new-{len(self.posted)}",
+                )
+            )
             self.after_change("POST views")
             return json.dumps(
                 {
@@ -277,6 +344,8 @@ class FakeGh:
                 self.create_failed = True
                 raise board.Fail(self.create_error)
             names = re.findall(r'\{name:"([^"]+)"', query)
+            self.priority = names
+            self.fields = {**self.fields, "Priority": 20}
             data = {
                 "createProjectV2Field": {
                     "projectV2Field": {
@@ -291,7 +360,7 @@ class FakeGh:
             data = {
                 "node": {
                     "workflows": {"nodes": self.workflows},
-                    "views": {"nodes": [{"name": v["name"]} for v in self.views]},
+                    "views": {"nodes": self.views},
                     "fields": {"nodes": self.board_fields()[: self.first(query)]},
                     "statusUpdates": {"nodes": self.updates},
                     "items": {
@@ -333,7 +402,8 @@ class FakeGh:
 
     @staticmethod
     def first(query):
-        return int(re.search(r"fields\(first:(\d+)\)", query)[1])
+        # The board's fields, not a view's.
+        return int(re.search(r"[{\n]\s*fields\(first:(\d+)\)", query)[1])
 
     def mutations(self, name):
         return [
@@ -887,6 +957,23 @@ class Show(BoardTest):
             ["Todo:", "  #1 [P0] sooner", "  #2 [P1] later", "No status update yet"],
         )
 
+    def test_lists_the_views_views_would_make_again(self):
+        for priority in (None, PRIORITIES):
+            with self.subTest(priority=priority):
+                self.use(
+                    FakeGh(
+                        views=[made(v, before=True) for v in board.VIEWS],
+                        priority=priority,
+                    )
+                )
+                self.assertIn(
+                    "Views to update: Open work, Milestones",
+                    board.show("o/r", None).splitlines(),
+                )
+        for fake in (FakeGh(), FakeGh(priority=PRIORITIES)):
+            self.use(fake)
+            self.assertNotIn("Views to update", board.show("o/r", None))
+
     def test_lists_the_views_the_board_lacks(self):
         self.use(FakeGh(views=[view("View 1"), view("Milestones")]))
         self.assertEqual(
@@ -911,7 +998,7 @@ class NotYours(BoardTest):
             FakeGh(
                 permission="TRIAGE",
                 workflows=[{"name": "Item closed", "enabled": False}],
-                views=[view("Board")],
+                views=[view("Board"), made(board.VIEWS[0], before=True)],
             )
         )
         code, out, err = self.run_main("show")
@@ -926,6 +1013,7 @@ class NotYours(BoardTest):
         self.assertTrue(lines[1].startswith("Printborn (board 20"))
         self.assertNotIn("Workflows off", out)
         self.assertNotIn("Views missing", out)
+        self.assertNotIn("Views to update", out)
 
     def test_a_fork_is_not_yours_even_as_its_admin(self):
         # Work in a fork goes to its parent, so the fork's own board isn't where it's tracked.
@@ -996,6 +1084,7 @@ class Views(BoardTest):
         self.assertEqual(
             out.splitlines(),
             [
+                "Added a Priority field to Printborn, with P0, P1, P2",
                 "Added Open work: https://github.com/users/o/projects/20/views/2",
                 "Added Milestones: https://github.com/users/o/projects/20/views/3",
                 "Added Recently done: https://github.com/users/o/projects/20/views/4",
@@ -1015,15 +1104,17 @@ class Views(BoardTest):
                         "name": "Open work",
                         "layout": "board",
                         "filter": "is:issue is:open",
-                        "visible_fields": [1, 4, 6, 5, 10],
+                        "visible_fields": [1, 20, 4, 6, 5, 10],
                         "vertical_group_by": [3],
+                        "sort_by": [[20, "asc"]],
                     },
                     {
                         "name": "Milestones",
                         "layout": "table",
                         "filter": "is:issue is:open",
-                        "visible_fields": [1, 3, 4, 5, 10],
+                        "visible_fields": [1, 3, 20, 4, 5, 10],
                         "group_by": [6],
+                        "sort_by": [[20, "asc"]],
                     },
                     {
                         "name": "Recently done",
@@ -1051,7 +1142,9 @@ class Views(BoardTest):
             view("View 1", layout="BOARD_LAYOUT", columns=1),
         ):
             with self.subTest(view=changed):
-                fake = self.use(FakeGh(views=[changed, view("Open work")]))
+                fake = self.use(
+                    FakeGh(views=[changed, made(board.VIEWS[0])], priority=PRIORITIES)
+                )
                 self.assertEqual(
                     board.views("o/r", None),
                     [
@@ -1062,7 +1155,7 @@ class Views(BoardTest):
                 self.assertEqual(fake.mutations("deleteProjectV2View"), [])
 
     def test_a_board_with_all_of_them_is_left_alone(self):
-        fake = self.use(FakeGh())
+        fake = self.use(FakeGh(priority=PRIORITIES))
         self.assertEqual(
             board.views("o/r", None),
             ["Printborn already has Open work, Milestones, Recently done"],
@@ -1077,11 +1170,13 @@ class Views(BoardTest):
         )
         board.views("o/r", None)
         milestones = fake.posted[1][2]
-        self.assertEqual(milestones["visible_fields"], [1, 3, 4, 5, 10])
+        self.assertEqual(milestones["visible_fields"], [1, 3, 20, 4, 5, 10])
         self.assertNotIn("group_by", milestones)
 
     def test_a_view_refused_partway_still_says_which_it_added(self):
-        fake = self.use(FakeGh(views=[view("View 1")], refuse=("Milestones",)))
+        fake = self.use(
+            FakeGh(views=[view("View 1")], priority=PRIORITIES, refuse=("Milestones",))
+        )
         code, out, err = self.run_main("views")
         self.assertEqual(code, 1)
         self.assertEqual(
@@ -1091,7 +1186,7 @@ class Views(BoardTest):
         self.assertEqual([p[2]["name"] for p in fake.posted], ["Open work"])
 
     def test_ctrl_c_partway_still_says_which_views_it_added(self):
-        fake = FakeGh(views=[view("View 1")])
+        fake = FakeGh(views=[view("View 1")], priority=PRIORITIES)
 
         def gh(*args, input=None, once=False):
             if input and json.loads(input)["name"] == "Milestones":
@@ -1114,6 +1209,212 @@ class Views(BoardTest):
         self.assertEqual(code, 1)
         self.assertIn("board.py: gh: Field validation errors", err)
         self.assertEqual(fake.mutations("deleteProjectV2View"), [])
+
+    def made_again(self, views, **kw):
+        """Run views on a board with views, and return what it printed."""
+        fake = self.use(FakeGh(views=views, **kw))
+        code, out, err = self.run_main("views")
+        self.assertEqual(code, 0, err)
+        return fake, out.splitlines()
+
+    def assert_views_now(self, fake, before=()):
+        """The board has the views before, then VIEWS as views makes them now."""
+        self.assertEqual(
+            [v["name"] for v in fake.views],
+            list(before) + [v["name"] for v in board.VIEWS],
+        )
+        have = set(fake.fields)
+        for spec, v in zip(board.VIEWS, fake.views[len(before) :]):
+            self.assertEqual(board.made_by_views(v, spec, have), "now", v)
+
+    def test_makes_again_the_views_made_before_they_showed_priority(self):
+        url = "https://github.com/users/o/projects/20/views"
+        fake, out = self.made_again(
+            [made(v, before=True) for v in board.VIEWS], priority=PRIORITIES
+        )
+        self.assertEqual(
+            out,
+            [
+                f"Added Open work again, with each issue's priority, P0 first: {url}/2",
+                "Removed the old Open work",
+                f"Added Milestones again, with each issue's priority, P0 first: {url}/3",
+                "Removed the old Milestones",
+                # GitHub adds a view at the end, so the board would open on Recently done.
+                f"Added Recently done again, to keep it after Open work: {url}/4",
+                "Removed the old Recently done",
+            ],
+        )
+        self.assertEqual(fake.mutations("createProjectV2Field"), [])
+        self.assert_views_now(fake)
+        # Each old view goes once its new one is there.
+        order = [
+            ("POST", c[-1]) if "--input" in c else ("delete", c)
+            for c in fake.calls
+            if "--input" in c or "deleteProjectV2View" in " ".join(c)
+        ]
+        self.assertEqual(
+            [kind for kind, _ in order], ["POST", "delete"] * len(board.VIEWS)
+        )
+
+    def test_makes_again_views_made_by_hand_with_priority_shown_but_not_sorted(self):
+        # Board 21's views were made this way, after a board of its own.
+        mine = view("Board", "BOARD_LAYOUT", column=["Status"], id="V-mine")
+        fake, out = self.made_again(
+            [
+                mine,
+                made(board.VIEWS[0], before=True, priority_shown=True),
+                made(board.VIEWS[1], before=True, priority_shown=True),
+                made(board.VIEWS[2]),
+            ],
+            priority=PRIORITIES,
+        )
+        self.assertEqual(len(out), 6, out)
+        self.assert_views_now(fake, before=["Board"])
+        self.assertEqual(fake.views[0], mine)
+
+    def test_a_board_with_no_priority_field_gets_one_before_its_views_are_made_again(
+        self,
+    ):
+        fake, out = self.made_again([made(v, before=True) for v in board.VIEWS])
+        self.assertEqual(out[0], "Added a Priority field to Printborn, with P0, P1, P2")
+        self.assertEqual(fake.priority, ["P0", "P1", "P2"])
+        self.assert_views_now(fake)
+
+    def test_keeps_a_board_s_own_priority_field(self):
+        fake, _ = self.made_again([view("View 1")], priority=("High", "Low"))
+        self.assertEqual(fake.mutations("createProjectV2Field"), [])
+        self.assertEqual(fake.posted[0][2]["sort_by"], [[20, "asc"]])
+        self.assert_views_now(fake)
+
+    def test_leaves_a_view_someone_changed(self):
+        spec = board.VIEWS[0]
+        for changed in (
+            view(spec["name"], "TABLE_LAYOUT", spec["filter"]),
+            {**made(spec), "filter": "is:issue"},
+            {**made(spec), "fields": {"nodes": [{"name": "Title"}]}},
+            {
+                **made(spec),
+                "groupByFields": view("x", group=["Labels"])["groupByFields"],
+            },
+            {
+                **made(spec),
+                "sortByFields": view("x", sort=[("Title", "ASC")])["sortByFields"],
+            },
+            {
+                **made(spec),
+                "sortByFields": view("x", sort=[("Priority", "DESC")])["sortByFields"],
+            },
+            {
+                **made(spec, before=True),
+                "sortByFields": view("x", sort=[("Title", "ASC")])["sortByFields"],
+            },
+        ):
+            with self.subTest(view=changed):
+                fake = self.use(
+                    FakeGh(
+                        views=[changed] + [made(v) for v in board.VIEWS[1:]],
+                        priority=PRIORITIES,
+                    )
+                )
+                self.assertEqual(
+                    board.views("o/r", None),
+                    ["Printborn already has Open work, Milestones, Recently done"],
+                )
+                self.assertEqual(
+                    (fake.posted, fake.mutations("deleteProjectV2View")), ([], [])
+                )
+
+    def test_a_field_named_priority_in_any_case_counts(self):
+        fake = self.use(FakeGh(priority=PRIORITIES))
+        fake.views = [
+            {
+                **v,
+                "fields": {
+                    "nodes": [
+                        {
+                            "name": f["name"].lower()
+                            if f["name"] == "Priority"
+                            else f["name"]
+                        }
+                        for f in v["fields"]["nodes"]
+                    ]
+                },
+            }
+            for v in fake.views
+        ]
+        self.assertEqual(
+            board.views("o/r", None),
+            ["Printborn already has Open work, Milestones, Recently done"],
+        )
+
+    def test_a_run_stopped_after_making_a_view_again_drops_the_old_one(self):
+        url = "https://github.com/users/o/projects/20/views"
+        old = [made(v, before=True) for v in board.VIEWS]
+        fake, out = self.made_again(
+            [old[0], old[1], made(board.VIEWS[2]), made(board.VIEWS[0])],
+            priority=PRIORITIES,
+        )
+        self.assertEqual(
+            out,
+            [
+                "Removed the old Open work",
+                f"Added Milestones again, with each issue's priority, P0 first: {url}/2",
+                "Removed the old Milestones",
+                f"Added Recently done again, to keep it after Milestones: {url}/3",
+                "Removed the old Recently done",
+            ],
+        )
+        self.assert_views_now(fake)
+
+    def test_a_view_refused_when_made_again_keeps_the_old_one(self):
+        fake = self.use(
+            FakeGh(
+                views=[made(v, before=True) for v in board.VIEWS],
+                priority=PRIORITIES,
+                refuse=("Milestones",),
+            )
+        )
+        code, out, _ = self.run_main("views")
+        self.assertEqual(code, 1)
+        self.assertEqual(out.splitlines()[-1], "Removed the old Open work")
+        self.assertEqual(
+            [v["id"] for v in fake.views],
+            ["V-Milestones before", "V-Recently done before", "V-new-1"],
+        )
+
+    def test_a_view_lost_when_made_again_keeps_the_old_one(self):
+        # The old Recently done is as views makes it now, so it isn't taken for the new one.
+        fake = self.through_gh(
+            FakeGh(
+                views=[
+                    made(board.VIEWS[0]),
+                    made(board.VIEWS[1], before=True),
+                    made(board.VIEWS[2]),
+                ],
+                priority=PRIORITIES,
+                lost={("POST", "Recently done")},
+            )
+        )
+        code, out, err = self.run_main("views")
+        self.assertEqual(code, 1)
+        self.assertEqual(out.splitlines()[-1], "Removed the old Milestones")
+        self.assertIn("the view Recently done may have been added", err)
+        self.assertIn("V-Recently done", [v["id"] for v in fake.views])
+
+    def test_a_view_made_again_before_an_error_replaces_the_old_one(self):
+        fake = self.through_gh(
+            FakeGh(
+                views=[made(v, before=True) for v in board.VIEWS],
+                priority=PRIORITIES,
+                gateway={"POST views"},
+            )
+        )
+        code, out, err = self.run_main("views")
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            "Added Open work again, with each issue's priority, P0 first\n", out
+        )
+        self.assert_views_now(fake)
 
 
 class Gateway(BoardTest):
@@ -1174,7 +1475,9 @@ class Gateway(BoardTest):
 
     def test_a_view_not_on_the_board_after_the_error_may_have_been_added(self):
         # GitHub may still be making it, so it isn't asked for again.
-        fake = self.through_gh(FakeGh(views=[view("View 1")], lost={"POST views"}))
+        fake = self.through_gh(
+            FakeGh(views=[view("View 1")], priority=PRIORITIES, lost={"POST views"})
+        )
         code, out, err = self.run_main("views")
         self.assertEqual((code, out), (1, ""))
         self.assertIn("the view Open work may have been added", err)
@@ -1182,12 +1485,20 @@ class Gateway(BoardTest):
         self.assertEqual(len([c for c in fake.calls if "--input" in c]), 1)
         self.assertEqual([v["name"] for v in fake.views], ["View 1"])
         # migrate.py adds views too, and says to run itself again after an Unsure.
-        self.through_gh(FakeGh(views=[view("View 1")], lost={"POST views"}))
+        self.through_gh(
+            FakeGh(views=[view("View 1")], priority=PRIORITIES, lost={"POST views"})
+        )
         with self.assertRaises(board.Unsure):
             board.views("o/r", None)
 
     def test_a_view_lost_partway_still_says_which_it_added(self):
-        self.through_gh(FakeGh(views=[view("View 1")], lost={("POST", "Milestones")}))
+        self.through_gh(
+            FakeGh(
+                views=[view("View 1")],
+                priority=PRIORITIES,
+                lost={("POST", "Milestones")},
+            )
+        )
         code, out, err = self.run_main("views")
         self.assertEqual(
             (code, out),
