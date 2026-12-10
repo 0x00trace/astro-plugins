@@ -97,7 +97,7 @@ class FakeGitHub:
         self.linked = True
         return 9
 
-    def add_views(self):
+    def add_views(self, said=None):
         self.log("add_views")
         self.views = {v["name"] for v in board.VIEWS}
         self.views_to_update = []
@@ -728,10 +728,36 @@ class BoardTest(RepoTest):
         self.run_migrate("run")
         self.assertEqual(self.gh.calls, [("add_views",)])
 
+    def test_run_prints_what_views_says_even_when_it_stops(self):
+        # Such as which view the board opens on when Open work goes after the views it keeps.
+        self.gh.views_to_update = ["Open work"]
+        said_by_views = [
+            "Added Open work: https://github.com/users/o/projects/20/views/5",
+            (
+                "r opens on Milestones, its first view. GitHub's API can't move a view, so drag"
+                " the Open work tab to the front on GitHub to open the board on Open work"
+            ),
+        ]
+        for stops in (False, True):
+            with self.subTest(stops=stops):
+
+                def views(said=None, stops=stops):
+                    said = [] if said is None else said
+                    said += said_by_views
+                    if stops:
+                        raise board.Rerun("gh: refused")
+                    return said
+
+                self.gh.add_views = views
+                code, out, _ = self.run_migrate("run")
+                self.assertEqual(code, int(stops))
+                for line in said_by_views:
+                    self.assertIn(f"\n   {line}\n", out)
+
     def test_views_stopped_partway_says_to_run_migrate_again(self):
         self.gh.views_to_update = ["Open work"]
 
-        def refused():
+        def refused(said=None):
             raise board.Rerun(
                 "gh: refused; the board keeps its old views until a run gets through"
             )

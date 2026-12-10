@@ -1491,16 +1491,40 @@ class Views(BoardTest):
             ([mine, made(rd)], "Board"),
             # Milestones made again goes after Open work, so Board is first.
             ([made(ms, before=True), mine], "Board"),
+            # Open work made again goes after the views the board keeps.
+            ([made(ow, before=True), mine, made(ms), made(rd)], "Board"),
+            ([mine, made(ow, before=True), made(ms), made(rd)], "Board"),
             # With nothing kept before it, Open work is first.
             ([view("View 1")], None),
             ([made(ms, before=True), made(rd)], None),
-            # Open work made again, not added, keeps the board's own order.
-            ([mine, made(ow, before=True), made(ms), made(rd)], None),
+            ([made(v, before=True) for v in board.VIEWS], None),
+            # Open work kept, with only views after it to add.
+            ([mine, made(ow)], None),
         ):
             with self.subTest(views=[v["id"] for v in views]):
                 _, out = self.made_again(views, priority=PRIORITIES)
                 said = [line for line in out if " opens on " in line]
                 self.assertEqual(said, [opens_on(first)] if first else [])
+
+    def test_a_stopped_run_still_says_where_the_board_opens(self):
+        # A rerun finds Open work and doesn't add it, so this run is the one that can say it.
+        self.use(
+            FakeGh(
+                views=[view("Board", layout="BOARD_LAYOUT", columns=1)],
+                priority=PRIORITIES,
+                refuse=("Milestones",),
+            )
+        )
+        code, out, err = self.run_main("views")
+        self.assertEqual(code, 1)
+        self.assertIn("Field validation errors", err)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "Added Open work: https://github.com/users/o/projects/20/views/2",
+                opens_on("Board"),
+            ],
+        )
 
     def test_a_view_refused_partway_says_to_run_views_again(self):
         # The board has both copies of the views made so far until a rerun drops the old ones.

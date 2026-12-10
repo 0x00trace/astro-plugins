@@ -340,8 +340,8 @@ class GitHub:
         self.link_project(number)
         return number
 
-    def add_views(self) -> list[str]:
-        return gb.views(self.repo, self.project)
+    def add_views(self, said: list[str] | None = None) -> list[str]:
+        return gb.views(self.repo, self.project, said)
 
     def post(self, path: str, payload: dict, method: str = "POST") -> dict:
         # A POST makes something new, which a second one would make again. A PATCH sets
@@ -665,6 +665,17 @@ def tracked(root: Path, *suffixes: str) -> list[PurePosixPath]:
     ]
 
 
+def add_views(gh: GitHub) -> None:
+    """Make the board's views with board.py views, and print what it did and says, such as which
+    view the board opens on, even when it stops partway."""
+    said: list[str] = []
+    try:
+        gh.add_views(said)
+    finally:
+        for line in said:
+            print(f"   {line}")
+
+
 def plan_board(p: Plan) -> None:
     gh = p.gh
     p.board = gh.board()
@@ -688,7 +699,7 @@ def plan_board(p: Plan) -> None:
             p.do(
                 f"{what}, with board.py views, which also gives the board a Priority field "
                 "if it has none",
-                gh.add_views,
+                lambda: add_views(gh),
             )
         stale = [
             i
@@ -752,7 +763,7 @@ def plan_board(p: Plan) -> None:
         + ", ".join(p[0] for p in gb.PRIORITIES)
         + " if it has none, and any of its views it lacks: "
         + ", ".join(v["name"] for v in gb.VIEWS),
-        gh.add_views,
+        lambda: add_views(gh),
     )
 
 
