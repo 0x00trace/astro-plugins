@@ -642,9 +642,10 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
             label += f" ({c['state'].lower()})"
         elif status == "Done":
             label += " (open)"
-        # P0 first, then the field's other options in order, then items with none, then closed
-        # items waiting to move to Done, so the first item in Todo is the one to start next.
-        # sorted keeps the board's order among items of the same rank.
+        # On a board with priorities: P0 first, then the field's other options in order, then
+        # items with none, then closed items waiting to move to Done, so the first item in Todo
+        # is the one to start next. A board without them keeps its own order, as sorted keeps
+        # the board's order among items of the same rank.
         rank = levels.index(level) if level in levels else len(levels)
         if closed and levels:
             rank = len(levels) + 1
