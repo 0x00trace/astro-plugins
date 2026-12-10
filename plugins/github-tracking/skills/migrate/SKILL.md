@@ -23,7 +23,7 @@ What `run` does:
 - **IDs:** each item ID in the repo's Markdown and in the new issues becomes a link: an open item's to its issue, a done item's to the merged PR whose title names it. IDs in code stay as they are.
 - **Files:** `.project/docs/` moves to `docs/` with `git mv`, with the links to and from it fixed. `.project/items`, `releases` and `config.yml` are removed, and so are `.project/` lines in ignore files such as `.prettierignore`.
 
-Each issue it opens carries a hidden `<!-- corkboard: EX-12 -->` marker, so a second run finds it and opens nothing twice. `run` commits nothing.
+Each issue it opens carries a hidden `<!-- corkboard: EX-12 -->` marker, so a second run finds it and opens nothing twice. The marker also lists the item IDs the issue names that had no issue yet, so a second run links them, unless the issue has been edited since. `run` commits nothing.
 
 ## 1. Scan
 
