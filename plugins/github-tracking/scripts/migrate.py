@@ -30,11 +30,11 @@ STATUS = {
     "todo": "Todo",
     "backlog": "Todo",
 }
-# An issue's marker: its item's ID and, while some of the item IDs in it have no issue or PR to
-# link to, a digest of the body before the marker and those IDs, so a later run can link them in
-# a body no one has edited.
+# An issue's marker: its item's ID, a digest of the body before the marker, and the item IDs in
+# that body that had no issue or PR to link to, so a later run can link them while no one has
+# edited the body. Older versions of migrate.py wrote the ID alone.
 MARKER = re.compile(
-    r"<!-- corkboard: ([A-Z][A-Z0-9]*-\d+)(?: sha256:([0-9a-f]+) unlinked:([A-Z0-9,-]+))? -->"
+    r"<!-- corkboard: ([A-Z][A-Z0-9]*-\d+)(?: sha256:([0-9a-f]+))?(?: unlinked:([A-Z0-9,-]+))? -->"
 )
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 LIST_ITEM = re.compile(r'\s*("(?:[^"\\]|\\.)*"|[^,]+)\s*(?:,|$)')
@@ -556,26 +556,44 @@ def issue_body(item: Item, prefix: str, links: dict, url: str, move: bool) -> st
     return head + "\n" + marker(item.id, head, missing)
 
 
+def by_number(ids) -> list[str]:
+    return sorted(ids, key=lambda x: (x.split("-")[0], int(x.split("-")[1])))
+
+
+def digest(head: str) -> str:
+    return hashlib.sha256(head.encode()).hexdigest()[:16]
+
+
 def marker(item_id: str, head: str, unlinked: set) -> str:
     """The marker that ends an issue's body. head is the body before it."""
-    if not unlinked:
-        return f"<!-- corkboard: {item_id} -->"
-    ids = ",".join(
-        sorted(unlinked, key=lambda x: (x.split("-")[0], int(x.split("-")[1])))
-    )
-    digest = hashlib.sha256(head.encode()).hexdigest()[:16]
-    return f"<!-- corkboard: {item_id} sha256:{digest} unlinked:{ids} -->"
+    ids = f" unlinked:{','.join(by_number(unlinked))}" if unlinked else ""
+    return f"<!-- corkboard: {item_id} sha256:{digest(head)}{ids} -->"
 
 
-def unlinked(body: str) -> tuple[str, list[str], bool]:
+def unlinked(body: str) -> tuple[str, list[str], bool | None]:
     """What an issue's marker says: the body before it, the item IDs the run that wrote the body
-    had no issue or PR to link to, and whether the body is still as that run wrote it."""
+    had no issue or PR to link to, and whether the body is still as that run wrote it, with
+    nothing added before or after the marker. None for an older migrate.py's marker, which can't
+    say."""
     found = MARKER.search(body)
-    if not found or not found.group(3):
-        return body, [], True
+    if not found:
+        return body, [], None
     head = body[: found.start()].removesuffix("\n")
-    digest = hashlib.sha256(head.encode()).hexdigest()[:16]
-    return head, found.group(3).split(","), digest == found.group(2)
+    if not found.group(2):
+        return head, [], None
+    ids = found.group(3).split(",") if found.group(3) else []
+    intact = digest(head) == found.group(2) and not body[found.end() :].strip()
+    return head, ids, intact
+
+
+def as_text(head: str, ids, prefix: str, links: dict) -> list[str]:
+    """Those of ids with an issue or PR to link to that are still text in head, above its footer."""
+    text = head.rpartition("\n\n")[0]
+    return [
+        i
+        for i in by_number(ids)
+        if i in links and link_ids(text, prefix, {i: links[i]})[1]
+    ]
 
 
 def link_unlinked(
@@ -902,17 +920,28 @@ def plan_issues(p: Plan, issues: list[dict]) -> None:
         if item.id not in marked:
             continue
         issue = marked[item.id]
-        _, ids, intact = unlinked(issue["body"] or "")
-        ready = [i for i in ids if i in p.planned]
-        if not ready:
-            continue
+        head, ids, intact = unlinked(issue["body"] or "")
         if intact:
-            earlier.append(item)
-        else:
+            if any(i in p.planned for i in ids):
+                earlier.append(item)
+            continue
+        # Edited since, or opened by an older migrate.py, whose marker doesn't list the IDs it
+        # left as text: name the ones still text that have something to link to now.
+        left = as_text(
+            head,
+            ids if intact is False else set(p.planned) - {item.id},
+            cork.prefix,
+            p.planned,
+        )
+        if left:
+            why = (
+                "it has been edited since migrate opened it"
+                if intact is False
+                else "an older migrate.py opened it"
+            )
             p.notes.append(
-                f"#{issue['number']} ({item.id}) names {', '.join(ready)}, which have issues or "
-                "PRs now, but it has been edited since migrate opened it, so run leaves it as "
-                "it is: link them by hand"
+                f"#{issue['number']} ({item.id}) has {', '.join(left)} as text, which run "
+                f"doesn't link, as {why}: link them to their issues and PRs by hand"
             )
     if todo or earlier:
 

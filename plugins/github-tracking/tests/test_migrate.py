@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -329,10 +330,10 @@ class RunTest(CorkboardRepo):
             "<details><summary>Corkboard log</summary>\n\n- 2026-11-15 17:50 claude: created",
             body,
         )
-        self.assertTrue(
-            body.endswith(
-                "Moved from corkboard EX-3 · priority medium · created 2026-11-15\n<!-- corkboard: EX-3 -->"
-            )
+        self.assertRegex(
+            body,
+            r"Moved from corkboard EX-3 · priority medium · created 2026-11-15\n"
+            r"<!-- corkboard: EX-3 sha256:[0-9a-f]{16} -->$",
         )
         self.assertEqual(self.issues["Do EX-4"]["labels"], ["bug"])
 
@@ -515,7 +516,9 @@ class CutShortTest(CorkboardRepo):
         code, _out, err = self.run_migrate("run")
         self.assertEqual(code, 0, err)
         self.assertIn(f"and [EX-5]({URL}/pull/13).", self.accounts["body"])
-        self.assertTrue(self.accounts["body"].endswith("\n<!-- corkboard: EX-1 -->"))
+        self.assertRegex(
+            self.accounts["body"], r"\n<!-- corkboard: EX-1 sha256:[0-9a-f]{16} -->$"
+        )
 
     def test_an_issue_edited_since_is_left_and_named(self):
         self.accounts["body"] = self.accounts["body"].replace("Accounts", "Edited")
@@ -524,9 +527,46 @@ class CutShortTest(CorkboardRepo):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.accounts["body"], before)
         self.assertIn(
-            f"#{self.accounts['number']} (EX-1) names EX-3, EX-4, which have issues or PRs "
-            "now, but it has been edited since migrate opened it, so run leaves it as it is: "
-            "link them by hand",
+            f"#{self.accounts['number']} (EX-1) has EX-3, EX-4 as text, which run doesn't "
+            "link, as it has been edited since migrate opened it: link them to their issues "
+            "and PRs by hand",
+            out,
+        )
+
+    def test_text_added_after_the_marker_is_an_edit(self):
+        self.accounts["body"] += "\nA note of mine."
+        before = self.accounts["body"]
+        code, out, err = self.run_migrate("run")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.accounts["body"], before)
+        self.assertIn("has been edited since migrate opened it", out)
+
+    def test_ids_linked_by_hand_since_aren_t_named(self):
+        login = self.gh.next_number + 1
+        self.accounts["body"] = self.accounts["body"].replace(
+            "EX-3,", f"[EX-3]({URL}/issues/{login}),", 1
+        )
+        code, out, err = self.run_migrate("run")
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            f"#{self.accounts['number']} (EX-1) has EX-4 as text, which run doesn't link",
+            out,
+        )
+
+    def test_an_issue_an_older_migrate_opened_is_named_not_changed(self):
+        # Its marker says neither what it left as text nor whether it has been edited since.
+        self.accounts["body"] = re.sub(
+            r"<!-- corkboard: EX-1 [^>]*-->",
+            "<!-- corkboard: EX-1 -->",
+            self.accounts["body"],
+        )
+        before = self.accounts["body"]
+        code, out, err = self.run_migrate("run")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.accounts["body"], before)
+        self.assertIn(
+            f"#{self.accounts['number']} (EX-1) has EX-3, EX-4 as text, which run doesn't "
+            "link, as an older migrate.py opened it: link them to their issues and PRs by hand",
             out,
         )
 

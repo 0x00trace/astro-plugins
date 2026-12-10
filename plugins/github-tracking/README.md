@@ -52,7 +52,7 @@ Run it in a repo that kept its work with corkboard in `.project/`, or one whose 
 | `.project/items`, `releases`, `config.yml` and `.project/` ignore lines | Removed. Git history keeps them. |
 | Closed issues not at Done, and milestones whose issues are all closed | Moved to Done, and closed |
 
-Done and cancelled items get no issues. Each issue it opens has a hidden `<!-- corkboard: EX-12 -->` marker, so running it again opens nothing twice and finishes a run that stopped partway. While an issue names items that have no issue yet, its marker lists them too, and running it again links them, unless someone has edited the issue since. It commits nothing. In a repo whose `.project/` is already gone, `migrate.py scan --prefix AP` links its old IDs to the PRs whose titles name them.
+Done and cancelled items get no issues. Each issue it opens has a hidden `<!-- corkboard: EX-12 -->` marker, so running it again opens nothing twice and finishes a run that stopped partway. While an issue names items that have no issue yet, its marker lists them too, and running it again links them, unless someone has edited the issue since. An issue edited since, or opened by a migrate.py older than 0.10.3, is named in its report instead, with the IDs to link by hand. It commits nothing. In a repo whose `.project/` is already gone, `migrate.py scan --prefix AP` links its old IDs to the PRs whose titles name them.
 
 ## Repos that aren't yours
 
