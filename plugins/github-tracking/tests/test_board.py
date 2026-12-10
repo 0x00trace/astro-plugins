@@ -87,6 +87,7 @@ def view(name, layout="TABLE_LAYOUT", filter=None, grouped=0, columns=0, sorted=
 
 
 GATEWAY = "gh: HTTP 502: Bad Gateway (https://api.github.com/graphql)"
+TIMEOUT = "gh: HTTP 504: Gateway Timeout (https://api.github.com/graphql)"
 
 
 class FakeGh:
@@ -113,6 +114,7 @@ class FakeGh:
         lookup_error=None,
         gateway=(),
         lost=(),
+        gateway_error=GATEWAY,
     ):
         """priority is the board's Priority field: None for none, its option names for a
         single select, or ("text", name) for a text field with that name."""
@@ -132,6 +134,7 @@ class FakeGh:
         self.gateway, self.gatewayed = set(gateway), set()
         # lost: the calls that fail with a gateway error before GitHub makes their change.
         self.lost = set(lost)
+        self.gateway_error = gateway_error
         self.parents = {}
         self.boards = [project()] if boards is None else list(boards)
         self.views = (
@@ -177,7 +180,7 @@ class FakeGh:
     def after_change(self, name):
         if name in self.gateway and name not in self.gatewayed:
             self.gatewayed.add(name)
-            raise board.Fail(GATEWAY)
+            raise board.Fail(self.gateway_error)
 
     def __call__(self, *args, input=None, once=False):
         self.calls.append(args)
@@ -188,7 +191,7 @@ class FakeGh:
             if body["name"] in self.refuse:
                 raise board.Fail("gh: Field validation errors (HTTP 400)")
             if "POST views" in self.lost:
-                raise board.Fail(GATEWAY)
+                raise board.Fail(self.gateway_error)
             self.posted.append(
                 (args[args.index("--input") - 1], args[args.index("-H") + 1], body)
             )
@@ -948,7 +951,7 @@ class Views(BoardTest):
 
 
 class Gateway(BoardTest):
-    """GitHub can answer a call with a gateway error (HTTP 502) after it made the change."""
+    """GitHub can answer a call with a gateway error (HTTP 502, 503 or 504) after it made the change."""
 
     def test_a_sub_issue_linked_before_the_error_is_linked(self):
         fake = self.through_gh(FakeGh(gateway={"addSubIssue"}))
@@ -962,6 +965,16 @@ class Gateway(BoardTest):
         self.assertEqual((code, out), (1, ""))
         self.assertIn("the status update may have been posted", err)
         self.assertIn("https://github.com/users/o/projects/20", err)
+        self.assertEqual(len(fake.mutations("createProjectV2StatusUpdate")), 1)
+
+    def test_a_gateway_timeout_is_a_gateway_error_too(self):
+        # HTTP 504 can also come after GitHub posted the update.
+        fake = self.through_gh(
+            FakeGh(gateway={"createProjectV2StatusUpdate"}, gateway_error=TIMEOUT)
+        )
+        code, out, err = self.run_main("update", "on-track", "-", stdin="All done.\n")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("the status update may have been posted", err)
         self.assertEqual(len(fake.mutations("createProjectV2StatusUpdate")), 1)
 
     def test_move_and_priority_make_their_changes_again(self):
@@ -1052,6 +1065,17 @@ class RetryTest(unittest.TestCase):
         self.assertEqual(out, "ok")
         self.assertEqual(len(calls), 3)
         self.assertEqual(waits, [1, 3])
+
+    def test_a_gateway_timeout_is_tried_again(self):
+        # As gh api says it, and as gh project says it.
+        for timeout in (
+            TIMEOUT,
+            'non-200 OK status code: 504 Gateway Timeout body: ""',
+        ):
+            with self.subTest(timeout=timeout):
+                out, calls, waits = self.run_gh([(1, timeout), (0, "")])
+                self.assertEqual(out, "ok")
+                self.assertEqual((len(calls), waits), (2, [1]))
 
     def test_it_gives_up_after_three_tries_again(self):
         out, calls, waits = self.run_gh([(1, "temporary conflict")] * 4)
