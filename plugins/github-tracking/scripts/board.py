@@ -643,6 +643,15 @@ def views(repo: str, project: int | None, said: list[str] | None = None) -> list
         if v["id"] not in old and not untouched(v)
     ]
     first = VIEWS[0]["name"]
+
+    def placed(view: dict) -> None:
+        """Say which view the board opens on, once Open work is made after the views it keeps."""
+        if view is VIEWS[0] and left and left[0] != first:
+            said.append(
+                f"{b['title']} opens on {left[0]}, its first view. GitHub's API can't move a"
+                f" view, so drag the {first} tab to the front on GitHub to open the board on {first}"
+            )
+
     for view, _, why, _ in plan:
         if why is None:
             continue
@@ -684,6 +693,8 @@ def views(repo: str, project: int | None, said: list[str] | None = None) -> list
             except Fail:
                 there = False
             if not there:
+                # A rerun keeps an Open work GitHub made after all, so this run says it.
+                placed(view)
                 # Still Unsure, so migrate.py, which adds views too, says to run it again.
                 raise Unsure(
                     f"the view {view['name']} may have been added: {unsure}{kept}"
@@ -693,11 +704,7 @@ def views(repo: str, project: int | None, said: list[str] | None = None) -> list
             if not old:
                 raise
             raise Rerun(f"{failed}{kept}") from None
-        if view is VIEWS[0] and left:
-            said.append(
-                f"{b['title']} opens on {left[0]}, its first view. GitHub's API can't move a view,"
-                f" so drag the {first} tab to the front on GitHub to open the board on {first}"
-            )
+        placed(view)
     for view, _, _, drops in plan:
         for id in drops:
             drop(b, id)

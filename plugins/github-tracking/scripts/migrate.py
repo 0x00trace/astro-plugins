@@ -1215,6 +1215,9 @@ def main(argv: list[str] | None = None, github=None) -> int:
             print("For you to look at:")
             print("\n".join(f"  - {x}" for x in p.notes))
     except gb.Rerun as problem:
+        # What the run did comes before the error when stdout, buffered in a pipe, and stderr
+        # go to one place, as when Claude runs it.
+        sys.stdout.flush()
         # A run finds what an earlier one made, such as an issue by its marker, and skips it.
         print(
             f"migrate.py: {problem}. Run migrate.py run again, which skips what this run made",
@@ -1222,6 +1225,7 @@ def main(argv: list[str] | None = None, github=None) -> int:
         )
         return 1
     except Fail as problem:
+        sys.stdout.flush()
         print(f"migrate.py: {problem}", file=sys.stderr)
         return 1
     return 0

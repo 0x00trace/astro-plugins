@@ -1500,6 +1500,8 @@ class Views(BoardTest):
             ([made(v, before=True) for v in board.VIEWS], None),
             # Open work kept, with only views after it to add.
             ([mine, made(ow)], None),
+            # A view of someone's own named Open work is first, so the board opens on it.
+            ([view("Open work", filter="is:open"), made(ow, before=True)], None),
         ):
             with self.subTest(views=[v["id"] for v in views]):
                 _, out = self.made_again(views, priority=PRIORITIES)
@@ -1631,6 +1633,20 @@ class Gateway(BoardTest):
         )
         with self.assertRaises(board.Unsure):
             board.views("o/r", None)
+
+    def test_open_work_lost_behind_a_kept_view_still_says_where_the_board_opens(self):
+        # If GitHub made it after all, a rerun keeps it and says nothing.
+        self.through_gh(
+            FakeGh(
+                views=[view("Board", layout="BOARD_LAYOUT", columns=1)],
+                priority=PRIORITIES,
+                lost={"POST views"},
+            )
+        )
+        code, out, err = self.run_main("views")
+        self.assertEqual(code, 1)
+        self.assertIn("the view Open work may have been added", err)
+        self.assertEqual(out.splitlines(), [opens_on("Board")])
 
     def test_a_view_lost_partway_still_says_which_it_added(self):
         self.through_gh(
