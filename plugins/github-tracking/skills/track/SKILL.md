@@ -23,7 +23,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13         # 11, 12 
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track FILE    # a status update, its body from FILE or - for stdin
 ```
 
-Read issues and PRs with `gh issue view`, `gh issue list`, `gh pr view` and `gh pr list`, which run without a permission prompt. Any other `gh` command asks the user first.
+Read issues and PRs with `gh issue view`, `gh issue list`, `gh pr view` and `gh pr list`, which run without a permission prompt. Other `gh` commands aren't pre-approved, so outside bypass mode they ask the user first.
 
 Run `show` first in a repo, before you act on the rules below: its first line says whether the repo is the user's.
 
@@ -44,7 +44,7 @@ When the first word of the skill's argument is one of these operations, do what 
 | `show` | Run `board.py show`, and say where the project stands: what's in progress, what's next, and anything `show` marks as out of step, with the command that fixes each. Words after `show` say what to report on. |
 | `file DESCRIPTION` | Write an issue from the description by the rules below and file it with `board.py file`, which makes the labels the repo lacks and puts it on the board at Todo, with `--priority` by the rules below. Give its URL. Ask first only when the description doesn't say what's wrong or what to change. |
 | `start ISSUE` | Read the issue with `gh issue view`, move it to In Progress, and start work on it by the user's own rules for branches and plans. If this session already has an issue in progress, finish it or move it back to Todo first. Leave other issues at In Progress as they are, and don't ask about them: other sessions may be working on them. |
-| `move ITEM... STATUS`, `priority ITEM PRIORITY`, `sub PARENT ISSUE...` or `update STATUS [FILE]` | Run that command of `board.py` with the rest of the argument. For `update` with no file, write the body from `show` and the PRs merged since the latest status update, which `gh pr list --state merged --search "merged:>=DATE"` lists. |
+| `move ITEM... STATUS`, `priority ITEM PRIORITY`, `sub PARENT ISSUE...` or `update STATUS [FILE]` | Run that command of `board.py` with the rest of the argument. For `update` with no file, write the body from `show` and the PRs merged since the latest status update. `gh pr list --state merged --search "merged:>=DATE" --limit 200` lists those merged on or after the update's date: leave out the ones the update already names. |
 
 With no argument, or one whose first word isn't an operation, do what the user asked by the rest of this skill.
 

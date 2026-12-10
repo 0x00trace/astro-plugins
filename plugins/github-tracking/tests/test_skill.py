@@ -103,9 +103,7 @@ class BoardSkillsTest(unittest.TestCase):
                 self.assertEqual(approved, reads)
                 for command in approved:
                     self.assertIn(command.split()[2], {"view", "list"}, command)
-                named = set(
-                    re.findall(r"(?:^|`|! )(gh [a-z]+ [a-z]+)", body, re.MULTILINE)
-                )
+                named = set(re.findall(r"\bgh [a-z]+ [a-z]+", body))
                 named_reads = {c for c in named if c.split()[2] in {"view", "list"}}
                 self.assertEqual(named_reads, approved)
 
@@ -147,6 +145,16 @@ class TrackTest(unittest.TestCase):
         _, out = help_text(board.main, ["--help"])
         commands = set(re.search(r"\{([a-z,]+)\}", out).group(1).split(","))
         self.assertLessEqual(set(self.operations()) - {"start"}, commands)
+
+    def test_it_lists_more_merged_prs_than_gh_s_default_30(self):
+        # An update with no file covers the PRs merged since the last one, and gh pr list stops at
+        # 30 unless given --limit, so a busy stretch would lose PRs from the update unseen.
+        commands = re.findall(r"`(gh pr list --state merged[^`]*)`", self.body)
+        self.assertTrue(commands)
+        for command in commands:
+            limit = re.search(r"--limit (\d+)", command)
+            self.assertIsNotNone(limit, command)
+            self.assertGreater(int(limit.group(1)), 30, command)
 
     def test_every_update_status_it_names_is_one_board_py_takes(self):
         named = set(
