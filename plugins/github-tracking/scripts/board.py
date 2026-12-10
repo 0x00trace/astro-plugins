@@ -485,9 +485,11 @@ def file_issue(
     level: str | None,
     status: str,
     said: list[str] | None = None,
+    again: str = "",
 ) -> list[str]:
     """File an issue with its labels, making any the repo lacks, and put it on the board at a
-    status and priority. The board, status and priority are checked before anything is made, so
+    status and priority. again: the options a stop after filing has the commands that finish it
+    keep, such as --repo, so they find the same repo and board. The board, status and priority are checked before anything is made, so
     a bad one files nothing. said, when given, gets each change as it's made, as in views."""
     said = [] if said is None else said
     if not title.strip():
@@ -541,7 +543,7 @@ def file_issue(
         if level:
             set_priority(b, made["node_id"], number, field, level, said)
     except Fail as failed:
-        finish = f"board.py move {number} {shlex.quote(option['name'])}"
+        finish = f"board.py move {number} {shlex.quote(option['name'])}{again}"
         if level:
             names = (
                 [o["name"] for o in field["options"]]
@@ -549,7 +551,7 @@ def file_issue(
                 else [p[0] for p in PRIORITIES]
             )
             name = next(n for n in names if n.casefold() == level.casefold())
-            finish += f" and board.py priority {number} {shlex.quote(name)}"
+            finish += f" and board.py priority {number} {shlex.quote(name)}{again}"
         raise Fail(
             f"{str(failed).rstrip('.')}. #{number} is filed, so don't file it again: "
             f"finish it with {finish}"
@@ -1181,6 +1183,10 @@ def main(argv: list[str] | None = None) -> int:
                         args.priority,
                         args.status,
                         said,
+                        # The repo and board this run found, for the commands that finish it.
+                        f" --repo {shlex.quote(repo)}"
+                        + (f" --project {args.project}" if args.project else "")
+                        + (" --not-mine" if args.not_mine else ""),
                     )
                 )
             elif args.command == "move":

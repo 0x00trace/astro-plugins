@@ -1293,10 +1293,39 @@ class File(BoardTest):
                 self.assertIn("HTTP 400", err)
                 self.assertIn(
                     "#50 is filed, so don't file it again: finish it with "
-                    "board.py move 50 'In Progress' and board.py priority 50 P1",
+                    "board.py move 50 'In Progress' --repo o/r and "
+                    "board.py priority 50 P1 --repo o/r",
                     err,
                 )
                 self.assertEqual(len(fake.filed), 1)
+
+    def test_the_commands_that_finish_it_keep_the_repo_board_and_not_mine(self):
+        # Run from another repo's checkout, a bare move would find that repo's #50 and board.
+        fake = FakeGh(
+            boards=[project(20, "A"), project(21, "B")],
+            permission="TRIAGE",
+            priority=PRIORITIES,
+        )
+        self.use(failing(fake, "addProjectV2ItemById"))
+        code, _, err = self.run_main(
+            "file",
+            "t",
+            "-",
+            "--repo",
+            "x/y",
+            "--project",
+            "21",
+            "--not-mine",
+            "--priority",
+            "P1",
+        )
+        self.assertEqual(code, 1)
+        flags = "--repo x/y --project 21 --not-mine"
+        self.assertIn(
+            f"finish it with board.py move 50 Todo {flags} and "
+            f"board.py priority 50 P1 {flags}",
+            err,
+        )
 
     def test_a_label_another_run_made_meanwhile_is_used(self):
         fake = self.use(FakeGh(label_race={"new"}))
