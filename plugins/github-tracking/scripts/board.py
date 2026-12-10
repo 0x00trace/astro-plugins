@@ -1173,7 +1173,12 @@ def main(argv: list[str] | None = None) -> int:
         parents=[options, writes],
         help="put issues or PRs on the board, at a status",
     )
-    m.add_argument("items", nargs="+", metavar="item", help="each one's number or URL")
+    m.add_argument(
+        "items",
+        nargs="+",
+        metavar="item",
+        help="each one's number, OWNER/NAME#N or URL",
+    )
     m.add_argument(
         "status",
         help="one of the board's statuses, such as Todo, 'In Progress' or Done",
@@ -1183,15 +1188,17 @@ def main(argv: list[str] | None = None) -> int:
         parents=[options, writes],
         help="make issues sub-issues of a parent issue",
     )
-    s.add_argument("parent", help="the parent's number or URL")
-    s.add_argument("children", nargs="+", help="each sub-issue's number or URL")
+    s.add_argument("parent", help="the parent's number, OWNER/NAME#N or URL")
+    s.add_argument(
+        "children", nargs="+", help="each sub-issue's number, OWNER/NAME#N or URL"
+    )
     pr = commands.add_parser(
         "priority",
         parents=[options, writes],
         help="put an issue or PR on the board, at a priority; a board with no Priority "
         "field gets one with " + ", ".join(p[0] for p in PRIORITIES),
     )
-    pr.add_argument("item", help="its number or URL")
+    pr.add_argument("item", help="its number, OWNER/NAME#N or URL")
     pr.add_argument("priority", help="one of the board's priorities, such as P1")
     u = commands.add_parser(
         "update", parents=[options, writes], help="post a status update on the board"
