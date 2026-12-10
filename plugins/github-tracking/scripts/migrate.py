@@ -586,19 +586,10 @@ def unlinked(body: str) -> tuple[str, list[str], bool | None]:
     return head, ids, intact
 
 
-def above_footer(head: str) -> str:
-    """An issue's text above the footer migrate.py gave it, or all of it when the footer is gone.
-    Line ends as GitHub's web editor can save them are read as plain ones."""
-    head = head.replace("\r\n", "\n")
-    found = head.rfind("\n\nMoved from corkboard ")
-    if found != -1:
-        return head[:found]
-    return "" if head.startswith("Moved from corkboard ") else head
-
-
 def as_text(head: str, ids, prefix: str, links: dict) -> list[str]:
-    """Those of ids with an issue or PR to link to that are still text in head, above its footer."""
-    text = above_footer(head)
+    """Those of ids with an issue or PR to link to that are still text in head. Line ends as
+    GitHub's web editor can save them are read as plain ones."""
+    text = head.replace("\r\n", "\n")
     return [
         i
         for i in by_number(ids)
@@ -937,9 +928,10 @@ def plan_issues(p: Plan, issues: list[dict]) -> None:
             continue
         # Edited since, or opened by an older migrate.py, whose marker doesn't list the IDs it
         # left as text: name the ones still text that have something to link to now.
+        # The footer names the issue's own ID, which is never one to link.
         left = as_text(
             head,
-            ids if intact is False else set(p.planned) - {item.id},
+            (set(ids) if intact is False else set(p.planned)) - {item.id},
             cork.prefix,
             p.planned,
         )

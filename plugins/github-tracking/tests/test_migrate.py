@@ -540,6 +540,9 @@ class CutShortTest(CorkboardRepo):
         for edited in (
             body.replace("Accounts", "Edited").replace("\n", "\r\n"),
             re.sub(r"\n\nMoved from corkboard [^\n]*", "", body),
+            re.sub(r"^Accounts:[^\n]*", "Accounts.", body).replace(
+                "\n<!-- corkboard", "\n\nAlso see EX-3, EX-4.\n<!-- corkboard"
+            ),
         ):
             with self.subTest(edited=edited):
                 self.accounts["body"] = edited
