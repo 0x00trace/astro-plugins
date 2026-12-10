@@ -881,8 +881,39 @@ ITEMS = (
   items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
     status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
     fieldValues(first:100){nodes{... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2FieldCommon{name}}}}}
-    content{__typename ... on Issue{number title state} ... on PullRequest{number title state} ... on DraftIssue{title}}}}}}}"""
+    content{__typename ... on Issue{number title state
+      closedByPullRequestsReferences(first:20,includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}}
+      timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}
+    ... on PullRequest{number title state} ... on DraftIssue{title}}}}}}}"""
 )
+
+
+def merged_prs(repo: str, issue: dict) -> list[str]:
+    """The PRs linked to close an issue that merged since it was last reopened, as #N, or
+    OWNER/NAME#N for one in another repo. GitHub closes the issue when such a PR merges into the
+    default branch, so an open issue has them when one merged into another branch or was linked
+    after it merged. A PR that only mentions the issue isn't linked: it may be other work, such as
+    the PR that filed the issue as a follow-up."""
+    reopened = max(
+        (
+            e["createdAt"]
+            for e in filter(None, (issue["timelineItems"] or {}).get("nodes", []))
+        ),
+        default="",
+    )
+    prs = []
+    for pr in filter(
+        None, (issue["closedByPullRequestsReferences"] or {}).get("nodes", [])
+    ):
+        # GitHub gives each time as UTC in one format, so the strings sort as the times do.
+        if pr["mergedAt"] and pr["mergedAt"] > reopened:
+            where = pr["repository"]["nameWithOwner"]
+            prs.append(
+                f"#{pr['number']}"
+                if where.casefold() == repo.casefold()
+                else f"{where}#{pr['number']}"
+            )
+    return prs
 
 
 # The repo's open issues, oldest first, with the boards each is on. An issue archived on a board
@@ -1003,6 +1034,11 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
             label += f" ({c['state'].lower()})"
         elif status == "Done":
             label += " (open)"
+        # So is an issue still in progress after its work merged.
+        elif status == "In Progress" and c.get("__typename") == "Issue":
+            merged = merged_prs(repo, c)
+            if merged:
+                label += f" ({'PR' if len(merged) == 1 else 'PRs'} {', '.join(merged)} merged)"
         # On a board with priorities: in the order of the field's options (P0 first on the field
         # priority makes), then items with none, then closed items waiting to move to Done, so the first item in Todo
         # is the one to start next. A board without them keeps its own order, as sorted keeps
