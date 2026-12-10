@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "command -v uvx >/dev/null || exit 0; f=$(jq -r \".tool_input.file_path // empty\"); case \"$f\" in */evals/fixtures/*) ;; \"$CLAUDE_PROJECT_DIR\"/*.py|\"$CLAUDE_PROJECT_DIR\"/*plugins/trio/scripts/trio) { uvx ruff@0.17.6 format --quiet \"$f\" && uvx ruff@0.17.6 check --quiet \"$f\"; } >&2 || exit 2;; esac",
+            "command": "command -v uvx >/dev/null || exit 0; f=$(jq -r \".tool_input.file_path // empty\"); case \"$f\" in */evals/fixtures/*) ;; \"$CLAUDE_PROJECT_DIR\"/*.py|\"$CLAUDE_PROJECT_DIR\"/plugins/trio/scripts/trio|\"$CLAUDE_PROJECT_DIR\"/*/plugins/trio/scripts/trio) { uvx ruff@0.17.6 format --quiet \"$f\" && uvx ruff@0.17.6 check --quiet \"$f\"; } >&2 || exit 2;; esac",
             "timeout": 30
           }
         ]
