@@ -485,11 +485,11 @@ def file_issue(
     level: str | None,
     status: str,
     said: list[str] | None = None,
-    again: str = "",
+    not_mine: bool = False,
 ) -> list[str]:
     """File an issue with its labels, making any the repo lacks, and put it on the board at a
-    status and priority. again: the options a stop after filing has the commands that finish it
-    keep, such as --repo, so they find the same repo and board. The board, status and priority are checked before anything is made, so
+    status and priority. not_mine: it was given --not-mine, which the commands a stop after
+    filing says to finish with need too. The board, status and priority are checked before anything is made, so
     a bad one files nothing. said, when given, gets each change as it's made, as in views."""
     said = [] if said is None else said
     if not title.strip():
@@ -498,6 +498,11 @@ def file_issue(
     if not body.strip():
         raise Fail("the issue's body is empty")
     b = board(repo, project)
+    # The repo and board this run found, for the commands a stop says to run next, which may run
+    # in another repo's checkout, or after another board is linked.
+    again = f" --repo {shlex.quote(repo)} --project {b['number']}" + (
+        " --not-mine" if not_mine else ""
+    )
     option = status_option(b, status)
     field = priority_for(b, level) if level else None
     have = labels_of(repo) if labels else {}
@@ -526,7 +531,7 @@ def file_issue(
     except Unsure as unsure:
         raise Fail(
             f"the issue may have been filed: {unsure}. Look for it with gh issue list "
-            "before you file it again"
+            f"--repo {shlex.quote(repo)} before you file it again"
         ) from None
     number = made["number"]
     said.append(f"Filed #{number}: {made['html_url']}")
@@ -1183,10 +1188,7 @@ def main(argv: list[str] | None = None) -> int:
                         args.priority,
                         args.status,
                         said,
-                        # The repo and board this run found, for the commands that finish it.
-                        f" --repo {shlex.quote(repo)}"
-                        + (f" --project {args.project}" if args.project else "")
-                        + (" --not-mine" if args.not_mine else ""),
+                        args.not_mine,
                     )
                 )
             elif args.command == "move":

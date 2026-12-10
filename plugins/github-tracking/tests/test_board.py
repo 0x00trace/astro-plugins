@@ -1293,8 +1293,8 @@ class File(BoardTest):
                 self.assertIn("HTTP 400", err)
                 self.assertIn(
                     "#50 is filed, so don't file it again: finish it with "
-                    "board.py move 50 'In Progress' --repo o/r and "
-                    "board.py priority 50 P1 --repo o/r",
+                    "board.py move 50 'In Progress' --repo o/r --project 20 and "
+                    "board.py priority 50 P1 --repo o/r --project 20",
                     err,
                 )
                 self.assertEqual(len(fake.filed), 1)
@@ -1985,7 +1985,9 @@ class Gateway(BoardTest):
         code, out, err = self.run_main("file", "t", "-", stdin="body")
         self.assertEqual((code, out), (1, ""))
         self.assertIn("the issue may have been filed", err)
-        self.assertIn("Look for it with gh issue list before you file it again", err)
+        self.assertIn(
+            "Look for it with gh issue list --repo o/r before you file it again", err
+        )
         self.assertEqual(len(fake.filed), 1)
 
     def test_a_label_made_before_the_error_is_made(self):
