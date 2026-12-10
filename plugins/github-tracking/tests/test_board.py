@@ -1127,6 +1127,9 @@ class Show(BoardTest):
 class File(BoardTest):
     BODY = "### Problem\n\nIt's broken.\n"
 
+    def run_main(self, *argv, stdin=BODY):
+        return super().run_main(*argv, stdin=stdin)
+
     def test_files_it_with_its_labels_and_puts_it_on_the_board_with_a_priority(self):
         fake = self.use(FakeGh(priority=PRIORITIES))
         code, out, err = self.run_main(
@@ -1241,6 +1244,18 @@ class File(BoardTest):
                 self.assertEqual(
                     [c for c in fake.calls if "mutation" in " ".join(c)], []
                 )
+
+    def test_an_empty_body_files_nothing(self):
+        # As a stdin that was never piped in: every issue the track skill writes has a body.
+        for stdin in ("", "  \n"):
+            with self.subTest(stdin=stdin):
+                fake = self.use(FakeGh())
+                code, out, err = self.run_main(
+                    "file", "t", "-", "--label", "new", stdin=stdin
+                )
+                self.assertEqual((code, out), (1, ""))
+                self.assertEqual(err, "board.py: the issue's body is empty\n")
+                self.assertEqual((fake.filed, fake.made_labels), ([], []))
 
     def test_a_stop_after_filing_says_which_issue_it_filed(self):
         for mutation, said in (

@@ -491,6 +491,9 @@ def file_issue(
     said = [] if said is None else said
     if not title.strip():
         raise Fail("an issue needs a title")
+    # As for a status update: an empty body is a file or a pipe that didn't hold it.
+    if not body.strip():
+        raise Fail("the issue's body is empty")
     b = board(repo, project)
     option = status_option(b, status)
     field = priority_for(b, level) if level else None
