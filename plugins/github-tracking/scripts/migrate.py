@@ -428,7 +428,7 @@ class GitHub:
         )
 
     def move(self, number: int, status: str) -> None:
-        gb.move(self.repo, self.project, str(number), status)
+        gb.move(self.repo, self.project, [str(number)], status)
 
 
 # ---------------------------------------------------------------- text

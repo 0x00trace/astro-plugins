@@ -81,6 +81,15 @@ def item(
     }
 
 
+def open_issue(number, title="t", boards=("PVT20",)):
+    """One of the repo's open issues, as GitHub gives it with the boards it's on."""
+    return {
+        "number": number,
+        "title": title,
+        "projectItems": {"nodes": [{"project": {"id": b}} for b in boards]},
+    }
+
+
 FIELDS = {
     "Title": 1,
     "Assignees": 2,
@@ -177,6 +186,10 @@ class FakeGh:
         gateway=(),
         lost=(),
         gateway_error=GATEWAY,
+        issues=None,
+        labels=("bug", "feat", "fix"),
+        label_race=(),
+        cant_label=False,
     ):
         """priority is the board's Priority field: None for none, its option names for a
         single select, or ("text", name) for a text field with that name."""
@@ -198,6 +211,14 @@ class FakeGh:
         # views" for every view, or ("POST", its name) for one.
         self.lost = set(lost)
         self.gateway_error = gateway_error
+        # issues: pages of the repo's open issues, from open_issue. labels: the repo's labels.
+        # label_race: labels another run makes just before this one tries to. cant_label: GitHub
+        # leaves the labels off an issue filed, as for someone who can't label the repo's issues.
+        self.issues = issues or [[]]
+        self.labels = list(labels)
+        self.label_race = set(label_race)
+        self.cant_label = cant_label
+        self.made_labels, self.filed = [], []
         self.parents = {}
         self.boards = [project()] if boards is None else list(boards)
         self.views = [made(v) for v in board.VIEWS] if views is None else list(views)
@@ -257,6 +278,34 @@ class FakeGh:
         self.calls.append(args)
         if args[:2] == ("repo", "view"):
             return "o/r\n"
+        if args[0] == "api" and "/labels" in args[1]:
+            if "POST" not in args:
+                return "".join(f"{n}\n" for n in self.labels)
+            name = next(a for a in args if a.startswith("name="))[len("name=") :]
+            if name in self.label_race:
+                self.labels.append(name)
+            # GitHub matches a label's name in any case, and refuses one the repo has.
+            if name.casefold() in {n.casefold() for n in self.labels}:
+                raise board.Fail("gh: Validation Failed (HTTP 422)")
+            self.labels.append(name)
+            self.made_labels.append(name)
+            self.after_change("POST labels")
+            return json.dumps({"name": name})
+        if args[0] == "api" and args[1].endswith("/issues"):
+            body = json.loads(input)
+            number = 50 + len(self.filed)
+            self.filed.append(body)
+            self.contents[number] = (f"I{number}", "Issue")
+            self.after_change("POST issues")
+            labels = [] if self.cant_label else body["labels"]
+            return json.dumps(
+                {
+                    "number": number,
+                    "node_id": f"I{number}",
+                    "html_url": f"https://github.com/o/r/issues/{number}",
+                    "labels": [{"name": n} for n in labels],
+                }
+            )
         if "--input" in args:
             body = json.loads(input)
             if body["name"] in self.refuse:
@@ -299,6 +348,19 @@ class FakeGh:
                     "isFork": self.fork_of is not None,
                     "parent": self.fork_of and {"nameWithOwner": self.fork_of},
                     "owner": {"login": "o"},
+                }
+            }
+        elif "issues(states:OPEN" in query:
+            index = 0 if "after" not in vars else int(vars["after"])
+            data = {
+                "repository": {
+                    "issues": {
+                        "nodes": self.issues[index],
+                        "pageInfo": {
+                            "hasNextPage": index + 1 < len(self.issues),
+                            "endCursor": str(index + 1),
+                        },
+                    }
                 }
             }
         elif "projectsV2" in query:
@@ -534,7 +596,7 @@ class Move(BoardTest):
 
     def test_a_pr_by_its_url_in_another_repo(self):
         fake = self.use(FakeGh())
-        board.move("o/r", None, "https://github.com/x/y/pull/9", "Done")
+        board.move("o/r", None, ["https://github.com/x/y/pull/9"], "Done")
         lookup = next(c for c in fake.calls if "issueOrPullRequest" in c[3])
         self.assertIn("owner=x", lookup)
         self.assertIn("name=y", lookup)
@@ -547,7 +609,7 @@ class Move(BoardTest):
         with self.assertRaisesRegex(
             board.Fail, "no status 'Doing'; it has Todo, In Progress, Done"
         ):
-            board.move("o/r", None, "7", "Doing")
+            board.move("o/r", None, ["7"], "Doing")
         self.assertEqual(fake.mutations("addProjectV2ItemById"), [])
 
     def test_a_failure_after_adding_the_item_says_it_s_on_the_board(self):
@@ -573,11 +635,51 @@ class Move(BoardTest):
     def test_a_missing_issue_or_a_bad_ref(self):
         self.use(FakeGh())
         with self.assertRaisesRegex(board.Fail, "no issue or PR #40"):
-            board.move("o/r", None, "40", "Todo")
+            board.move("o/r", None, ["40"], "Todo")
         with self.assertRaisesRegex(
             board.Fail, "neither an issue or PR number nor its URL"
         ):
-            board.move("o/r", None, "seven", "Todo")
+            board.move("o/r", None, ["seven"], "Todo")
+
+    def test_moves_several_items_at_once(self):
+        fake = self.use(FakeGh())
+        code, out, err = self.run_main(
+            "move", "7", "#8", "https://github.com/o/r/issues/7", "Todo"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "#7 is Todo on Printborn\n#8 is Todo on Printborn\n")
+        self.assertEqual(
+            fake.mutations("addProjectV2ItemById"),
+            [{"p": "PVT20", "c": "I7"}, {"p": "PVT20", "c": "I8"}],
+        )
+        self.assertEqual(len(fake.mutations("updateProjectV2ItemFieldValue")), 2)
+
+    def test_a_bad_item_among_several_moves_none(self):
+        fake = self.use(FakeGh())
+        code, out, err = self.run_main("move", "7", "40", "8", "Todo")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("o/r has no issue or PR #40", err)
+        self.assertEqual(fake.mutations("addProjectV2ItemById"), [])
+
+    def test_a_stop_partway_through_several_says_which_moved(self):
+        fake = FakeGh()
+        moved = []
+
+        def gh(*args, input=None, once=False):
+            if "updateProjectV2ItemFieldValue" in args[3]:
+                moved.append(args)
+                if len(moved) == 2:
+                    raise board.Fail("gh: Something went wrong (HTTP 400)")
+            return fake(*args, input=input, once=once)
+
+        self.use(gh)
+        code, out, err = self.run_main("move", "7", "8", "Done")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            out,
+            "#7 is Done on Printborn\n#8 is on Printborn, but its status may not be Done\n",
+        )
+        self.assertIn("HTTP 400", err)
 
 
 def failing(fake, mutation):
@@ -972,11 +1074,220 @@ class Show(BoardTest):
             self.use(fake)
             self.assertNotIn("Views to update", board.show("o/r", None))
 
+    def test_lists_the_repo_s_open_issues_that_aren_t_on_the_board(self):
+        null = None
+        fake = self.use(
+            FakeGh(
+                pages=[[item("Todo", 7, "terrain")]],
+                issues=[
+                    [open_issue(3, "loose", boards=()), open_issue(7, "terrain"), null],
+                    [
+                        open_issue(9, "elsewhere", boards=("PVT21",)),
+                        open_issue(12, "on both", boards=("PVT21", "PVT20")),
+                    ],
+                ],
+            )
+        )
+        self.assertEqual(
+            board.show("o/r", None).splitlines()[1:],
+            [
+                "Open milestones: none",
+                "Todo:",
+                "  #7 terrain",
+                "Not on the board:",
+                "  #3 loose",
+                "  #9 elsewhere",
+                "No status update yet",
+            ],
+        )
+        self.assertIn(
+            "owner=o",
+            next(
+                c
+                for c in fake.calls
+                if c[:2] == ("api", "graphql") and "issues(states:OPEN" in c[3]
+            ),
+        )
+
+    def test_a_project_github_gives_as_null_is_another_board(self):
+        # An issue on a board the viewer can't see lists it with a null project.
+        hidden = open_issue(4, "hidden")
+        hidden["projectItems"]["nodes"] = [None, {"project": None}]
+        self.use(FakeGh(issues=[[hidden]]))
+        self.assertIn("  #4 hidden", board.show("o/r", None).splitlines())
+
     def test_lists_the_views_the_board_lacks(self):
         self.use(FakeGh(views=[view("View 1"), view("Milestones")]))
         self.assertEqual(
             board.show("o/r", None).splitlines()[1],
             "Views missing: Open work, Recently done",
+        )
+
+
+class File(BoardTest):
+    BODY = "### Problem\n\nIt's broken.\n"
+
+    def test_files_it_with_its_labels_and_puts_it_on_the_board_with_a_priority(self):
+        fake = self.use(FakeGh(priority=PRIORITIES))
+        code, out, err = self.run_main(
+            "file",
+            " scope: fix it ",
+            "-",
+            "--label",
+            "fix",
+            "--label",
+            "Docs,BUG",
+            "--priority",
+            "p1",
+            stdin=self.BODY,
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "Made the label Docs in o/r",
+                "Filed #50: https://github.com/o/r/issues/50",
+                "#50 is Todo on Printborn",
+                "#50 is P1 on Printborn",
+            ],
+        )
+        self.assertEqual(
+            fake.filed,
+            [
+                {
+                    "title": "scope: fix it",
+                    "body": self.BODY,
+                    "labels": ["fix", "Docs", "bug"],
+                }
+            ],
+        )
+        self.assertEqual(
+            fake.mutations("updateProjectV2ItemFieldValue"),
+            [
+                {"p": "PVT20", "i": "ITEM-I50", "f": "FIELD", "o": "T"},
+                {"p": "PVT20", "i": "ITEM-I50", "f": "PRIORITY", "o": "O-P1"},
+            ],
+        )
+
+    def test_a_label_given_twice_is_made_once(self):
+        fake = self.use(FakeGh())
+        code, _, err = self.run_main(
+            "file", "t", "-", "--label", "new,New", "--label", "new"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.made_labels, ["new"])
+        self.assertEqual(fake.filed[0]["labels"], ["new"])
+
+    def test_with_no_labels_or_priority_it_files_it_at_todo_or_the_status_given(self):
+        for argv, status in (((), "T"), (("--status", "in progress"), "P")):
+            with self.subTest(argv=argv):
+                fake = self.use(FakeGh())
+                code, _, err = self.run_main("file", "t", "-", *argv)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(fake.filed[0]["labels"], [])
+                self.assertEqual(
+                    fake.mutations("updateProjectV2ItemFieldValue"),
+                    [{"p": "PVT20", "i": "ITEM-I50", "f": "FIELD", "o": status}],
+                )
+                # No priority given, so a board without the field doesn't get one.
+                self.assertEqual(fake.mutations("createProjectV2Field"), [])
+                self.assertFalse(any("/labels" in c[1] for c in fake.calls))
+
+    def test_reads_the_body_from_a_file(self):
+        fake = self.use(FakeGh())
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as body:
+            body.write(self.BODY)
+        self.addCleanup(Path(body.name).unlink)
+        code, _, err = self.run_main("file", "t", body.name)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.filed[0]["body"], self.BODY)
+
+    def test_a_board_with_no_priority_field_gets_one_after_the_issue_is_filed(self):
+        self.use(FakeGh())
+        code, out, err = self.run_main("file", "t", "-", "--priority", "P0")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "Filed #50: https://github.com/o/r/issues/50",
+                "#50 is Todo on Printborn",
+                "Added a Priority field to Printborn, with P0, P1, P2",
+                "#50 is P0 on Printborn",
+            ],
+        )
+
+    def test_a_bad_status_priority_title_or_body_file_makes_nothing(self):
+        for argv, problem in (
+            (
+                ("t", "-", "--status", "Doing"),
+                "no status 'Doing'; it has Todo, In Progress, Done",
+            ),
+            (("t", "-", "--priority", "P5"), "no priority 'P5'; it has P0, P1, P2"),
+            (
+                ("t", "-", "--priority", "High"),
+                "the one board.py gives a board has P0, P1, P2, not 'High'",
+            ),
+            ((" ", "-"), "an issue needs a title"),
+            (("t", "/nonexistent/body.md"), "No such file"),
+        ):
+            with self.subTest(problem=problem):
+                fake = self.use(FakeGh(priority=None if "High" in argv else PRIORITIES))
+                code, out, err = self.run_main(
+                    "file", *argv, "--label", "new", stdin=self.BODY
+                )
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(problem, err)
+                self.assertEqual((fake.filed, fake.made_labels), ([], []))
+                self.assertEqual(
+                    [c for c in fake.calls if "mutation" in " ".join(c)], []
+                )
+
+    def test_a_stop_after_filing_says_which_issue_it_filed(self):
+        for mutation, said in (
+            ("addProjectV2ItemById", []),
+            (
+                "updateProjectV2ItemFieldValue",
+                ["#50 is on Printborn, but its status may not be Todo"],
+            ),
+        ):
+            with self.subTest(mutation=mutation):
+                fake = FakeGh()
+                self.use(failing(fake, mutation))
+                code, out, err = self.run_main("file", "t", "-", "--label", "new")
+                self.assertEqual(code, 1)
+                self.assertEqual(
+                    out.splitlines(),
+                    [
+                        "Made the label new in o/r",
+                        "Filed #50: https://github.com/o/r/issues/50",
+                        *said,
+                    ],
+                )
+                self.assertIn("HTTP 400", err)
+                self.assertEqual(len(fake.filed), 1)
+
+    def test_a_label_another_run_made_meanwhile_is_used(self):
+        fake = self.use(FakeGh(label_race={"new"}))
+        code, out, err = self.run_main("file", "t", "-", "--label", "new")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines()[0], "o/r has the label new now")
+        self.assertEqual(fake.filed[0]["labels"], ["new"])
+
+    def test_a_label_github_refuses_to_make_files_nothing(self):
+        fake = FakeGh()
+        self.use(failing(fake, "POST"))
+        code, out, err = self.run_main("file", "t", "-", "--label", "new")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("HTTP 400", err)
+        self.assertEqual(fake.filed, [])
+
+    def test_says_when_github_leaves_its_labels_off(self):
+        self.use(FakeGh(cant_label=True))
+        code, out, err = self.run_main("file", "t", "-", "--label", "fix")
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            "GitHub left off #50's labels fix, as you can't label issues in o/r",
+            out.splitlines(),
         )
 
 
@@ -989,6 +1300,7 @@ class NotYours(BoardTest):
         ["priority", "7", "P1"],
         ["update", "on-track", "-"],
         ["views"],
+        ["file", "t", "-", "--label", "new"],
     )
 
     def test_show_says_whose_it_is_and_leaves_its_settings_to_its_owner(self):
@@ -1040,6 +1352,17 @@ class NotYours(BoardTest):
                     [c for c in fake.calls if "mutation" in " ".join(c)], []
                 )
                 self.assertEqual(fake.posted, [])
+                self.assertEqual((fake.filed, fake.made_labels), ([], []))
+
+    def test_show_leaves_out_its_issues_that_aren_t_on_the_board(self):
+        # Which issues go on its board is its maintainers' choice.
+        fake = self.use(
+            FakeGh(permission="TRIAGE", issues=[[open_issue(3, boards=())]])
+        )
+        code, out, err = self.run_main("show")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("Not on the board", out)
+        self.assertFalse(any("issues(states:OPEN" in " ".join(c) for c in fake.calls))
 
     def test_not_mine_lets_the_user_s_own_request_through(self):
         fake = self.use(FakeGh(permission="TRIAGE"))
@@ -1576,6 +1899,21 @@ class Gateway(BoardTest):
         self.assertIn("the status update may have been posted", err)
         self.assertIn("https://github.com/users/o/projects/20", err)
         self.assertEqual(len(fake.mutations("createProjectV2StatusUpdate")), 1)
+
+    def test_an_issue_is_filed_once_and_may_have_been_filed(self):
+        fake = self.through_gh(FakeGh(gateway={"POST issues"}))
+        code, out, err = self.run_main("file", "t", "-", stdin="body")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("the issue may have been filed", err)
+        self.assertIn("Look for it with gh issue list before you file it again", err)
+        self.assertEqual(len(fake.filed), 1)
+
+    def test_a_label_made_before_the_error_is_made(self):
+        fake = self.through_gh(FakeGh(gateway={"POST labels"}))
+        code, out, err = self.run_main("file", "t", "-", "--label", "new", stdin="body")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines()[0], "o/r has the label new now")
+        self.assertEqual(fake.filed[0]["labels"], ["new"])
 
     def test_a_gateway_timeout_is_a_gateway_error_too(self):
         # HTTP 504 can also come after GitHub posted the update.
