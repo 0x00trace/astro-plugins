@@ -64,10 +64,28 @@ def item(
     kind="Issue",
     priority=None,
     field="Priority",
+    linked=(),
+    reopened=None,
 ):
+    """linked: the PRs linked to close an issue, as (number, mergedAt) or (number, mergedAt,
+    repo), with None for one not merged. reopened: when the issue was last reopened."""
     content = {"__typename": kind, "title": title}
     if number is not None:
         content |= {"number": number, "state": state}
+    if kind == "Issue" and number is not None:
+        content |= {
+            "closedByPullRequestsReferences": {
+                "nodes": [
+                    {
+                        "number": pr[0],
+                        "mergedAt": pr[1],
+                        "repository": {"nameWithOwner": pr[2] if pr[2:] else "o/r"},
+                    }
+                    for pr in linked
+                ]
+            },
+            "timelineItems": {"nodes": [{"createdAt": reopened}] if reopened else []},
+        }
     # Its field values as GitHub lists them: Title's and others as {}, single selects by name.
     values = [{}]
     if status:
@@ -1121,6 +1139,183 @@ class Show(BoardTest):
         self.assertEqual(
             board.show("o/r", None).splitlines()[1],
             "Views missing: Open work, Recently done",
+        )
+
+    def test_marks_an_issue_in_progress_whose_linked_pr_merged(self):
+        merged = "2026-12-01T10:00:00Z"
+        for priority in (None, PRIORITIES):
+            with self.subTest(priority=priority):
+                p = (lambda level: level) if priority else (lambda level: None)
+                self.use(
+                    FakeGh(
+                        priority=priority,
+                        pages=[
+                            [
+                                item("In Progress", 40, "later", priority=p("P2")),
+                                item(
+                                    "In Progress",
+                                    41,
+                                    "shipped",
+                                    priority=p("P1"),
+                                    linked=[(50, None), (51, merged)],
+                                ),
+                                item(
+                                    "In Progress",
+                                    42,
+                                    "twice",
+                                    linked=[(52, merged), (53, merged)],
+                                ),
+                                item(
+                                    "In Progress",
+                                    43,
+                                    "elsewhere",
+                                    linked=[(5, merged, "o/other")],
+                                ),
+                                # Reopened before its PR merged, so the PR is its latest work.
+                                item(
+                                    "In Progress",
+                                    44,
+                                    "again",
+                                    linked=[(54, merged)],
+                                    reopened="2026-11-30T00:00:00Z",
+                                ),
+                            ]
+                        ],
+                    )
+                )
+                levels = ["P0", "P1", "P2"] if priority else []
+                out = board.show("o/r", None).splitlines()
+                at = out.index("In Progress:")
+                tag = (lambda level: f" [{level}]") if priority else (lambda level: "")
+                self.assertEqual(
+                    out[at:],
+                    ["In Progress:"]
+                    + (
+                        [
+                            f"  #41{tag('P1')} shipped (PR #51 merged)",
+                            f"  #40{tag('P2')} later",
+                        ]
+                        if levels
+                        else [
+                            "  #40 later",
+                            "  #41 shipped (PR #51 merged)",
+                        ]
+                    )
+                    + [
+                        "  #42 twice (PRs #52, #53 merged)",
+                        "  #43 elsewhere (PR o/other#5 merged)",
+                        "  #44 again (PR #54 merged)",
+                        "No status update yet",
+                    ],
+                )
+
+    def test_marks_an_issue_at_a_status_spelled_in_progress_in_any_case(self):
+        # move matches a status in any case, so a board's "In progress" is In Progress.
+        status = {
+            "id": "FIELD",
+            "options": [
+                {"id": "T", "name": "Todo"},
+                {"id": "P", "name": "In progress"},
+                {"id": "D", "name": "Done"},
+            ],
+        }
+        self.use(
+            FakeGh(
+                boards=[project(field=status)],
+                pages=[
+                    [
+                        item(
+                            "In progress",
+                            41,
+                            "shipped",
+                            linked=[(51, "2026-12-01T10:00:00Z")],
+                        )
+                    ]
+                ],
+            )
+        )
+        self.assertIn(
+            "  #41 shipped (PR #51 merged)", board.show("o/r", None).splitlines()
+        )
+
+    def test_leaves_unmarked_an_issue_whose_linked_prs_haven_t_merged_since_it_opened(
+        self,
+    ):
+        merged = "2026-12-01T10:00:00Z"
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item("In Progress", 40, "unlinked"),
+                        # Open, or closed without merging: GitHub gives no mergedAt.
+                        item("In Progress", 41, "waiting", linked=[(50, None)]),
+                        item("In Progress", 42, "dropped", linked=[(51, None)]),
+                        # Reopened after its PR merged, so its work goes on.
+                        item(
+                            "In Progress",
+                            43,
+                            "redo",
+                            linked=[(52, merged)],
+                            reopened="2026-12-02T00:00:00Z",
+                        ),
+                        # Only an issue at In Progress is marked.
+                        item("Todo", 44, "queued", linked=[(53, merged)]),
+                        item(
+                            "In Progress",
+                            55,
+                            "a PR",
+                            kind="PullRequest",
+                        ),
+                    ]
+                ],
+            )
+        )
+        self.assertEqual(
+            board.show("o/r", None).splitlines()[1:],
+            [
+                "Open milestones: none",
+                "Todo:",
+                "  #44 queued",
+                "In Progress:",
+                "  #40 unlinked",
+                "  #41 waiting",
+                "  #42 dropped",
+                "  #43 redo",
+                "  #55 a PR",
+                "No status update yet",
+            ],
+        )
+
+    def test_a_linked_pr_or_event_github_gives_as_null_is_skipped(self):
+        shipped = item(
+            "In Progress", 41, "shipped", linked=[(51, "2026-12-01T10:00:00Z")]
+        )
+        shipped["content"]["closedByPullRequestsReferences"]["nodes"].insert(0, None)
+        shipped["content"]["timelineItems"]["nodes"].append(None)
+        unlinked = item("In Progress", 40, "unlinked")
+        unlinked["content"]["closedByPullRequestsReferences"] = None
+        unlinked["content"]["timelineItems"] = None
+        self.use(FakeGh(pages=[[unlinked, shipped]]))
+        self.assertEqual(
+            board.show("o/r", None).splitlines()[2:4],
+            ["In Progress:", "  #40 unlinked"],
+        )
+        self.assertIn("  #41 shipped (PR #51 merged)", board.show("o/r", None))
+
+    def test_asks_for_each_issue_s_linked_prs_merged_or_closed_and_when_it_reopened(
+        self,
+    ):
+        # Without includeClosedPrs, GitHub leaves out the merged PRs the mark is for.
+        fake = self.use(FakeGh())
+        board.show("o/r", None)
+        query = fake.query("items(")
+        self.assertRegex(
+            query,
+            r"closedByPullRequestsReferences\(first:100,includeClosedPrs:true\)\{nodes\{number mergedAt repository\{nameWithOwner\}\}\}",
+        )
+        self.assertRegex(
+            query,
+            r"timelineItems\(last:1,itemTypes:\[REOPENED_EVENT\]\)\{nodes\{\.\.\. on ReopenedEvent\{createdAt\}\}\}",
         )
 
 
