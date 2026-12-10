@@ -11,6 +11,7 @@ twice. Item IDs in the repo's Markdown become links, .project/docs/ moves to doc
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -29,7 +30,12 @@ STATUS = {
     "todo": "Todo",
     "backlog": "Todo",
 }
-MARKER = re.compile(r"<!-- corkboard: ([A-Z][A-Z0-9]*-\d+) -->")
+# An issue's marker: its item's ID, a digest of the body before the marker, and the item IDs in
+# that body that had no issue or PR to link to, so a later run can link them while no one has
+# edited the body. Older versions of migrate.py wrote the ID alone.
+MARKER = re.compile(
+    r"<!-- corkboard: ([A-Z][A-Z0-9]*-\d+)(?: sha256:([0-9a-f]+))?(?: unlinked:([A-Z0-9,-]+))? -->"
+)
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 LIST_ITEM = re.compile(r'\s*("(?:[^"\\]|\\.)*"|[^,]+)\s*(?:,|$)')
 LINK = re.compile(r'(\]\()([^)\s]+)((?:\s+"[^"]*")?\))')
@@ -457,11 +463,13 @@ def relink(
     url: str,
     links: dict,
     move: bool,
+    missing: set | None = None,
 ) -> str:
     """Point relative links at where their targets are once the docs have moved.
 
     new_file is where the text will live in the repo; None means on GitHub, where a relative link
-    becomes a URL. A link to a corkboard item becomes a link to its issue or PR, when it has one.
+    becomes a URL. A link to a corkboard item becomes a link to its issue or PR, when it has one,
+    and its ID goes in missing when it has none.
     """
 
     def fix(m: re.Match) -> str:
@@ -472,6 +480,8 @@ def relink(
         if target.parent == PurePosixPath(".project/items"):
             found = re.match(r"[A-Z][A-Z0-9]*-\d+", target.name)
             link = links.get(found.group(0)) if found else None
+            if found and not link and missing is not None:
+                missing.add(found.group(0))
             return m.group(1) + link + m.group(3) if link else m.group(0)
         target = moved(target, move)
         if new_file is None:
@@ -536,10 +546,77 @@ def issue_body(item: Item, prefix: str, links: dict, url: str, move: bool) -> st
             + item.log
             + "\n\n</details>"
         )
-    text = relink("\n\n".join(parts), PurePosixPath(item.path), None, url, links, move)
-    text, _ = link_ids(text, prefix, links)
+    missing = set()
+    text = relink(
+        "\n\n".join(parts), PurePosixPath(item.path), None, url, links, move, missing
+    )
+    text, _ = link_ids(text, prefix, links, missing)
     footer = f"Moved from corkboard {item.id} · priority {item.priority} · created {item.created}"
-    return (text + "\n\n" if text else "") + footer + f"\n<!-- corkboard: {item.id} -->"
+    head = (text + "\n\n" if text else "") + footer
+    return head + "\n" + marker(item.id, head, missing)
+
+
+def by_number(ids) -> list[str]:
+    return sorted(ids, key=lambda x: (x.split("-")[0], int(x.split("-")[1])))
+
+
+def digest(head: str) -> str:
+    return hashlib.sha256(head.encode()).hexdigest()[:16]
+
+
+def marker(item_id: str, head: str, unlinked: set) -> str:
+    """The marker that ends an issue's body. head is the body before it."""
+    ids = f" unlinked:{','.join(by_number(unlinked))}" if unlinked else ""
+    return f"<!-- corkboard: {item_id} sha256:{digest(head)}{ids} -->"
+
+
+def unlinked(body: str) -> tuple[str, list[str], bool | None]:
+    """What an issue's marker says: the body before it, the item IDs the run that wrote the body
+    had no issue or PR to link to, and whether the body is still as that run wrote it, with
+    nothing added before or after the marker. None for an older migrate.py's marker, which can't
+    say."""
+    found = MARKER.search(body)
+    if not found:
+        return body, [], None
+    head = body[: found.start()].removesuffix("\n")
+    if not found.group(2):
+        return head, [], None
+    ids = found.group(3).split(",") if found.group(3) else []
+    intact = digest(head) == found.group(2) and not body[found.end() :].strip()
+    return head, ids, intact
+
+
+def as_text(head: str, ids, prefix: str, links: dict) -> list[str]:
+    """Those of ids with an issue or PR to link to that are still text in head. Line ends as
+    GitHub's web editor can save them are read as plain ones."""
+    text = head.replace("\r\n", "\n")
+    return [
+        i
+        for i in by_number(ids)
+        if i in links and link_ids(text, prefix, {i: links[i]})[1]
+    ]
+
+
+def link_unlinked(
+    item: Item,
+    head: str,
+    ids: list[str],
+    prefix: str,
+    links: dict,
+    url: str,
+    move: bool,
+) -> str:
+    """An issue's body, from head, its body before the marker, with each of ids that has an issue
+    or PR now linked, and a marker naming the rest. Only the text above the footer changes."""
+    now = {i: links[i] for i in ids if i in links}
+    text, sep, footer = head.rpartition("\n\n")
+    if not sep:
+        text, footer = "", head
+    missing = set()
+    text = relink(text, PurePosixPath(item.path), None, url, now, move, missing)
+    text, _ = link_ids(text, prefix, now, missing)
+    head = (text + "\n\n" if text else "") + footer
+    return head + "\n" + marker(item.id, head, missing & set(ids))
 
 
 # ---------------------------------------------------------------- the plan
@@ -836,17 +913,69 @@ def plan_issues(p: Plan, issues: list[dict]) -> None:
             f"make {len(new_subs)} sub-issues and {len(new_blocks)} blocked-by links",
             relate,
         )
-    if todo:
+    # Issues an earlier run opened with item IDs it had nothing to link to yet, as a run cut short
+    # leaves them. Their markers name those IDs, so only they are linked, and only in a body no
+    # one has edited since: an edited one is the user's.
+    earlier = []
+    for item in open_items:
+        if item.id not in marked:
+            continue
+        issue = marked[item.id]
+        head, ids, intact = unlinked(issue["body"] or "")
+        if intact:
+            if any(i in p.planned for i in ids):
+                earlier.append(item)
+            continue
+        # Edited since, or opened by an older migrate.py, whose marker doesn't list the IDs it
+        # left as text: name the ones still text that have something to link to now.
+        # The footer names the issue's own ID, which is never one to link.
+        left = as_text(
+            head,
+            (set(ids) if intact is False else set(p.planned)) - {item.id},
+            cork.prefix,
+            p.planned,
+        )
+        if left:
+            why = (
+                "it has been edited since migrate opened it"
+                if intact is False
+                else "an older migrate.py opened it"
+            )
+            p.notes.append(
+                f"#{issue['number']} ({item.id}) has {', '.join(left)} as text, which run "
+                f"doesn't link, as {why}: link them to their issues and PRs by hand"
+            )
+    if todo or earlier:
 
         def bodies():
-            # Only the issues this run opened: a later edit on GitHub is the user's.
             for item in todo:
                 issue = p.issues[item.id]
                 body = issue_body(item, cork.prefix, p.links, p.url, p.docs_move)
                 if body != issue["body"]:
                     gh.edit_body(issue["number"], body)
+            for item in earlier:
+                issue = marked[item.id]
+                head, ids, intact = unlinked(issue["body"] or "")
+                if not intact:
+                    continue
+                body = link_unlinked(
+                    item, head, ids, cork.prefix, p.links, p.url, p.docs_move
+                )
+                if body != issue["body"]:
+                    gh.edit_body(issue["number"], body)
 
-        p.do("link the item IDs in the new issues to their issues and PRs", bodies)
+        where = []
+        if todo:
+            where.append("the new issues")
+        if earlier:
+            where.append(
+                ", ".join(f"#{marked[i.id]['number']}" for i in earlier)
+                + ", which an earlier run opened,"
+            )
+        p.do(
+            f"link the item IDs in {' and in '.join(where)} to their issues and PRs",
+            bodies,
+        )
 
 
 def file_edits(p: Plan, links: dict, missing: set | None = None) -> dict:

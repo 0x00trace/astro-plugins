@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -329,10 +330,10 @@ class RunTest(CorkboardRepo):
             "<details><summary>Corkboard log</summary>\n\n- 2026-11-15 17:50 claude: created",
             body,
         )
-        self.assertTrue(
-            body.endswith(
-                "Moved from corkboard EX-3 · priority medium · created 2026-11-15\n<!-- corkboard: EX-3 -->"
-            )
+        self.assertRegex(
+            body,
+            r"Moved from corkboard EX-3 · priority medium · created 2026-11-15\n"
+            r"<!-- corkboard: EX-3 sha256:[0-9a-f]{16} -->\Z",
         )
         self.assertEqual(self.issues["Do EX-4"]["labels"], ["bug"])
 
@@ -441,6 +442,172 @@ class RerunTest(CorkboardRepo):
         self.assertEqual(made.count("add_sub_issue"), 1)
         self.assertEqual(login["body"], "Edited by hand.\n<!-- corkboard: EX-3 -->")
         self.assertFalse((self.root / ".project").exists())
+
+
+class CutShortTest(CorkboardRepo):
+    """A run that stops after opening EX-1's issue, before EX-3's and EX-4's."""
+
+    def setUp(self):
+        super().setUp()
+        self.write(
+            {
+                ".project/items/EX-1-accounts.md": item(
+                    "EX-1",
+                    "epic",
+                    "in-progress",
+                    "Accounts: EX-3, EX-4 and EX-5. See [the login](EX-3-login.md).\n",
+                )
+            }
+        )
+        create = self.gh.create_issue
+
+        def create_one(title, *args):
+            if self.gh.issue_list:
+                raise board.Fail("gh: Something went wrong (HTTP 400)")
+            return create(title, *args)
+
+        self.gh.create_issue = create_one
+        code, _out, err = self.run_migrate("run")
+        self.assertEqual(code, 1)
+        self.assertIn("HTTP 400", err)
+        self.accounts = self.gh.issue_list[0]
+        self.gh.create_issue = create
+        self.gh.calls.clear()
+
+    def numbers(self):
+        return [
+            next(i for i in self.gh.issue_list if i["title"] == t)["number"]
+            for t in ("Log in: with a screen", "Do EX-4")
+        ]
+
+    def test_the_issue_says_which_ids_it_couldn_t_link_yet(self):
+        self.assertIn("Accounts: EX-3, EX-4 and EX-5.", self.accounts["body"])
+        self.assertRegex(
+            self.accounts["body"],
+            r"\n<!-- corkboard: EX-1 sha256:[0-9a-f]{16} unlinked:EX-3,EX-4,EX-5 -->\Z",
+        )
+
+    def test_a_rerun_links_them_once_they_have_issues(self):
+        _, scan, _ = self.run_migrate("scan")
+        self.assertIn(
+            f"link the item IDs in the new issues and in #{self.accounts['number']}, which an "
+            "earlier run opened, to their issues and PRs",
+            scan,
+        )
+        code, _out, err = self.run_migrate("run")
+        self.assertEqual(code, 0, err)
+        login, server = self.numbers()
+        body = self.accounts["body"]
+        self.assertIn(
+            f"Accounts: [EX-3]({URL}/issues/{login}), [EX-4]({URL}/issues/{server}) and EX-5. "
+            f"See [the login]({URL}/issues/{login}).",
+            body,
+        )
+        # EX-5 is cancelled with no PR, so it's still waiting for a link.
+        self.assertRegex(
+            body,
+            r"Moved from corkboard EX-1 · priority medium · created 2026-11-15\n"
+            r"<!-- corkboard: EX-1 sha256:[0-9a-f]{16} unlinked:EX-5 -->\Z",
+        )
+        self.assertEqual(migrate.MARKER.search(body).group(1), "EX-1")
+
+    def test_a_pr_merged_since_is_linked_too(self):
+        self.gh.prs.append({"number": 13, "title": "fix: tidy up (EX-5)"})
+        code, _out, err = self.run_migrate("run")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"and [EX-5]({URL}/pull/13).", self.accounts["body"])
+        self.assertRegex(
+            self.accounts["body"], r"\n<!-- corkboard: EX-1 sha256:[0-9a-f]{16} -->\Z"
+        )
+
+    def test_an_issue_edited_since_is_left_and_named(self):
+        self.accounts["body"] = self.accounts["body"].replace("Accounts", "Edited")
+        before = self.accounts["body"]
+        code, out, err = self.run_migrate("run")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.accounts["body"], before)
+        self.assertIn(
+            f"#{self.accounts['number']} (EX-1) has EX-3, EX-4 as text, which run doesn't "
+            "link, as it has been edited since migrate opened it: link them to their issues "
+            "and PRs by hand",
+            out,
+        )
+
+    def test_an_edit_in_github_s_web_editor_or_without_the_footer_is_named(self):
+        # The web editor can save a body with Windows line ends, and the footer is the user's to
+        # take out.
+        body = self.accounts["body"]
+        for edited in (
+            body.replace("Accounts", "Edited").replace("\n", "\r\n"),
+            re.sub(r"\n\nMoved from corkboard [^\n]*", "", body),
+            re.sub(r"^Accounts:[^\n]*", "Accounts.", body).replace(
+                "\n<!-- corkboard", "\n\nAlso see EX-3, EX-4.\n<!-- corkboard"
+            ),
+        ):
+            with self.subTest(edited=edited):
+                self.accounts["body"] = edited
+                _, out, _ = self.run_migrate("scan")
+                self.assertIn(
+                    f"#{self.accounts['number']} (EX-1) has EX-3, EX-4 as text", out
+                )
+
+    def test_text_added_after_the_marker_is_an_edit(self):
+        self.accounts["body"] += "\nA note of mine."
+        before = self.accounts["body"]
+        code, out, err = self.run_migrate("run")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.accounts["body"], before)
+        self.assertIn("has been edited since migrate opened it", out)
+
+    def test_ids_linked_by_hand_since_aren_t_named(self):
+        login = self.gh.next_number + 1
+        self.accounts["body"] = self.accounts["body"].replace(
+            "EX-3,", f"[EX-3]({URL}/issues/{login}),", 1
+        )
+        code, out, err = self.run_migrate("run")
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            f"#{self.accounts['number']} (EX-1) has EX-4 as text, which run doesn't link",
+            out,
+        )
+
+    def test_an_issue_an_older_migrate_opened_is_named_not_changed(self):
+        # Its marker says neither what it left as text nor whether it has been edited since.
+        self.accounts["body"] = re.sub(
+            r"<!-- corkboard: EX-1 [^>]*-->",
+            "<!-- corkboard: EX-1 -->",
+            self.accounts["body"],
+        )
+        before = self.accounts["body"]
+        code, out, err = self.run_migrate("run")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.accounts["body"], before)
+        self.assertIn(
+            f"#{self.accounts['number']} (EX-1) has EX-3, EX-4 as text, which run doesn't "
+            "link, as an older migrate.py opened it: link them to their issues and PRs by hand",
+            out,
+        )
+
+
+class EditedTest(CorkboardRepo):
+    def test_a_rerun_leaves_out_a_link_the_user_took_out(self):
+        self.run_migrate("run")
+        login = next(
+            i for i in self.gh.issue_list if i["title"] == "Log in: with a screen"
+        )
+        server = next(i for i in self.gh.issue_list if i["title"] == "Do EX-4")
+        # EX-4's issue was opened after #login, so a cut-short run could have left it as text.
+        login["body"] = login["body"].replace(
+            f"[EX-4]({URL}/issues/{server['number']})", "EX-4"
+        )
+        login["parent"] = None  # so the rerun has something to do
+        self.git("reset", "-q", "--hard")
+        self.gh.calls.clear()
+        code, out, err = self.run_migrate("run")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("edit_body", [c[0] for c in self.gh.calls])
+        self.assertIn(f"Builds on [EX-2]({URL}/pull/12) and EX-4.", login["body"])
+        self.assertNotIn("by hand", out)
 
 
 class OffBoardTest(CorkboardRepo):
