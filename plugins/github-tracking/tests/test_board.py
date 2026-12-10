@@ -1456,6 +1456,31 @@ class Views(BoardTest):
         )
         self.assertEqual((fake.posted, fake.mutations("deleteProjectV2View")), ([], []))
 
+    def test_adding_a_missing_view_leaves_the_others(self):
+        _, ms, rd = board.VIEWS
+        fake, out = self.made_again([made(ms), made(rd)], priority=PRIORITIES)
+        self.assertEqual(
+            out, ["Added Open work: https://github.com/users/o/projects/20/views/2"]
+        )
+        self.assertEqual(
+            [v["id"] for v in fake.views],
+            ["V-Milestones", "V-Recently done", "V-new-1"],
+        )
+
+    def test_a_view_refused_partway_says_to_run_views_again(self):
+        # The board has both copies of the views made so far until a rerun drops the old ones.
+        self.use(
+            FakeGh(
+                views=[made(v, before=True) for v in board.VIEWS],
+                priority=PRIORITIES,
+                refuse=("Milestones",),
+            )
+        )
+        code, _, err = self.run_main("views")
+        self.assertEqual(code, 1)
+        self.assertIn("Field validation errors", err)
+        self.assertIn("board.py views again", err)
+
 
 class Gateway(BoardTest):
     """GitHub can answer a call with a gateway error (HTTP 502, 503 or 504) after it made the change."""

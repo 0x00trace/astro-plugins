@@ -541,9 +541,10 @@ def plan_views(
     the board lacks, and says why for one it makes again. A view someone changed, or one of
     theirs by that name, leaves its spec out.
 
-    GitHub adds a view after the board's others and can't move one. So once one is added or made
-    again, those after it are made again too, keeping VIEWS in order, and a view out of that order
-    is made again. When nothing else needs doing, the board's own order is left alone."""
+    GitHub adds a view after the board's others and can't move one. So once one is made again,
+    those after it are made again too, keeping VIEWS in order, and a view out of that order is made
+    again. An exact copy of one, which a run that stopped can leave, is dropped. When nothing but
+    adding views needs doing, the board's own order is left alone."""
     plans = []
     for spec in VIEWS:
         named = [(at, v) for at, v in enumerate(nodes) if v["name"] == spec["name"]]
@@ -554,19 +555,22 @@ def plan_views(
         ]
         if not named or mine:
             plans.append((spec, mine))
-    if all(len(mine) == 1 and mine[0][2] == "now" for _, mine in plans):
-        return [(spec, mine[0][1], None, []) for spec, mine in plans]
+    if all(len(mine) == 1 and mine[0][2] == "now" for _, mine in plans if mine):
+        return [
+            (spec, mine[0][1], None, []) if mine else (spec, None, "", [])
+            for spec, mine in plans
+        ]
     out, last, prev, moved = [], -1, None, False
     for spec, mine in plans:
         now = [(at, id) for at, id, kind in mine if kind == "now" and at > last]
         if now and not moved:
             last, keep = now[0]
             why = None
+        elif not mine:
+            keep, why = None, ""
         else:
             keep = None
-            if not mine:
-                why = ""
-            elif not any(kind == "now" for *_, kind in mine):
+            if not any(kind == "now" for *_, kind in mine):
                 why = " again, with each issue's priority, P0 first"
             else:
                 why = f" again, to keep it after {prev}"
@@ -671,6 +675,13 @@ def views(repo: str, project: int | None, said: list[str] | None = None) -> list
                     f"the view {view['name']} may have been added: {unsure}"
                 ) from None
             said.append(f"Added {view['name']}{why}")
+        except Fail as failed:
+            if not old:
+                raise
+            raise Fail(
+                f"{failed}. Run board.py views again to finish: the board keeps its old views "
+                "until then"
+            ) from None
     for view, _, _, drops in plan:
         for id in drops:
             drop(b, id)
