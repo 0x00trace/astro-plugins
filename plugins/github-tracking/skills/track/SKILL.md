@@ -69,7 +69,18 @@ These are the user's rules in every repo of theirs. Where a repo's own rules say
   - Tick each criterion in the issue once you've checked it, before the PR that closes the issue merges.
   - A trivial issue can cover Problem and Goal in one sentence each, with one criterion.
 
-Branches, commits, merges and status updates follow the user's own rules and the repo's.
+Branches, commits and merges follow the user's own rules and the repo's.
+
+## Keep the status update current
+
+The board's newest status update is where the user reads what changed, so keep it current without being asked. In the user's own repos, post one with `board.py update`:
+
+- after PRs merge, such as once you've merged them when the user says to merge;
+- before you end a stretch of work that opened or merged PRs since the latest update, such as before your report on a set of issues you worked through.
+
+Write it as the `update` row above says: the PRs merged since the latest update with the issues they closed, then what's in review, in progress and next, and the issues filed, from `show`. Pick its status from `show` and the work: `on-track` unless something puts what's next at risk, such as failing CI, a blocked issue or review findings still open, which is `at-risk`, or stops it, which is `off-track`. Say why in the body. Post nothing when nothing changed since the latest update: no PR opened or merged and no issue filed, closed or moved.
+
+In a repo that isn't the user's, post one only when the user asks. When the user's CLAUDE.md or the repo's says not to post status updates unless asked, follow it.
 
 ## What GitHub does on its own, and what it doesn't
 

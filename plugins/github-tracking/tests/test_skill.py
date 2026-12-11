@@ -209,6 +209,28 @@ class TrackTest(unittest.TestCase):
         for text in (init, readme):
             self.assertIn(f"an {board.IN_REVIEW[0]} status", text)
 
+    def test_it_posts_a_status_update_without_being_asked(self):
+        _, body = skill("track")
+        at = body.index("## Keep the status update current")
+        section = body[at : body.index("\n## ", at + 1)].replace("\n", " ")
+        for said in (
+            "without being asked",
+            # When: after merging, and before ending a stretch of work with PRs.
+            "after PRs merge",
+            "when the user says to merge",
+            "before you end a stretch of work that opened or merged PRs",
+            # How it picks the status, and when it posts none.
+            "`on-track` unless",
+            "`at-risk`",
+            "`off-track`",
+            "Post nothing when nothing changed since the latest update",
+            # Only in the user's own repos, and not when told not to.
+            "In a repo that isn't the user's, post one only when the user asks",
+            "CLAUDE.md",
+        ):
+            self.assertIn(said, section)
+        self.assertNotIn("status updates follow the user's own rules", body)
+
     def test_every_update_status_it_names_is_one_board_py_takes(self):
         named = set(
             re.findall(r"`(on-track|at-risk|off-track|complete|inactive)`", self.body)

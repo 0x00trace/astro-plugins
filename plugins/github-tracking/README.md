@@ -80,6 +80,7 @@ The track skill tells Claude how the board works and how to change it:
 
 It also carries the author's rules for issues, which hold in every repo unless the repo's own CLAUDE.md or issue forms say otherwise:
 
+- Claude keeps the board's status update current without being asked: in your own repos it posts one after PRs merge and before it ends a stretch of work that opened or merged PRs, saying what merged, what's in review, in progress and next, and the issues filed. It's `on-track` unless something puts the work at risk or stops it, and it posts none when nothing changed. To turn this off, add a line to CLAUDE.md, such as `Post status updates on the board only when I ask.`
 - Every change Claude commits gets an issue, except a trivial fix, and the issue moves to In Progress when the work starts and to In Review when its PR opens, so In Review lists the work waiting for you to review and check. On a board whose Priority field has options, each new issue gets one of them. Each session keeps to one issue in progress at a time, and leaves other sessions' issues alone.
 - Work Claude finds along the way gets its own issue instead of growing the current change.
 - An issue's title is the commit scope and what to change, in lowercase, and its commit type is a label, made if the repo lacks it. Its body has Problem, Goal and Acceptance criteria, so someone who wasn't in the conversation can start on it.
