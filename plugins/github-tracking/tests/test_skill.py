@@ -176,7 +176,10 @@ class TrackTest(unittest.TestCase):
         # gh pr list stops at 30 unless given --limit, and GitHub's search at 1000 whatever the
         # limit, so a busy stretch would drop PRs from the update without a word.
         listed = [
-            c for c in re.findall(r"`(gh pr list [^`]*)`", self.body) if "merged:>" in c
+            c
+            for c in re.findall(r"`(gh pr list [^`]*)`", self.body)
+            + re.findall(r"^(gh pr list .*)$", self.body, re.MULTILINE)
+            if "merged:>" in c
         ]
         self.assertTrue(listed)
         for command in listed:
@@ -188,7 +191,7 @@ class TrackTest(unittest.TestCase):
         self.assertNotRegex(self.body, r"merged:[^\s`\"]*\.\.")
         self.assertIn("`merged:>TIME merged:<=MIDDLE` and `merged:>MIDDLE`", self.body)
         # The next update starts at the time this one is posted, after its list.
-        self.assertRegex(self.body, r"Run the list again just before you post")
+        self.assertRegex(self.body, r"Run the four lists again just before you post")
 
     def test_it_says_what_the_first_status_update_covers(self):
         self.assertRegex(
@@ -208,6 +211,60 @@ class TrackTest(unittest.TestCase):
         readme = (PLUGIN / "README.md").read_text()
         for text in (init, readme):
             self.assertIn(f"an {board.IN_REVIEW[0]} status", text)
+
+    def test_it_posts_a_status_update_without_being_asked(self):
+        fields, body = skill("track")
+        at = body.index("## Keep the status update current")
+        section = body[at : body.index("\n## ", at + 1)]
+        flat = section.replace("\n", " ")
+        for said in (
+            "without being asked",
+            # When: once after the merges asked for, and before ending a stretch of work.
+            "after PRs merge",
+            "when the user says to merge: once, after the last merge they asked for",
+            "before you end a stretch of work that opened or merged PRs",
+            # What changed, by the lists it names, and none posted when they're empty.
+            # Items the workflows haven't moved yet go to Done first, but not an open issue.
+            "`(closed)` or `(merged)`",
+            "Leave an open issue it marks `(PR #41 merged)`",
+            "run `show` again",
+            # Every list is run again before posting, as the next update starts then.
+            "Run the four lists again just before you post",
+            "when a list comes back with 1000, split the range",
+            # How it picks the status.
+            "`on-track` unless",
+            "`at-risk`",
+            "`off-track`",
+            # Only in the user's own repos, and not when told not to.
+            "In a repo that isn't the user's, post one only when the user asks",
+            "CLAUDE.md",
+        ):
+            self.assertIn(said, flat)
+        self.assertNotIn("status updates follow the user's own rules", body)
+        # The update operation writes its body by this section, so the two can't differ.
+        self.assertIn("write the body as [Keep the status update current]", body)
+        # One the user asks for goes out with their status, even when nothing changed.
+        self.assertIn(
+            "`update` posts with the status the user gave, even when nothing changed",
+            body,
+        )
+        self.assertIn(
+            "When no one asked for the update, post nothing if all four", flat
+        )
+        self.assertIn("When no one gave its status, pick it", flat)
+        # The description loads the skill at those times.
+        self.assertIn(
+            "after PRs merge, before you end a stretch of work", fields["description"]
+        )
+        # Each list it runs is a gh read the skill pre-approves, from the latest update's time.
+        lists = re.findall(r"^gh .*$", section, re.MULTILINE)
+        self.assertEqual(len(lists), 4)
+        for command in lists:
+            self.assertIn(" ".join(command.split()[:3]), GH_READS["track"], command)
+            self.assertRegex(
+                command, r'--search "(merged|created|closed):>TIME" --limit 1000'
+            )
+        self.assertIn("closingIssuesReferences", lists[0])
 
     def test_every_update_status_it_names_is_one_board_py_takes(self):
         named = set(

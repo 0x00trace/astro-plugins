@@ -30,7 +30,7 @@ The first word after `/github-tracking:track` picks the operation:
 | `show` | Says where the project stands: what's in progress, what's next, and anything out of step on the board, such as open issues that aren't on it, with the command that fixes each. Words after `show` say what to report on. |
 | `file DESCRIPTION` | Writes an issue from the description by the track skill's rules and files it with `board.py file`, which makes any label the repo lacks and puts the issue on the board at Todo, with a priority if the board has them. Gives you its URL. It asks first only when the description doesn't say what's wrong or what to change. |
 | `start ISSUE` | Reads the issue, moves it to In Progress and starts work on it. If the session already has an issue in progress, Claude finishes it, moves it to In Review once its PR is open, or moves it back to Todo first. Other issues at In Progress are left as they are, since other sessions may be working on them. |
-| `move ITEM... STATUS`, `priority ITEM PRIORITY`, `sub PARENT ISSUE...` or `update STATUS [FILE]` | Runs that `board.py` command. `update` with no file has Claude write the status update from the board and the PRs merged since the last one, to the second, or since the board was made for its first. |
+| `move ITEM... STATUS`, `priority ITEM PRIORITY`, `sub PARENT ISSUE...` or `update STATUS [FILE]` | Runs that `board.py` command. `update` posts with the status you give, even when nothing changed. With no file, Claude writes the status update from the board and what changed since the last one, to the second, or since the board was made for its first: the PRs merged with the issues they closed, the PRs opened, and the issues filed or closed. |
 
 The operation is your request, so Claude doesn't ask again before it changes GitHub. The track skill pre-approves `board.py`, with its path written out or quoted as Code Mode's REPL quotes it, so filing an issue, moving it and the other `board.py` commands run without a permission prompt. In a repo that isn't yours, `board.py` refuses to change anything unless it's given `--not-mine`, as [below](#repos-that-arent-yours) says. It also pre-approves the `gh` commands that only read issues and PRs (`gh issue view`, `gh issue list`, `gh pr view` and `gh pr list`), so `start` reads its issue without a prompt too. Other `gh` commands, such as `gh issue close`, change GitHub without `board.py`'s check, so the skill doesn't pre-approve them: your permission mode and settings decide whether they ask. With no argument, or words that don't start with an operation, Claude does what you asked.
 
@@ -77,6 +77,7 @@ The track skill tells Claude how the board works and how to change it:
 - A milestone stays open after its last issue or PR closes, until something closes it. `show` marks it `done`, and Claude asks you before it closes it with `board.py close-milestone`.
 - `board.py show` says where the board stands, lists each status's items by priority with each one's priority shown, and marks what's out of step: a closed item that isn't Done, an open one that is, an open issue at In Progress or In Review whose linked PR merged, the repo's open issues that aren't on the board, workflows that are off, a Status field with no In Review, and views the board lacks or that `views` would make again.
 - When a repo has no board, Claude offers to set one up with `/github-tracking:init`, and remembers if you say no.
+- Claude keeps the board's status update current without being asked: in your own repos it posts one after the PRs you asked it to merge are merged and before it ends a stretch of work that opened or merged PRs, saying what merged and the issues each closed, the PRs opened and issues filed, and what's in review, in progress and next. It's `on-track` unless something puts the work at risk or stops it, and it posts none when no PR or issue was opened, merged or closed since the latest update. To turn this off, add a line to CLAUDE.md, such as `Post status updates on the board only when I ask.`
 
 It also carries the author's rules for issues, which hold in every repo unless the repo's own CLAUDE.md or issue forms say otherwise:
 
@@ -85,7 +86,7 @@ It also carries the author's rules for issues, which hold in every repo unless t
 - An issue's title is the commit scope and what to change, in lowercase, and its commit type is a label, made if the repo lacks it. Its body has Problem, Goal and Acceptance criteria, so someone who wasn't in the conversation can start on it.
 - A PR's body says `Closes #N` for each issue it finishes, and each criterion is ticked before the PR merges.
 
-Branches, commits, merges and status updates stay yours to set in your own CLAUDE.md and the repo's rules. Claude loads skills by their descriptions, so to have it load track before every change, add a line like this to your CLAUDE.md:
+Branches, commits and merges stay yours to set in your own CLAUDE.md and the repo's rules. Claude loads skills by their descriptions, so to have it load track before every change, add a line like this to your CLAUDE.md:
 
 ```markdown
 # Tracking work
