@@ -1271,29 +1271,6 @@ def close_milestone(repo: str, title: str) -> str:
     )
 
 
-def bind_body(argv: list[str]) -> list[str]:
-    """Join --body and the argument after it as --body=TEXT, so a body that starts with -, such
-    as -x or ---, is taken as the body. argparse reads such an argument as an option. A body of
-    only -- is left apart, for argparse to refuse: some 3.11 releases read --body=-- as []. After
-    a --, every argument is positional, so it stops there."""
-    out = []
-    rest = iter(argv)
-    for arg in rest:
-        if arg == "--":
-            out.append(arg)
-            out.extend(rest)
-            break
-        if arg == "--body":
-            body = next(rest, None)
-            if body is not None and body != "--":
-                arg = f"--body={body}"
-            elif body is not None:
-                out.append(arg)
-                arg = body
-        out.append(arg)
-    return out
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     # --repo and --project go before or after the command. After it, SUPPRESS keeps the
@@ -1342,8 +1319,9 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument(
         "--body",
         required=True,
-        help="its body, as Markdown text. board.py reads no file for it: the skills pre-approve "
-        "board.py, so a file read here could be posted without a prompt",
+        help="its body, as Markdown text, given as --body=TEXT so a body that starts with - is "
+        "taken. board.py reads no file for it: the skills pre-approve board.py, so a file read "
+        "here could be posted without a prompt",
     )
     f.add_argument(
         "--label",
@@ -1397,7 +1375,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     u.add_argument("status", choices=UPDATE_STATUSES)
     u.add_argument(
-        "--body", required=True, help="its body, as Markdown text, as for file"
+        "--body",
+        required=True,
+        help="its body, as Markdown text, given as --body=TEXT as for file",
     )
     cm = commands.add_parser(
         "close-milestone",
@@ -1411,7 +1391,10 @@ def main(argv: list[str] | None = None) -> int:
         help="give the board a Priority field, an In Review status, and views of its open work, "
         "milestones and recently done issues",
     )
-    args = parser.parse_args(bind_body(sys.argv[1:] if argv is None else argv))
+    args = parser.parse_args(argv)
+    if not isinstance(getattr(args, "body", ""), str):
+        # Some 3.11 releases read --body=-- as [].
+        parser.error("--body takes the body's text, as in --body=TEXT")
 
     try:
         if args.repo and not re.fullmatch(r"[^/\s]+/[^/\s]+", args.repo):

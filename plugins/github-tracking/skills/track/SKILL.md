@@ -15,16 +15,16 @@ A repo's work on GitHub is its issues, its milestones, and a Projects board link
 
 ```
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show                    # where the board stands
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py file "TITLE" --body BODY --label fix --priority P1   # file an issue with that body, onto the board at Todo
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py file "TITLE" --body="BODY" --label fix --priority P1   # file an issue with that body, onto the board at Todo
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 12 "In Progress"   # an issue or PR, by number, OWNER/NAME#N or URL
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 31 40 Todo         # several at once
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py priority 12 P1         # its priority; a board with no Priority field gets one with P0, P1 and P2
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13         # 11, 12 and 13 become sub-issues of 10
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track --body BODY    # a status update with that body
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track --body="BODY"    # a status update with that body
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py close-milestone "v1"    # close an open milestone by its title, once its issues and PRs are all closed
 ```
 
-Pass an issue's or a status update's body as text with `--body`: `board.py` reads no file for it. Give the body in a quoted heredoc: `--body "$(cat <<'END_OF_BODY'`, then the body's lines, then `END_OF_BODY` and `)"` on lines of their own. If a line of the body reads `END_OF_BODY`, pick another word, as the heredoc ends at the first line that reads as its word. In Code Mode's REPL, write that heredoc in the `$` template itself, with each backtick in the body written as `` \` `` and each `${` as `\${`. Don't splice the body in from a variable: Claude Code asks before it runs a command with a line that starts with `#`, such as a heading, inside a quoted argument, and the heredoc isn't one. Reading a file into `--body`, as `"$(cat FILE)"` does, asks the user first too.
+Pass an issue's or a status update's body as text with `--body`: `board.py` reads no file for it. Give the body in a quoted heredoc: `--body="$(cat <<'END_OF_BODY'`, then the body's lines, then `END_OF_BODY` and `)"` on lines of their own. The `=` keeps a body that starts with `-` from being read as an option. If a line of the body reads `END_OF_BODY`, pick another word, as the heredoc ends at the first line that reads as its word. In Code Mode's REPL, write that heredoc in the `$` template itself, with each backtick in the body written as `` \` `` and each `${` as `\${`. Don't splice the body in from a variable: Claude Code asks before it runs a command with a line that starts with `#`, such as a heading, inside a quoted argument, and the heredoc isn't one. Reading a file into `--body`, as `"$(cat FILE)"` does, asks the user first too.
 
 Read issues and PRs with `gh issue view`, `gh issue list`, `gh pr view` and `gh pr list`, which run without a permission prompt. The skill pre-approves no other `gh` command, so the user's permission mode and settings decide whether one asks first.
 

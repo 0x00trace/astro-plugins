@@ -280,7 +280,7 @@ class TrackTest(unittest.TestCase):
         self.assertIn("write that heredoc in the `$` template itself", flat)
         self.assertIn("Don't splice the body in from a variable", flat)
         # A line of the body that reads as the delimiter would end the heredoc there.
-        self.assertIn("--body \"$(cat <<'END_OF_BODY'", flat)
+        self.assertIn("--body=\"$(cat <<'END_OF_BODY'", flat)
         self.assertIn(
             "If a line of the body reads `END_OF_BODY`, pick another word", flat
         )
@@ -288,6 +288,7 @@ class TrackTest(unittest.TestCase):
         for command in ("file", "update"):
             _, out = help_text(board.main, [command, "--help"])
             self.assertIn("--body BODY", out)
+            self.assertIn("given as --body=TEXT", " ".join(out.split()))
 
     def test_update_reads_a_file_the_user_names_and_passes_its_text(self):
         row = next(
