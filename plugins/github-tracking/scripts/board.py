@@ -1273,13 +1273,23 @@ def close_milestone(repo: str, title: str) -> str:
 
 def bind_body(argv: list[str]) -> list[str]:
     """Join --body and the argument after it as --body=TEXT, so a body that starts with -, such
-    as -x or ---, is taken as the body. argparse reads such an argument as an option."""
+    as -x or ---, is taken as the body. argparse reads such an argument as an option. A body of
+    only -- is left apart, for argparse to refuse: some 3.11 releases read --body=-- as []. After
+    a --, every argument is positional, so it stops there."""
     out = []
     rest = iter(argv)
     for arg in rest:
+        if arg == "--":
+            out.append(arg)
+            out.extend(rest)
+            break
         if arg == "--body":
             body = next(rest, None)
-            arg = arg if body is None else f"--body={body}"
+            if body is not None and body != "--":
+                arg = f"--body={body}"
+            elif body is not None:
+                out.append(arg)
+                arg = body
         out.append(arg)
     return out
 

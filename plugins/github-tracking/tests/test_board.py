@@ -1042,7 +1042,7 @@ class Update(BoardTest):
     def test_takes_a_body_that_starts_with_a_dash(self):
         # The skill passes --body and its text as two arguments, and argparse reads a second one
         # that starts with - and has no space as an option.
-        for body in ("-x", "---\nDone", "--"):
+        for body in ("-x", "---\nDone", "--\nDone"):
             with self.subTest(body=body):
                 fake = self.use(FakeGh())
                 code, _, err = self.run_main("update", "on-track", "--body", body)
@@ -1054,6 +1054,25 @@ class Update(BoardTest):
         code, _, err = self.run_main("file", "t", "--body", "-x")
         self.assertEqual(code, 0, err)
         self.assertEqual(fake.filed[0]["body"], "-x")
+
+    def test_a_body_of_only_dashes_is_refused_without_a_traceback(self):
+        # argparse on some 3.11 releases turns --body=-- into [] rather than "--".
+        fake = self.use(FakeGh())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+            board.main(["update", "on-track", "--body", "--"])
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("--body", err.getvalue())
+        self.assertEqual(fake.mutations("createProjectV2StatusUpdate"), [])
+
+    def test_a_body_after_a_double_dash_is_left_as_it_is(self):
+        # After --, argparse takes every argument as positional, so --body there isn't one.
+        fake = self.use(FakeGh())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+            board.main(["file", "--body", "text", "--", "--body", "foo"])
+        self.assertEqual(stop.exception.code, 2)
+        self.assertEqual(fake.filed, [])
 
     def test_refuses_an_empty_body(self):
         fake = self.use(FakeGh())
