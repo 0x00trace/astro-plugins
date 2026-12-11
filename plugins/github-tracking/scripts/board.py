@@ -28,6 +28,8 @@ PRIORITIES = (
     ("P2", "GRAY", "Low value for now"),
 )
 URL = re.compile(r"https://github\.com/([^/]+)/([^/]+)/(?:issues|pull)/(\d+)")
+# An issue or PR as show names one from a repo other than the board's.
+NAMED = re.compile(r"([^/\s#]+)/([^/\s#]+)#(\d+)")
 # The REST version that can create a project's views.
 API_VERSION = "2026-03-10"
 # The views `views` gives a board. Each shows issues only, as an issue's PR shows in its Linked
@@ -223,21 +225,41 @@ def board(repo: str, number: int | None) -> dict:
     return b
 
 
-def repo_of(repo: str, ref: str) -> str:
-    """The repo an issue or PR given by number or URL is in."""
-    match = URL.fullmatch(ref.strip())
-    return f"{match[1]}/{match[2]}" if match else repo
+def named(repo: str, where: str, number: int) -> str:
+    """An issue or PR as show names it: #N in repo, the board's, and OWNER/NAME#N in another."""
+    return f"#{number}" if where.casefold() == repo.casefold() else f"{where}#{number}"
 
 
-def content(repo: str, ref: str) -> tuple[str, str, int]:
-    """The node id, kind and number of an issue or PR given by its number or URL."""
-    match = URL.fullmatch(ref.strip())
+def parse(repo: str, ref: str) -> tuple[str, str, int]:
+    """The owner, name and number of an issue or PR given by its number, which is repo's, as
+    OWNER/NAME#N, or by its URL."""
+    ref = ref.strip()
+    match = URL.fullmatch(ref) or NAMED.fullmatch(ref)
     if match:
-        owner, name, number = match[1], match[2], int(match[3])
-    elif ref.lstrip("#").isdigit():
-        (owner, name), number = repo.split("/"), int(ref.lstrip("#"))
-    else:
-        raise Fail(f"{ref} is neither an issue or PR number nor its URL")
+        return match[1], match[2], int(match[3])
+    if ref.lstrip("#").isdigit():
+        owner, name = repo.split("/")
+        return owner, name, int(ref.lstrip("#"))
+    raise Fail(
+        f"{ref} is neither an issue or PR number nor its URL: give 12, #12, OWNER/NAME#12 "
+        "or https://github.com/OWNER/NAME/issues/12"
+    )
+
+
+def repo_of(repo: str, ref: str) -> str:
+    """The repo an issue or PR given by number, OWNER/NAME#N or URL is in. A bad ref is
+    repo's, and content says why it's bad."""
+    try:
+        owner, name, _ = parse(repo, ref)
+    except Fail:
+        return repo
+    return f"{owner}/{name}"
+
+
+def content(repo: str, ref: str) -> tuple[str, str, str]:
+    """The node id and kind of an issue or PR given by its number, OWNER/NAME#N or URL, and its
+    name as show gives it."""
+    owner, name, number = parse(repo, ref)
     found = graphql(
         """query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){
         issueOrPullRequest(number:$number){__typename ... on Issue{id} ... on PullRequest{id}}}}""",
@@ -247,7 +269,7 @@ def content(repo: str, ref: str) -> tuple[str, str, int]:
     )["repository"]["issueOrPullRequest"]
     if not found:
         raise Fail(f"{owner}/{name} has no issue or PR #{number}")
-    return found["id"], found["__typename"], number
+    return found["id"], found["__typename"], named(repo, f"{owner}/{name}", number)
 
 
 def at_done(status: str | None) -> bool:
@@ -301,15 +323,16 @@ def status_option(b: dict, status: str) -> dict:
     return option
 
 
-def set_status(b: dict, node: str, number: int, option: dict, said: list[str]) -> None:
+def set_status(b: dict, node: str, ref: str, option: dict, said: list[str]) -> None:
+    """ref: the item's name, as content gives it."""
     place(
         b["id"],
         node,
         b["field"]["id"],
         option["id"],
         said,
-        f"#{number} is on {b['title']}, but its status may not be {option['name']}",
-        f"#{number} is {option['name']} on {b['title']}",
+        f"{ref} is on {b['title']}, but its status may not be {option['name']}",
+        f"{ref} is {option['name']} on {b['title']}",
     )
 
 
@@ -326,9 +349,9 @@ def move(
     b = board(repo, project)
     option = status_option(b, status)
     # By node id, so an item given twice, by number and by URL, moves once.
-    found = {node: number for node, _, number in (content(repo, r) for r in refs)}
-    for node, number in found.items():
-        set_status(b, node, number, option, said)
+    found = {node: ref for node, _, ref in (content(repo, r) for r in refs)}
+    for node, ref in found.items():
+        set_status(b, node, ref, option, said)
     return said
 
 
@@ -416,13 +439,13 @@ def priority_for(b: dict, level: str) -> dict | None:
 def set_priority(
     b: dict,
     node: str,
-    number: int,
+    ref: str,
     field: dict | None,
     level: str,
     said: list[str],
 ) -> None:
     """Set an item's priority, giving the board a Priority field with PRIORITIES if it has none
-    (field None, from priority_for)."""
+    (field None, from priority_for). ref: the item's name, as content gives it."""
     if not field:
         field = add_priority_field(b, said)
     option = pick(field["options"], level)
@@ -437,8 +460,8 @@ def set_priority(
         field["id"],
         option["id"],
         said,
-        f"#{number} is on {b['title']}, but its priority may not be {option['name']}",
-        f"#{number} is {option['name']} on {b['title']}",
+        f"{ref} is on {b['title']}, but its priority may not be {option['name']}",
+        f"{ref} is {option['name']} on {b['title']}",
     )
 
 
@@ -450,9 +473,9 @@ def priority(
     b = board(repo, project)
     field = priority_for(b, level)
     # Find the item before making the field, so a bad one leaves the board as it was.
-    node, _, number = content(repo, ref)
+    node, _, name = content(repo, ref)
     said = [] if said is None else said
-    set_priority(b, node, number, field, level, said)
+    set_priority(b, node, name, field, level, said)
     return said
 
 
@@ -549,9 +572,9 @@ def file_issue(
             f"as you can't label issues in {repo}"
         )
     try:
-        set_status(b, made["node_id"], number, option, said)
+        set_status(b, made["node_id"], f"#{number}", option, said)
         if level:
-            set_priority(b, made["node_id"], number, field, level, said)
+            set_priority(b, made["node_id"], f"#{number}", field, level, said)
     except Fail as failed:
         finish = f"board.py move {number} {shlex.quote(option['name'])}{again}"
         if level:
@@ -573,16 +596,16 @@ def sub(
     repo: str, parent: str, children: list[str], said: list[str] | None = None
 ) -> list[str]:
     """Make children sub-issues of parent. said, when given, gets each link as it's made, as in views."""
-    parent_id, kind, parent_number = content(repo, parent)
+    parent_id, kind, parent_name = content(repo, parent)
     if kind != "Issue":
-        raise Fail(f"#{parent_number} is a pull request; only an issue has sub-issues")
+        raise Fail(f"{parent_name} is a pull request; only an issue has sub-issues")
     # Check every child before linking any, so a bad one leaves nothing linked.
     found = [content(repo, child) for child in children]
-    for _, kind, number in found:
+    for _, kind, name in found:
         if kind != "Issue":
-            raise Fail(f"#{number} is a pull request; only an issue can be a sub-issue")
+            raise Fail(f"{name} is a pull request; only an issue can be a sub-issue")
     said = [] if said is None else said
-    for child_id, _, number in found:
+    for child_id, _, name in found:
         change(
             lambda c=child_id: graphql(
                 "mutation($p:ID!,$c:ID!){addSubIssue(input:{issueId:$p,subIssueId:$c}){issue{id}}}",
@@ -591,7 +614,7 @@ def sub(
             ),
             lambda c=child_id: parent_of(c) == parent_id,
         )
-        said.append(f"#{number} is a sub-issue of #{parent_number}")
+        said.append(f"{name} is a sub-issue of {parent_name}")
     return said
 
 
@@ -886,10 +909,10 @@ ITEMS = (
   items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
     status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
     fieldValues(first:100){nodes{... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2FieldCommon{name}}}}}
-    content{__typename ... on Issue{number title state
+    content{__typename ... on Issue{number title state repository{nameWithOwner}
       closedByPullRequestsReferences(first:100,includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}}
       timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}
-    ... on PullRequest{number title state} ... on DraftIssue{title}}}}}}}"""
+    ... on PullRequest{number title state repository{nameWithOwner}} ... on DraftIssue{title}}}}}}}"""
 )
 
 
@@ -913,12 +936,7 @@ def merged_prs(repo: str, issue: dict) -> list[str]:
     ):
         # GitHub gives each time as UTC in one format, so the strings sort as the times do.
         if pr["mergedAt"] and pr["mergedAt"] > reopened:
-            where = pr["repository"]["nameWithOwner"]
-            prs.append(
-                f"#{pr['number']}"
-                if where.casefold() == repo.casefold()
-                else f"{where}#{pr['number']}"
-            )
+            prs.append(named(repo, pr["repository"]["nameWithOwner"], pr["number"]))
     return prs
 
 
@@ -1031,7 +1049,9 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
             if levels
             else None
         )
-        ref = f"#{c['number']}" if "number" in c else "(draft)"
+        # By its repo when it's in another than the board's, as move and gh take it.
+        where = (c.get("repository") or {}).get("nameWithOwner") or repo
+        ref = named(repo, where, c["number"]) if "number" in c else "(draft)"
         label = " ".join(
             x for x in (ref, level and f"[{level}]", c.get("title", "?")) if x
         )
@@ -1153,7 +1173,12 @@ def main(argv: list[str] | None = None) -> int:
         parents=[options, writes],
         help="put issues or PRs on the board, at a status",
     )
-    m.add_argument("items", nargs="+", metavar="item", help="each one's number or URL")
+    m.add_argument(
+        "items",
+        nargs="+",
+        metavar="item",
+        help="each one's number, OWNER/NAME#N or URL",
+    )
     m.add_argument(
         "status",
         help="one of the board's statuses, such as Todo, 'In Progress' or Done",
@@ -1163,15 +1188,17 @@ def main(argv: list[str] | None = None) -> int:
         parents=[options, writes],
         help="make issues sub-issues of a parent issue",
     )
-    s.add_argument("parent", help="the parent's number or URL")
-    s.add_argument("children", nargs="+", help="each sub-issue's number or URL")
+    s.add_argument("parent", help="the parent's number, OWNER/NAME#N or URL")
+    s.add_argument(
+        "children", nargs="+", help="each sub-issue's number, OWNER/NAME#N or URL"
+    )
     pr = commands.add_parser(
         "priority",
         parents=[options, writes],
         help="put an issue or PR on the board, at a priority; a board with no Priority "
         "field gets one with " + ", ".join(p[0] for p in PRIORITIES),
     )
-    pr.add_argument("item", help="its number or URL")
+    pr.add_argument("item", help="its number, OWNER/NAME#N or URL")
     pr.add_argument("priority", help="one of the board's priorities, such as P1")
     u = commands.add_parser(
         "update", parents=[options, writes], help="post a status update on the board"

@@ -66,12 +66,16 @@ def item(
     field="Priority",
     linked=(),
     reopened=None,
+    repo=None,
 ):
     """linked: the PRs linked to close an issue, as (number, mergedAt) or (number, mergedAt,
-    repo), with None for one not merged. reopened: when the issue was last reopened."""
+    repo), with None for one not merged. reopened: when the issue was last reopened. repo: the
+    repo an issue or PR is in, when it matters."""
     content = {"__typename": kind, "title": title}
     if number is not None:
         content |= {"number": number, "state": state}
+    if repo:
+        content["repository"] = {"nameWithOwner": repo}
     if kind == "Issue" and number is not None:
         content |= {
             "closedByPullRequestsReferences": {
@@ -621,6 +625,28 @@ class Move(BoardTest):
         self.assertEqual(
             fake.mutations("addProjectV2ItemById"), [{"p": "PVT20", "c": "PR9"}]
         )
+
+    def test_an_item_from_another_repo_as_show_names_it(self):
+        fake = self.use(
+            FakeGh(contents={41: ("I41", "Issue"), 9: ("PR9", "PullRequest")})
+        )
+        code, out, err = self.run_main(
+            "move", "o/other#41", "https://github.com/x/y/pull/9", "Done"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out, "o/other#41 is Done on Printborn\nx/y#9 is Done on Printborn\n"
+        )
+        lookup = next(c for c in fake.calls if "issueOrPullRequest" in c[3])
+        for part in ("owner=o", "name=other", "number=41"):
+            self.assertIn(part, lookup)
+        code, out, err = self.run_main("priority", "o/other#41", "P1")
+        self.assertEqual(
+            (code, out.splitlines()[-1]), (0, "o/other#41 is P1 on Printborn"), err
+        )
+        # The board's own repo, named so, is #N.
+        code, out, err = self.run_main("move", "o/r#41", "Todo")
+        self.assertEqual((code, out), (0, "#41 is Todo on Printborn\n"), err)
 
     def test_an_unknown_status_names_the_board_s_and_changes_nothing(self):
         fake = self.use(FakeGh())
@@ -1318,6 +1344,58 @@ class Show(BoardTest):
             ],
         )
 
+    def test_names_an_item_from_another_repo_by_its_repo(self):
+        # A board can hold issues and PRs from other repos, and their numbers name other items
+        # in the board's repo, which move N and gh issue close N act on.
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item("Todo", 41, "here", repo="o/r"),
+                        item("Todo", 41, "there", repo="o/other"),
+                        item("Todo", 42, "a PR there", kind="PullRequest", repo="x/y"),
+                        item("Todo", 43, "here in another case", repo="O/R"),
+                        item(
+                            "In Progress",
+                            45,
+                            "shipped there",
+                            repo="o/other",
+                            linked=[(5, "2026-12-01T10:00:00Z", "o/other")],
+                        ),
+                        item("Done", 44, "open there", repo="o/other"),
+                    ]
+                ],
+            )
+        )
+        self.assertEqual(
+            board.show("o/r", None).splitlines()[1:],
+            [
+                "Open milestones: none",
+                "Todo:",
+                "  #41 here",
+                "  o/other#41 there",
+                "  x/y#42 a PR there",
+                "  #43 here in another case",
+                "In Progress:",
+                "  o/other#45 shipped there (PR o/other#5 merged)",
+                "Done:",
+                "  o/other#44 open there (open)",
+                "No status update yet",
+            ],
+        )
+
+    def test_asks_each_issue_and_pr_for_its_repo(self):
+        fake = self.use(FakeGh())
+        board.show("o/r", None)
+        query = fake.query("items(")
+        self.assertRegex(
+            query, r"\.\.\. on Issue\{number title state repository\{nameWithOwner\}"
+        )
+        self.assertRegex(
+            query,
+            r"\.\.\. on PullRequest\{number title state repository\{nameWithOwner\}\}",
+        )
+
     def test_a_linked_pr_or_event_github_gives_as_null_is_skipped(self):
         shipped = item(
             "In Progress", 41, "shipped", linked=[(51, "2026-12-01T10:00:00Z")]
@@ -1683,6 +1761,13 @@ class NotYours(BoardTest):
         code, _, err = self.run_main(
             "sub", "https://github.com/x/y/issues/7", "https://github.com/x/y/issues/8"
         )
+        self.assertEqual(code, 1)
+        self.assertIn("x/y belongs to o, and your permission on it is triage", err)
+        self.assertEqual(fake.mutations("addSubIssue"), [])
+
+    def test_sub_checks_the_repo_of_a_parent_named_as_show_names_it(self):
+        fake = self.use(FakeGh(permission={"x/y": "TRIAGE"}))
+        code, _, err = self.run_main("sub", "x/y#7", "x/y#8")
         self.assertEqual(code, 1)
         self.assertIn("x/y belongs to o, and your permission on it is triage", err)
         self.assertEqual(fake.mutations("addSubIssue"), [])

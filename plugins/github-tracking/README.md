@@ -103,7 +103,7 @@ Both need `gh` signed in with the `project` scope (`gh auth refresh -s project`)
 ```
 board.py show                                        # where the board stands
 board.py file "TITLE" FILE --label fix --priority P1 # file an issue, its body from FILE or - for stdin, onto the board at Todo
-board.py move 12 "In Progress"                       # an issue or PR by number or URL, added to the board if it isn't there
+board.py move 12 "In Progress"                       # an issue or PR by number, OWNER/NAME#N or URL, added to the board if it isn't there
 board.py move 31 40 Todo                             # several at once
 board.py priority 12 P1                              # its priority
 board.py sub 10 11 12                                # 11 and 12 become sub-issues of 10
@@ -113,9 +113,9 @@ board.py views                                       # the board's views of its 
 
 | Command | What it does |
 | --- | --- |
-| `show` | Prints the board's URL, its open milestones with how many of their issues are closed, the options of its Priority field, each status's items that aren't done in priority order with each one's priority, the repo's open issues that aren't on the board, and the latest status update. It marks what's out of step: `(closed)` or `(merged)` after an item that isn't at Done, `(open)` after an open item at Done, `(PR #N merged)` after an open issue at In Progress whose linked PR merged since it was last opened, and the lines `Not on the board:`, `Workflows off:`, `Views missing:` and `Views to update:`. |
+| `show` | Prints the board's URL, its open milestones with how many of their issues are closed, the options of its Priority field, each status's items that aren't done in priority order with each one's priority, the repo's open issues that aren't on the board, and the latest status update. It names an item from a repo other than the board's by its repo, as in `o/other#41`, which `move`, `priority` and `sub` take too. It marks what's out of step: `(closed)` or `(merged)` after an item that isn't at Done, `(open)` after an open item at Done, `(PR #N merged)` after an open issue at In Progress whose linked PR merged since it was last opened, and the lines `Not on the board:`, `Workflows off:`, `Views missing:` and `Views to update:`. |
 | `file TITLE FILE` | Files an issue with its body from FILE, or from stdin for `-`, and puts it on the board at Todo. `--label NAME` gives it a label, matched in any case and made if the repo lacks it: give `--label` again, or separate names with commas, for more than one. `--priority P1` sets its priority, giving a board with no Priority field one with P0, P1 and P2. `--status` puts it at another status than Todo. It refuses an empty title or body, and checks the board, the status and the priority before it makes anything. A label it made stays if GitHub then refuses the issue. If it stops after filing the issue, it says so with the `move` and `priority` commands that finish it, so the issue isn't filed twice. |
-| `move ITEM... STATUS` | Puts each issue or PR, by number or URL, on the board at the status, matched in any case. It finds every item before it moves any, so a number that isn't an issue or PR moves none. |
+| `move ITEM... STATUS` | Puts each issue or PR, by number, `OWNER/NAME#N` or URL, on the board at the status, matched in any case. It finds every item before it moves any, so a number that isn't an issue or PR moves none. |
 | `priority ITEM PRIORITY` | Sets an issue's or PR's priority, matched in any case, adding it to the board first. A board with no Priority field gets one with P0, P1 and P2. |
 | `sub PARENT ISSUE...` | Makes each issue a sub-issue of the parent. Only issues have sub-issues, not PRs. |
 | `update STATUS FILE` | Posts a status update on the board: `on-track`, `at-risk`, `off-track`, `complete` or `inactive`, with its body from FILE, or from stdin for `-`. |

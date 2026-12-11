@@ -291,6 +291,12 @@ class GitHub:
             "items": [
                 {
                     "number": (i["content"] or {}).get("number"),
+                    # A board can hold items from other repos, whose numbers name other
+                    # issues here.
+                    "repo": ((i["content"] or {}).get("repository") or {}).get(
+                        "nameWithOwner"
+                    )
+                    or self.repo,
                     "state": (i["content"] or {}).get("state"),
                     "status": (i["status"] or {}).get("name"),
                 }
@@ -427,8 +433,9 @@ class GitHub:
             lambda: blocker in blockers(issue),
         )
 
-    def move(self, number: int, status: str) -> None:
-        gb.move(self.repo, self.project, [str(number)], status)
+    def move(self, ref: str, status: str) -> None:
+        """ref: an issue or PR as board.py takes it, such as #12 or OWNER/NAME#12."""
+        gb.move(self.repo, self.project, [ref], status)
 
 
 # ---------------------------------------------------------------- text
@@ -676,12 +683,17 @@ def add_views(gh: GitHub) -> None:
             print(f"   {line}")
 
 
+def ours(gh: GitHub, items: list[dict]) -> set[int]:
+    """The numbers of the board's items that are in the repo, as board_state gives them."""
+    return {i["number"] for i in items if i["repo"].casefold() == gh.repo.casefold()}
+
+
 def plan_board(p: Plan) -> None:
     gh = p.gh
     p.board = gh.board()
     if p.board:
         state = gh.board_state(p.board)
-        p.on_board = {i["number"] for i in state["items"]}
+        p.on_board = ours(gh, state["items"])
         p.found.append(
             f"board {p.board['number']} ({p.board['title']}) is linked to {gh.repo}"
         )
@@ -707,11 +719,12 @@ def plan_board(p: Plan) -> None:
             if i["state"] in ("CLOSED", "MERGED") and not gb.at_done(i["status"])
         ]
         if stale:
-            numbers = ", ".join(f"#{i['number']}" for i in stale)
+            refs = [gb.named(gh.repo, i["repo"], i["number"]) for i in stale]
+            numbers = ", ".join(refs)
 
             def done():
-                for i in stale:
-                    gh.move(i["number"], "Done")
+                for ref in refs:
+                    gh.move(ref, "Done")
 
             p.do(f"move {len(stale)} closed issues and PRs to Done: {numbers}", done)
         if state["workflows_off"]:
@@ -910,7 +923,7 @@ def plan_issues(p: Plan, issues: list[dict]) -> None:
 
         def board_them():
             # Checked again now, as a board linked by this run may hold some already.
-            have = {i["number"] for i in gh.board_state(p.board)["items"]}
+            have = ours(gh, gh.board_state(p.board)["items"])
             for item in off_board:
                 if marked[item.id]["number"] not in have:
                     gh.add_to_board(p.board, marked[item.id]["id"], STATUS[item.status])

@@ -16,7 +16,7 @@ A repo's work on GitHub is its issues, its milestones, and a Projects board link
 ```
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show                    # where the board stands
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py file "TITLE" FILE --label fix --priority P1   # file an issue, its body from FILE or - for stdin, onto the board at Todo
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 12 "In Progress"   # an issue or PR, by number or URL
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 12 "In Progress"   # an issue or PR, by number, OWNER/NAME#N or URL
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 31 40 Todo         # several at once
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py priority 12 P1         # its priority; a board with no Priority field gets one with P0, P1 and P2
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13         # 11, 12 and 13 become sub-issues of 10
@@ -81,7 +81,7 @@ Branches, commits, merges and status updates follow the user's own rules and the
 
 ## Saying where things stand
 
-`board.py show` prints the board's URL, its open milestones with how many of their issues are closed, the options of its Priority field when it has any, every item that isn't done grouped by status, the repo's open issues that aren't on the board, and the latest status update. On a board with a Priority field, each item shows its priority, as in `#25 [P0] title`, and each status lists its items in the order of the Priority field's options (P0, P1, P2 on the field `board.py priority` makes), then those with no priority, then closed items not yet at Done, so the first item in Todo is the issue to start next. Answer from it, with `gh pr list` and git, rather than opening issues one by one.
+`board.py show` prints the board's URL, its open milestones with how many of their issues are closed, the options of its Priority field when it has any, every item that isn't done grouped by status, the repo's open issues that aren't on the board, and the latest status update. On a board with a Priority field, each item shows its priority, as in `#25 [P0] title`, and each status lists its items in the order of the Priority field's options (P0, P1, P2 on the field `board.py priority` makes), then those with no priority, then closed items not yet at Done, so the first item in Todo is the issue to start next. An item from a repo other than the board's is named by its repo, as in `o/other#41`: give it so to `move`, `priority` and `sub`, and add `--repo o/other` to a `gh` command for it, as in `gh issue close 41 --repo o/other`. Answer from it, with `gh pr list` and git, rather than opening issues one by one.
 
 `show` also marks what's out of step:
 

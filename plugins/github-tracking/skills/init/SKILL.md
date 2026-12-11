@@ -15,7 +15,7 @@ It makes no labels or milestones. The track skill makes an issue's label when th
 ```
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show                    # where the board stands, or that the repo has none
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py views                   # give the board a Priority field and its views
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 31 40 Todo         # issues or PRs, by number or URL
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 31 40 Todo         # issues or PRs, by number, OWNER/NAME#N or URL
 ```
 
 If gh says it lacks the `project` scope, ask the user to run `! gh auth refresh -s project`.
