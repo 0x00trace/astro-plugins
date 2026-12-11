@@ -2245,6 +2245,28 @@ class Views(BoardTest):
         self.assertIn("so it wasn't asked again", err)
         self.assertIn("Run board.py views again", err)
 
+    def test_in_review_lost_and_its_field_gone_still_says_to_run_views_again(self):
+        fake = FakeGh(
+            boards=[project(field=OLD_STATUS)],
+            priority=PRIORITIES,
+            lost=("updateProjectV2Field",),
+        )
+
+        def gh(*args, input=None, once=False):
+            # The field is gone when it's read back, as GitHub gives a node it can't find.
+            if (
+                fake.calls
+                and "--input" in fake.calls[-1]
+                and "color description" in str(args)
+            ):
+                return json.dumps({"data": {"node": None}})
+            return fake(*args, input=input, once=once)
+
+        self.through_gh(gh)
+        code, out, err = self.run_main("views")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("Run board.py views again", err)
+
     def test_puts_in_review_before_done_or_last_on_a_board_with_other_statuses(self):
         for names, said, at in (
             (["Backlog", "Done"], "between Backlog and Done", 1),
@@ -2297,8 +2319,9 @@ class Views(BoardTest):
             out,
             [
                 (
-                    "Added Open work again, with the issues closed in the last two weeks"
-                    f" in its Done column: {url}/2"
+                    "Added Open work again, with the issues closed in the last two weeks,"
+                    " but for those closed as not planned, in its Done column:"
+                    f" {url}/2"
                 ),
                 f"Added Milestones again, to keep it after Open work: {url}/3",
                 f"Added Recently done again, to keep it after Milestones: {url}/4",
@@ -2323,8 +2346,8 @@ class Views(BoardTest):
         self.assertEqual(
             out[0],
             "Added Open work again, with each issue's priority, P0 first and the issues"
-            " closed in the last two weeks in its Done column:"
-            " https://github.com/users/o/projects/20/views/2",
+            " closed in the last two weeks, but for those closed as not planned, in its Done"
+            " column: https://github.com/users/o/projects/20/views/2",
         )
 
     def test_a_field_the_board_lacks_is_left_out(self):

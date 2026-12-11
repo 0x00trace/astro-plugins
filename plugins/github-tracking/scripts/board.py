@@ -51,7 +51,8 @@ VIEWS = (
         "layout": "board",
         "filter": 'is:issue -closed:<=@today-14d -reason:"not planned"',
         "was": {
-            "is:issue is:open": "the issues closed in the last two weeks in its Done column"
+            "is:issue is:open": "the issues closed in the last two weeks, but for those closed as"
+            " not planned, in its Done column"
         },
         "vertical_group_by": "Status",
         "fields": (
@@ -847,7 +848,9 @@ def add_in_review(b: dict, said: list[str]) -> None:
         # GitHub may have made it before the error. If the field can't be read to see, the
         # error stands, so main says to run views again.
         try:
-            there = graphql(STATUS_OPTIONS, f=b["field"]["id"])["node"]["options"]
+            there = (graphql(STATUS_OPTIONS, f=b["field"]["id"])["node"] or {}).get(
+                "options"
+            ) or []
         except Fail:
             there = []
         if not pick(there, name):
