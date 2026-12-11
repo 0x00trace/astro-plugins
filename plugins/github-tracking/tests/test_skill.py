@@ -237,7 +237,7 @@ class TrackTest(unittest.TestCase):
             "`at-risk`",
             "`off-track`",
             # Only in the user's own repos, and not when told not to.
-            "In a repo that isn't the user's, post one only when the user asks",
+            "In a repo that isn't the user's, post none: `board.py update` refuses one there",
             "CLAUDE.md",
         ):
             self.assertIn(said, flat)
@@ -293,7 +293,8 @@ class TrackTest(unittest.TestCase):
         at = self.body.index("Add `--not-mine`")
         refusing = self.body[at : self.body.index("\n", at)]
         self.assertNotIn("`file`, `move`", refusing)
-        self.assertIn("`file` refuses one even with it", refusing)
+        self.assertNotIn("`sub`, `update`", refusing)
+        self.assertIn("`file` and `update` refuse one even with it", refusing)
 
     def test_every_update_status_it_names_is_one_board_py_takes(self):
         named = set(

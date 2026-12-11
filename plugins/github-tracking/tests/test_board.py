@@ -3,6 +3,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1121,6 +1122,46 @@ class BodyFile(BoardTest):
             ["On track.", "Still."],
         )
 
+    def test_refuses_a_path_through_a_link_loop_and_a_linked_folder(self):
+        # Python 3.11's realpath stops at the loop and normalizes loop/.. away, reading
+        # FOLDER/loop/../out/x as FOLDER/out/x, and opening that follows out.
+        secret = self.outside()
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "loop").symlink_to("loop")
+            (Path(folder) / "out").symlink_to(Path(secret).parent)
+            fake = self.use(FakeGh())
+            code, _, err = self.run_main(
+                "update", "on-track", f"{folder}/loop/../out/{Path(secret).name}"
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("isn't in the temp folder", err)
+        self.assertEqual(self.posted(fake), ([], []))
+
+    def test_refuses_a_folder_swapped_for_a_link_after_the_check(self):
+        secret = self.outside()
+        real_open, swapped = os.open, []
+        with tempfile.TemporaryDirectory() as folder:
+            inside = Path(folder) / "x"
+            inside.mkdir()
+            (inside / Path(secret).name).write_text("A decoy.\n")
+
+            def swap_then_open(path, flags, *rest, **kw):
+                if not swapped:
+                    swapped.append(path)
+                    shutil.rmtree(inside)
+                    inside.symlink_to(Path(secret).parent)
+                return real_open(path, flags, *rest, **kw)
+
+            fake = self.use(FakeGh())
+            with mock.patch.object(board.os, "open", swap_then_open):
+                code, _, err = self.run_main(
+                    "update", "on-track", str(inside / Path(secret).name)
+                )
+        self.assertTrue(swapped)
+        self.assertEqual(code, 1)
+        self.assertIn("isn't in the temp folder", err)
+        self.assertEqual(self.posted(fake), ([], []))
+
     @unittest.skipUnless(os.path.isdir("/tmp"), "no /tmp")
     def test_takes_a_file_in_tmp_when_the_system_s_temp_folder_is_elsewhere(self):
         # On macOS, $TMPDIR is a folder under /var/folders, while Claude Code's scratchpad is in
@@ -2084,7 +2125,6 @@ class NotYours(BoardTest):
         ["move", "7", "Done"],
         ["sub", "7", "8"],
         ["priority", "7", "P1"],
-        ["update", "on-track", "-"],
         ["views"],
         ["close-milestone", "v1"],
     )
@@ -2103,6 +2143,25 @@ class NotYours(BoardTest):
                 self.assertIn("doesn't file issues there, even with --not-mine", err)
                 self.assertIn("gh issue create", err)
                 self.assertEqual((fake.filed, fake.made_labels), ([], []))
+
+    def test_update_refuses_it_even_with_not_mine(self):
+        # update posts a body's text on the board, and --not-mine is a flag Claude adds itself, so
+        # it posts only on the user's own boards.
+        for argv in (
+            ["update", "on-track", "-"],
+            ["update", "on-track", "-", "--not-mine"],
+        ):
+            with self.subTest(argv=argv):
+                fake = self.use(FakeGh(permission="TRIAGE"))
+                code, _, err = self.run_main(*argv, stdin="a secret")
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    "o/r belongs to o, and your permission on it is triage", err
+                )
+                self.assertIn(
+                    "doesn't post status updates there, even with --not-mine", err
+                )
+                self.assertEqual(fake.mutations("createProjectV2StatusUpdate"), [])
 
     def test_show_says_whose_it_is_and_leaves_its_settings_to_its_owner(self):
         self.use(

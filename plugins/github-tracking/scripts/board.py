@@ -1347,9 +1347,14 @@ def read_body(path: str) -> str:
         return sys.stdin.read()
     real = os.path.realpath(path)
     check_folder(path, real)
-    # O_NOFOLLOW: a link swapped in after realpath read the path isn't followed.
+    # O_NOFOLLOW: a link swapped in for the file after realpath isn't followed. The file opened
+    # is checked again where it really is, as real can name another file: a folder on the way
+    # swapped for a link meanwhile, or a link loop, which Python 3.11's realpath stops at, so
+    # FOLDER/loop/../out/x reads as FOLDER/out/x, which opening follows through out.
     fd = os.open(real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     with open(fd) as file:
+        there = opened_path(fd) or os.path.realpath(real, strict=True)
+        check_folder(path, os.path.realpath(there))
         check_owner(path, fd)
         return file.read()
 
@@ -1477,13 +1482,19 @@ def main(argv: list[str] | None = None) -> int:
                 {repo_of(repo, ref) for ref in (args.parent, *args.children)}
             )
         theirs = next(filter(None, map(not_mine, changed)), None)
-        # file posts a body as an issue, which anyone can open in a public repo, so it files
-        # only in the user's own repos, given --not-mine or not.
+        # file and update post a body's text, and --not-mine is a flag Claude adds itself, so
+        # they post only in the user's own repos and on their boards. Anyone can open an issue in
+        # a public repo, and a board's owner can give the user a say on it.
         if theirs and args.command == "file":
             raise Fail(
                 f"{theirs}, so board.py doesn't file issues there, even with --not-mine. "
                 "File one by the repo's own process with gh issue create, which the skills "
                 "don't pre-approve, so the user sees it first"
+            )
+        if theirs and args.command == "update":
+            raise Fail(
+                f"{theirs}, so board.py doesn't post status updates there, even with "
+                "--not-mine. The user can post one on the board's page"
             )
         if theirs and args.command != "show" and not args.not_mine:
             raise Fail(

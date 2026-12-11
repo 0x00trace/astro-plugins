@@ -62,7 +62,7 @@ The plugin keeps your rules to your own repos: ones you're an admin of that aren
 
 - `show` starts with `Not yours:` and says why. It leaves out the board's workflows and views, and the repo's open issues that aren't on the board, since those are its maintainers' choice. `show --not-mine` lists them as it does on your own repos, which `/github-tracking:init` uses when you still want that repo's board set up.
 - The track skill follows the repo's own process for issues and its board, and changes nothing on GitHub you didn't ask for: no issue for each change, no labels, no moves, and no offer to set up a board. An issue you ask for there is filed with `gh issue create` by the repo's issue forms, and left off the board unless you ask for that too.
-- `move`, `priority`, `sub`, `update`, `views` and `close-milestone` refuse to change the repo unless they're given `--not-mine`, which Claude adds only when you asked for that change. `file` refuses it even then: an issue you ask for there goes by `gh issue create`, which the skill doesn't pre-approve.
+- `move`, `priority`, `sub`, `views` and `close-milestone` refuse to change the repo unless they're given `--not-mine`, which Claude adds only when you asked for that change. `file` and `update` refuse it even then, as they post text: an issue you ask for there goes by `gh issue create`, which the skill doesn't pre-approve, and you post a status update there on the board's page.
 
 In a clone of a fork that has an `upstream` remote, `gh` and so `board.py` work on the parent repo, where the issues and PRs go.
 
@@ -120,11 +120,11 @@ board.py close-milestone "v1"                        # close an open milestone b
 | `move ITEM... STATUS` | Puts each issue or PR, by number, `OWNER/NAME#N` or URL, on the board at the status, matched in any case. It finds every item before it moves any, so a number that isn't an issue or PR moves none. |
 | `priority ITEM PRIORITY` | Sets an issue's or PR's priority, matched in any case, adding it to the board first. A board with no Priority field gets one with P0, P1 and P2. |
 | `sub PARENT ISSUE...` | Makes each issue a sub-issue of the parent. Only issues have sub-issues, not PRs. |
-| `update STATUS FILE` | Posts a status update on the board: `on-track`, `at-risk`, `off-track`, `complete` or `inactive`, with its body from FILE in the temp folder, as for `file`, or from stdin for `-`. |
+| `update STATUS FILE` | Posts a status update on the board: `on-track`, `at-risk`, `off-track`, `complete` or `inactive`, with its body from FILE in the temp folder, as for `file`, or from stdin for `-`. It posts only on your own repos' boards, even with `--not-mine`. |
 | `views` | Gives the board a Priority field if it has none, and its views of open work, milestones and recently done issues, as [Views](#views) says. |
 | `close-milestone TITLE` | Closes the repo's open milestone with that title, matched in any case, once it's done: it has issues or PRs and none of them is open. It refuses one with open issues or PRs, and an empty one. |
 
-`--repo OWNER/NAME` works on another repo's board, and `--project NUMBER` picks one when a repo has several. Both go before or after the command. `--not-mine` lets `move`, `priority`, `sub`, `update`, `views` and `close-milestone` change a repo that isn't yours (`file` never files there), and has `show` list what's out of step on its board as on your own.
+`--repo OWNER/NAME` works on another repo's board, and `--project NUMBER` picks one when a repo has several. Both go before or after the command. `--not-mine` lets `move`, `priority`, `sub`, `views` and `close-milestone` change a repo that isn't yours (`file` and `update` never post there), and has `show` list what's out of step on its board as on your own.
 
 `board.py` tries a call again after GitHub's temporary errors. After a gateway error (HTTP 502, 503 or 504) it doesn't repeat a write that GitHub may have made, such as filing an issue or posting a status update, and says to look for it first. When a command stops partway, it prints what it changed before its error, such as the number and URL of an issue it filed.
 

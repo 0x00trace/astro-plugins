@@ -34,7 +34,7 @@ Run `show` first in a repo, before you act on the rules below: its first line sa
 
 - Follow the repo's own process for issues, labels, PRs and its board: its CONTRIBUTING, CLAUDE.md, issue forms and the way its maintainers use the board. The rules for issues below are the user's, for their own repos.
 - Change nothing on GitHub that the user didn't ask for: file no issue, make no label, move nothing on the board, and don't offer `/github-tracking:init`. How the board is set up, such as workflows that are off, is its maintainers' choice.
-- When the user asks for a change there, make only that change, by the repo's process. `/github-tracking:track file` files the issue by the repo's issue forms with `gh issue create`, and leaves putting it on the board to the maintainers, unless the user asks for that too. Add `--not-mine` to a `board.py` command the user asked for: without it, `move`, `priority`, `sub`, `update`, `views` and `close-milestone` refuse a repo that isn't the user's. `file` refuses one even with it, as the issue goes by `gh issue create`.
+- When the user asks for a change there, make only that change, by the repo's process. `/github-tracking:track file` files the issue by the repo's issue forms with `gh issue create`, and leaves putting it on the board to the maintainers, unless the user asks for that too. Add `--not-mine` to a `board.py` command the user asked for: without it, `move`, `priority`, `sub`, `views` and `close-milestone` refuse a repo that isn't the user's. `file` and `update` refuse one even with it, as they post text: the issue goes by `gh issue create`, and the user posts a status update there on the board's page.
 
 ## Run it with an argument
 
@@ -91,7 +91,7 @@ GitHub's search returns at most 1000, so when a list comes back with 1000, split
 
 When no one asked for the update, post nothing if all four come back empty, as another session may have posted since. After a merge, run `show`, `move` to Done each item it marks `(closed)` or `(merged)`, as the board's workflows can take a moment to move them, and run `show` again. Leave an open issue it marks `(PR #41 merged)` to the rule for that mark below. Then write the update from the lists and the last `show`: the PRs merged with the issues they closed, the PRs opened and the issues filed or closed otherwise, then what's in review, in progress and next. When no one gave its status, pick it from `show` and the work: `on-track` unless something puts what's next at risk, such as failing CI, a blocked issue or review findings still open, which is `at-risk`, or stops it, which is `off-track`. Say why in the body. Run the four lists again just before you post, and add what's new since you first ran them, moving to Done what a new merge left marked `(closed)` or `(merged)`: the next update starts at the time this one is posted.
 
-In a repo that isn't the user's, post one only when the user asks. When the user's CLAUDE.md or the repo's says not to post status updates unless asked, follow it.
+In a repo that isn't the user's, post none: `board.py update` refuses one there, and when the user asks for one, say they can post it on the board's page. When the user's CLAUDE.md or the repo's says not to post status updates unless asked, follow it.
 
 ## What GitHub does on its own, and what it doesn't
 
