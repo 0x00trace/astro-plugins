@@ -261,6 +261,8 @@ class FakeGh:
         self.workflows = list(workflows)
         self.updates = list(updates)
         self.milestones = list(milestones)
+        # The numbers of the milestones closed, by PATCH.
+        self.closed_milestones = []
         self.calls = []
 
     def board_fields(self):
@@ -356,6 +358,10 @@ class FakeGh:
                     "html_url": f"https://github.com/users/o/projects/20/views/{len(self.posted) + 1}"
                 }
             )
+        if args[:3] == ("api", "-X", "PATCH") and "/milestones/" in args[3]:
+            number = int(args[3].rsplit("/", 1)[1])
+            self.closed_milestones.append((number, args[4:]))
+            return json.dumps({"number": number, "state": "closed"})
         if args[0] == "api" and args[1] != "graphql":
             return json.dumps(self.milestones)
         query = args[3].removeprefix("query=")
@@ -996,6 +1002,24 @@ class Show(BoardTest):
             ],
         )
 
+    def test_marks_an_open_milestone_whose_issues_are_all_closed(self):
+        # GitHub leaves a milestone open after its last issue closes. One with no issues yet, or
+        # with open ones, isn't done.
+        self.use(
+            FakeGh(
+                milestones=[
+                    {"title": "v1", "open_issues": 0, "closed_issues": 4},
+                    {"title": "Slice 4", "open_issues": 3, "closed_issues": 1},
+                    {"title": "Empty", "open_issues": 0, "closed_issues": 0},
+                ]
+            )
+        )
+        self.assertEqual(
+            board.show("o/r", None).splitlines()[1],
+            "Open milestones: v1 (4 of 4 closed, done), Slice 4 (1 of 4 closed), "
+            "Empty (0 of 0 closed)",
+        )
+
     def test_asks_for_the_newest_status_update(self):
         # GitHub lists a board's status updates oldest first, so last:1 or an unordered first:1 gets the oldest.
         fake = self.use(FakeGh())
@@ -1429,6 +1453,91 @@ class Show(BoardTest):
         )
 
 
+def milestone(number, title, open_issues, closed_issues):
+    """An open milestone, as GitHub's REST API gives it."""
+    return {
+        "number": number,
+        "title": title,
+        "state": "open",
+        "open_issues": open_issues,
+        "closed_issues": closed_issues,
+        "html_url": f"https://github.com/o/r/milestone/{number}",
+    }
+
+
+class CloseMilestone(BoardTest):
+    MILESTONES = (
+        milestone(1, "v1", 0, 4),
+        milestone(2, "Slice 4", 3, 1),
+        milestone(3, "Empty", 0, 0),
+    )
+
+    def test_closes_an_open_milestone_by_its_title_in_any_case(self):
+        fake = self.use(FakeGh(milestones=self.MILESTONES))
+        code, out, err = self.run_main("close-milestone", "V1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out,
+            "Closed the milestone v1, whose 4 issues are all closed: "
+            "https://github.com/o/r/milestone/1\n",
+        )
+        self.assertEqual(fake.closed_milestones, [(1, ("-f", "state=closed"))])
+        self.assertIn(
+            ("api", "repos/o/r/milestones?state=open&per_page=100"), fake.calls
+        )
+
+    def test_an_empty_milestone_closes_too(self):
+        fake = self.use(FakeGh(milestones=self.MILESTONES))
+        code, out, err = self.run_main("close-milestone", "Empty")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out,
+            "Closed the milestone Empty, which has no issues: "
+            "https://github.com/o/r/milestone/3\n",
+        )
+        self.assertEqual([n for n, _ in fake.closed_milestones], [3])
+
+    def test_one_with_open_issues_stays_open(self):
+        fake = self.use(FakeGh(milestones=self.MILESTONES))
+        code, out, err = self.run_main("close-milestone", "Slice 4")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("the milestone Slice 4 has 3 open issues", err)
+        self.assertEqual(fake.closed_milestones, [])
+
+    def test_a_title_with_no_open_milestone_names_the_open_ones(self):
+        fake = self.use(FakeGh(milestones=self.MILESTONES))
+        code, out, err = self.run_main("close-milestone", "v9")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn(
+            "o/r has no open milestone titled 'v9'; it has v1, Slice 4, Empty", err
+        )
+        self.use(FakeGh())
+        _, _, err = self.run_main("close-milestone", "v9")
+        self.assertIn("o/r has no open milestone titled 'v9'; it has none", err)
+        self.assertEqual(fake.closed_milestones, [])
+
+    def test_the_exact_title_wins_over_one_in_another_case(self):
+        both = (milestone(1, "v1", 0, 1), milestone(2, "V1", 0, 2))
+        for title, closed in (("V1", 2), ("v1", 1)):
+            with self.subTest(title):
+                fake = self.use(FakeGh(milestones=both))
+                code, _, err = self.run_main("close-milestone", title)
+                self.assertEqual(code, 0, err)
+                self.assertEqual([n for n, _ in fake.closed_milestones], [closed])
+        fake = self.use(FakeGh(milestones=both))
+        code, _, err = self.run_main("close-milestone", "V1".lower().swapcase() + " ")
+        self.assertEqual(code, 0, err)
+        fake = self.use(
+            FakeGh(milestones=(milestone(1, "Ab", 0, 1), milestone(2, "aB", 0, 1)))
+        )
+        code, _, err = self.run_main("close-milestone", "ab")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "several open milestones are titled 'ab' in some case: Ab, aB", err
+        )
+        self.assertEqual(fake.closed_milestones, [])
+
+
 class File(BoardTest):
     BODY = "### Problem\n\nIt's broken.\n"
 
@@ -1667,6 +1776,7 @@ class NotYours(BoardTest):
         ["update", "on-track", "-"],
         ["views"],
         ["file", "t", "-", "--label", "new"],
+        ["close-milestone", "v1"],
     )
 
     def test_show_says_whose_it_is_and_leaves_its_settings_to_its_owner(self):
@@ -1719,6 +1829,7 @@ class NotYours(BoardTest):
                 )
                 self.assertEqual(fake.posted, [])
                 self.assertEqual((fake.filed, fake.made_labels), ([], []))
+                self.assertEqual(fake.closed_milestones, [])
 
     def test_show_leaves_out_its_issues_that_aren_t_on_the_board(self):
         # Which issues go on its board is its maintainers' choice.

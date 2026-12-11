@@ -810,8 +810,7 @@ def plan_milestones(p: Plan) -> None:
     for m in milestones:
         if (
             m["state"] == "open"
-            and m["open_issues"] == 0
-            and m["closed_issues"] > 0
+            and gb.milestone_done(m)
             and m["title"].casefold() not in wanted_titles
         ):
             p.do(

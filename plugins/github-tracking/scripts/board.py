@@ -4,8 +4,8 @@
 It finds the board linked to the repo and the board's Status and Priority fields itself, so no
 repo needs to keep a project's ids in its CLAUDE.md. Commands: show where the board stands, file an
 issue onto the board, move issues and PRs to a status (adding them to the board first), make
-issues sub-issues of another, set an issue's or PR's priority, post a status update, and give the
-board its views. Stdlib only, so any python3 runs it.
+issues sub-issues of another, set an issue's or PR's priority, post a status update, give the
+board its views, and close a milestone whose issues are closed. Stdlib only, so any python3 runs it.
 """
 
 from __future__ import annotations
@@ -991,9 +991,7 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         if not page["items"]["pageInfo"]["hasNextPage"]:
             break
         after = page["items"]["pageInfo"]["endCursor"]
-    milestones = json.loads(
-        gh("api", f"repos/{repo}/milestones?state=open&per_page=100")
-    )
+    milestones = open_milestones(repo)
 
     lines = [f"{b['title']} (board {b['number']}, linked to {repo}): {b['url']}"]
     # How the board is set up is its owner's choice, so it's out of step only on the user's own.
@@ -1012,7 +1010,9 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         "Open milestones: "
         + (
             ", ".join(
-                f"{m['title']} ({m['closed_issues']} of {m['open_issues'] + m['closed_issues']} closed)"
+                f"{m['title']} ({m['closed_issues']} of {m['open_issues'] + m['closed_issues']} closed"
+                # Its issues are all closed and it's open: the board out of step.
+                + (", done)" if milestone_done(m) else ")")
                 for m in milestones
             )
             or "none"
@@ -1097,6 +1097,58 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
     else:
         lines.append("No status update yet")
     return "\n".join(lines)
+
+
+def milestone_done(m: dict) -> bool:
+    """Whether a milestone, as GitHub's REST API gives it, has issues and none of them open.
+    GitHub leaves it open after its last issue closes."""
+    return m["open_issues"] == 0 and m["closed_issues"] > 0
+
+
+def open_milestones(repo: str) -> list[dict]:
+    return json.loads(gh("api", f"repos/{repo}/milestones?state=open&per_page=100"))
+
+
+def close_milestone(repo: str, title: str) -> str:
+    """Close the repo's open milestone with that title, the exact one or else the one in another
+    case, unless it has open issues."""
+    milestones = open_milestones(repo)
+    title = title.strip()
+    found = [m for m in milestones if m["title"] == title] or [
+        m for m in milestones if m["title"].casefold() == title.casefold()
+    ]
+    if not found:
+        raise Fail(
+            f"{repo} has no open milestone titled {title!r}; it has "
+            + (", ".join(m["title"] for m in milestones) or "none")
+        )
+    if len(found) > 1:
+        raise Fail(
+            f"several open milestones are titled {title!r} in some case: "
+            + ", ".join(m["title"] for m in found)
+            + ". Give the one to close exactly"
+        )
+    m = found[0]
+    if m["open_issues"]:
+        raise Fail(
+            f"the milestone {m['title']} has {m['open_issues']} open issues, so it stays open: "
+            "close them or move them to another milestone first"
+        )
+    # Setting the state again sets it to the same, so the call is made again after an error.
+    gh(
+        "api",
+        "-X",
+        "PATCH",
+        f"repos/{repo}/milestones/{m['number']}",
+        "-f",
+        "state=closed",
+    )
+    issues = (
+        f"whose {m['closed_issues']} issues are all closed"
+        if m["closed_issues"]
+        else "which has no issues"
+    )
+    return f"Closed the milestone {m['title']}, {issues}: {m['html_url']}"
 
 
 def read_body(path: str) -> str:
@@ -1205,6 +1257,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     u.add_argument("status", choices=UPDATE_STATUSES)
     u.add_argument("file", help="a Markdown file with its body, or - for stdin")
+    cm = commands.add_parser(
+        "close-milestone",
+        parents=[options, writes],
+        help="close an open milestone by its title, unless it has open issues",
+    )
+    cm.add_argument("title", help="its title, matched in any case")
     commands.add_parser(
         "views",
         parents=[options, writes],
@@ -1268,6 +1326,8 @@ def main(argv: list[str] | None = None) -> int:
                 )
             elif args.command == "sub":
                 out = "\n".join(sub(repo, args.parent, args.children, said))
+            elif args.command == "close-milestone":
+                out = close_milestone(repo, args.title)
             elif args.command == "views":
                 try:
                     out = "\n".join(views(repo, args.project, said))
