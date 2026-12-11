@@ -2,7 +2,7 @@
 name: init
 description: Sets up and reviews the files Claude Code loads as memory, by the rules in Anthropic's docs - a project's CLAUDE.md and .claude/rules/, a personal CLAUDE.local.md, the global ~/.claude/CLAUDE.md, and the memories Claude saves for itself (auto memory, and the global memory where that plugin is installed). Also proposes skills, hooks and permission rules. Shows every change and writes nothing until the user approves. Use when the user asks to set up, start, redo, clean up or review a CLAUDE.md, CLAUDE.local.md, rules file or their memories.
 argument-hint: "[project] [personal] [global] [memory] [extras]"
-allowed-tools: Read, Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/check.py), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/check.py *), Bash(git log *), Bash(git worktree list)
+allowed-tools: Read, Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/check.py), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/check.py *), Bash(python3 '${CLAUDE_SKILL_DIR}/scripts/check.py'), Bash(python3 '${CLAUDE_SKILL_DIR}/scripts/check.py' *), Bash(git log *), Bash(git worktree list)
 ---
 
 # Set up CLAUDE.md and memory files
