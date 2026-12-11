@@ -379,6 +379,8 @@ class FakeGh:
             body = json.loads(input)
             assert "updateProjectV2Field" in body["query"], body["query"]
             v = body["variables"]
+            if "updateProjectV2Field" in self.lost:
+                raise board.Fail(self.gateway_error)
             self.option_updates.append(v)
             field = next(
                 b["field"]
@@ -389,6 +391,7 @@ class FakeGh:
             field["options"] = [
                 {**o, "id": o.get("id") or f"NEW-{o['name']}"} for o in v["o"]
             ]
+            self.after_change("updateProjectV2Field")
             return json.dumps(
                 {"data": {"updateProjectV2Field": {"projectV2Field": {"id": v["f"]}}}}
             )
@@ -2094,8 +2097,8 @@ class Views(BoardTest):
                     {
                         "name": "Open work",
                         "layout": "board",
-                        # Its Done column shows the issues closed in the last two weeks.
-                        "filter": "is:issue -closed:<=@today-14d",
+                        # Its Done column shows the issues completed in the last two weeks.
+                        "filter": 'is:issue -closed:<=@today-14d -reason:"not planned"',
                         "visible_fields": [1, 20, 4, 6, 5, 10],
                         "vertical_group_by": [3],
                         "sort_by": [[20, "asc"]],
@@ -2190,6 +2193,32 @@ class Views(BoardTest):
         )
         self.assertEqual(len(fake.option_updates), 1)
 
+    def test_in_review_made_before_a_gateway_error_isn_t_made_again(self):
+        fake = FakeGh(
+            boards=[project(field=OLD_STATUS)],
+            priority=PRIORITIES,
+            gateway=("updateProjectV2Field",),
+        )
+        self.through_gh(fake)
+        code, out, err = self.run_main("views")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out,
+            "Added the status In Review to Printborn, between In Progress and Done\n",
+        )
+        self.assertEqual(len(fake.option_updates), 1)
+
+    def test_in_review_lost_to_a_gateway_error_says_to_run_views_again(self):
+        fake = FakeGh(
+            boards=[project(field=OLD_STATUS)],
+            priority=PRIORITIES,
+            lost=("updateProjectV2Field",),
+        )
+        self.through_gh(fake)
+        code, out, err = self.run_main("views")
+        self.assertEqual((code, out, fake.option_updates), (1, "", []))
+        self.assertIn("Run board.py views again", err)
+
     def test_puts_in_review_before_done_or_last_on_a_board_with_other_statuses(self):
         for names, said, at in (
             (["Backlog", "Done"], "between Backlog and Done", 1),
@@ -2242,7 +2271,7 @@ class Views(BoardTest):
             out,
             [
                 (
-                    "Added Open work again, with the issues closed in the last two weeks"
+                    "Added Open work again, with the issues completed in the last two weeks"
                     f" in its Done column: {url}/2"
                 ),
                 f"Added Milestones again, to keep it after Open work: {url}/3",
@@ -2268,7 +2297,7 @@ class Views(BoardTest):
         self.assertEqual(
             out[0],
             "Added Open work again, with each issue's priority, P0 first and the issues"
-            " closed in the last two weeks in its Done column:"
+            " completed in the last two weeks in its Done column:"
             " https://github.com/users/o/projects/20/views/2",
         )
 

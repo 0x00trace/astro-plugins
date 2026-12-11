@@ -39,16 +39,18 @@ IN_REVIEW = ("In Review", "BLUE", "Its pull request is open and waiting for revi
 # pull requests. Open work and Milestones show each issue's priority and list P0 first. The API
 # can neither show nor sort by Created, Updated or Closed, so the done views keep to the last two
 # weeks instead of sorting by when each issue closed. Open work shows the open issues and those
-# closed since then, so its Done column holds the issues done lately: a filter's qualifiers all
-# have to match, and an open issue has no close date to be on or before the day two weeks ago.
+# completed since then, so its Done column holds the issues done lately: a filter's qualifiers all
+# have to match, and an open issue has no close date to be on or before the day two weeks ago, nor
+# a close reason. A closed issue the board hasn't moved to Done shows in its own column, which show
+# marks (closed).
 # was: the filters an earlier views gave the view, each with what the view lacked then.
 VIEWS = (
     {
         "name": "Open work",
         "layout": "board",
-        "filter": "is:issue -closed:<=@today-14d",
+        "filter": 'is:issue -closed:<=@today-14d -reason:"not planned"',
         "was": {
-            "is:issue is:open": "the issues closed in the last two weeks in its Done column"
+            "is:issue is:open": "the issues completed in the last two weeks in its Done column"
         },
         "vertical_group_by": "Status",
         "fields": (
@@ -822,22 +824,28 @@ def add_in_review(b: dict, said: list[str]) -> None:
         {k: o[k] or "" for k in ("id", "name", "color", "description")} for o in options
     ]
     new.insert(at, {"name": name, "color": color, "description": description})
-    # Made again after a gateway error that came after the change, it gives In Review a new id,
-    # which no item has had the time to be at.
-    gh(
-        "api",
-        "graphql",
-        "--input",
-        "-",
-        input=json.dumps(
-            {
-                "query": """mutation($f:ID!,$o:[ProjectV2SingleSelectFieldOptionInput!]!){
-                updateProjectV2Field(input:{fieldId:$f,singleSelectOptions:$o}){projectV2Field{
-                ... on ProjectV2SingleSelectField{id}}}}""",
-                "variables": {"f": b["field"]["id"], "o": new},
-            }
-        ),
-    )
+    try:
+        # Not made again after a gateway error: if GitHub made it first, a second call would
+        # give In Review a new id.
+        gh(
+            "api",
+            "graphql",
+            "--input",
+            "-",
+            input=json.dumps(
+                {
+                    "query": """mutation($f:ID!,$o:[ProjectV2SingleSelectFieldOptionInput!]!){
+                    updateProjectV2Field(input:{fieldId:$f,singleSelectOptions:$o}){projectV2Field{
+                    ... on ProjectV2SingleSelectField{id}}}}""",
+                    "variables": {"f": b["field"]["id"], "o": new},
+                }
+            ),
+            once=True,
+        )
+    except Unsure:
+        there = graphql(STATUS_OPTIONS, f=b["field"]["id"])["node"]["options"]
+        if not pick(there, name):
+            raise
     after = options[at - 1 : at] if at else []
     before = options[at : at + 1]
     where = " and ".join(o["name"] for o in after + before)
