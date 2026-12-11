@@ -1298,21 +1298,46 @@ def opened_path(fd: int) -> str | None:
     except (ImportError, OSError):
         return None
     try:
-        # Linux. A file deleted since it was opened, as a shell's heredoc can be, ends so.
-        return os.readlink(f"/proc/self/fd/{fd}").removesuffix(" (deleted)")
+        return os.readlink(f"/proc/self/fd/{fd}")  # Linux
     except OSError:
         return None
 
 
+def checkout() -> str:
+    """The top of the git checkout board.py runs in, or the working folder outside one."""
+    here = os.path.realpath(os.getcwd())
+    top = here
+    while not os.path.lexists(os.path.join(top, ".git")):
+        if os.path.dirname(top) == top:
+            return here
+        top = os.path.dirname(top)
+    return top
+
+
+def inside(folder: str, real: str) -> bool:
+    return os.path.commonpath([folder, real]) == folder
+
+
 def check_folder(path: str, real: str) -> None:
-    """Refuse a body file outside body_folders(). The skills pre-approve the commands that post
-    one, so they can't post a file from anywhere else, such as a key in ~/.ssh."""
+    """Refuse a body file, at real with links and .. resolved, that isn't a .md file in
+    body_folders(), or is in the checkout board.py runs in. The skills pre-approve the commands
+    that post one, so they can't post a file from anywhere else, such as a key in ~/.ssh, the
+    Kerberos credentials in /tmp/krb5cc_UID, or a .env in a repo cloned into /tmp."""
     folders = body_folders()
-    if not any(os.path.commonpath([f, real]) == f for f in folders):
+    if not any(inside(f, real) for f in folders):
         raise Fail(
             f"{path} isn't in the temp folder, {' or '.join(folders) or 'which has none'}, "
-            "where a body file has to be. Write the body to a file there, such as one mktemp "
-            "makes"
+            "where a body file has to be. Write the body to a .md file there"
+        )
+    if not real.endswith(".md"):
+        raise Fail(
+            f"{path} isn't a Markdown file, ending in .md, which a body file has to be. "
+            "Write the body to a .md file in the temp folder"
+        )
+    if inside(checkout(), real):
+        raise Fail(
+            f"{path} is in the checkout board.py runs in, {checkout()}. Write the body to a .md "
+            "file in the temp folder outside it"
         )
 
 
@@ -1326,24 +1351,28 @@ def check_owner(path: str, fd: int) -> None:
 
 
 def read_body(path: str) -> str:
-    """A Markdown file's text, or stdin's for -, resolved through links and .. and checked by
-    check_folder and check_owner. A shell's < hands board.py a file as stdin, so that's checked the same way,
-    while a pipe or a heredoc held in memory is read as it is."""
+    """A Markdown file's text, or stdin's for -, checked by check_folder and check_owner. A
+    shell's < hands board.py a file as stdin, so that's checked the same way, while a pipe is
+    read as it is, and so is a heredoc: a file the shell deleted once it opened it, which no
+    command can name."""
     if path == "-":
         try:
             fd = sys.stdin.fileno()
-            regular = stat.S_ISREG(os.fstat(fd).st_mode)
+            st = os.fstat(fd)
         except (OSError, ValueError):  # io.UnsupportedOperation is both
-            regular = False
-        if regular:
+            return sys.stdin.read()
+        if stat.S_ISREG(st.st_mode) and st.st_nlink:
+            # /proc's path is already resolved, and isn't resolved again: a file named
+            # "x.md (deleted)" beside a link x.md would read as that link.
             where = opened_path(fd)
             if where is None:
                 raise Fail(
                     "board.py can't tell where the file given as stdin is on this system. "
                     "Pass it as FILE instead of -"
                 )
-            check_folder(where, os.path.realpath(where))
-            check_owner(where, fd)
+            check_folder(where, where)
+        if stat.S_ISREG(st.st_mode):
+            check_owner("The file given as stdin", fd)
         return sys.stdin.read()
     real = os.path.realpath(path)
     check_folder(path, real)
@@ -1353,8 +1382,7 @@ def read_body(path: str) -> str:
     # FOLDER/loop/../out/x reads as FOLDER/out/x, which opening follows through out.
     fd = os.open(real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     with open(fd) as file:
-        there = opened_path(fd) or os.path.realpath(real, strict=True)
-        check_folder(path, os.path.realpath(there))
+        check_folder(path, opened_path(fd) or os.path.realpath(real, strict=True))
         check_owner(path, fd)
         return file.read()
 

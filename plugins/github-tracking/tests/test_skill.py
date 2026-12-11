@@ -271,9 +271,10 @@ class TrackTest(unittest.TestCase):
         # board.py takes a body file only from the temp folder, which mktemp makes them in.
         flat = self.body.replace("\n", " ")
         self.assertIn(
-            "Write it to a file of your own in `/tmp` or the system's temp folder", flat
+            "Write it to a `.md` file of your own in `/tmp` or the system's temp folder",
+            flat,
         )
-        self.assertIn("`mktemp`", flat)
+        self.assertIn("in a folder `mktemp -d` makes", flat)
         made, path = tempfile.mkstemp(suffix=".md")
         self.addCleanup(Path(path).unlink)
         with open(made, "w") as f:
@@ -286,7 +287,9 @@ class TrackTest(unittest.TestCase):
         row = next(
             line for line in self.body.splitlines() if line.startswith("| `move ITEM")
         )
-        self.assertIn("copy it into the temp folder and pass the copy", row)
+        self.assertIn(
+            "copy it to a `.md` file in the temp folder and pass the copy", row
+        )
 
     def test_it_files_no_issue_with_board_py_in_a_repo_that_isn_t_the_user_s(self):
         # board.py file refuses one even with --not-mine, so the skill doesn't send it there.

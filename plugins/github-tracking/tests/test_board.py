@@ -1058,8 +1058,8 @@ class BodyFile(BoardTest):
     file only from the temp folder, where Claude writes one."""
 
     def outside(self):
-        """A file outside the temp folder, as a key in ~/.ssh would be."""
-        here = Path(__file__).resolve()
+        """A .md file outside the temp folder, as a key in ~/.ssh would be."""
+        here = Path(__file__).resolve().parents[1] / "README.md"
         self.assertFalse(str(here).startswith(os.path.realpath(tempfile.gettempdir())))
         return str(here)
 
@@ -1075,15 +1075,19 @@ class BodyFile(BoardTest):
 
     def run_reading(self, path, *argv):
         """run_main with stdin a file opened from path, as a shell's < path gives it."""
+        with open(path) as given:
+            return self.run_given(given, *argv)
+
+    def run_given(self, given, *argv):
+        """run_main with stdin the file given."""
         out, err = io.StringIO(), io.StringIO()
         original = sys.stdin
-        with open(path) as given:
-            sys.stdin = given
-            try:
-                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                    code = board.main(list(argv))
-            finally:
-                sys.stdin = original
+        sys.stdin = given
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = board.main(list(argv))
+        finally:
+            sys.stdin = original
         return code, out.getvalue(), err.getvalue()
 
     def test_refuses_a_file_outside_the_temp_folder(self):
@@ -1158,6 +1162,72 @@ class BodyFile(BoardTest):
                     "update", "on-track", str(inside / Path(secret).name)
                 )
         self.assertTrue(swapped)
+        self.assertEqual(code, 1)
+        self.assertIn("isn't in the temp folder", err)
+        self.assertEqual(self.posted(fake), ([], []))
+
+    def test_refuses_a_file_of_yours_in_the_temp_folder_that_isn_t_markdown(self):
+        # Such as the Kerberos credentials many Linux systems keep in /tmp/krb5cc_UID.
+        made, path = tempfile.mkstemp(prefix="krb5cc_")
+        self.addCleanup(os.unlink, path)
+        os.write(made, b"a ticket\n")
+        os.close(made)
+        for run in (
+            lambda: self.run_main("file", "t", path),
+            lambda: self.run_reading(path, "update", "on-track", "-"),
+        ):
+            with self.subTest(run=run):
+                fake = self.use(FakeGh())
+                code, _, err = run()
+                self.assertEqual(code, 1)
+                self.assertIn(f"{path} isn't a Markdown file, ending in .md", err)
+                self.assertEqual(self.posted(fake), ([], []))
+
+    def test_refuses_a_file_in_a_checkout_in_the_temp_folder(self):
+        # A repo cloned into /tmp, run from a folder in it, with secrets in its files.
+        with tempfile.TemporaryDirectory() as top:
+            (Path(top) / ".git").mkdir()
+            (Path(top) / "src").mkdir()
+            (Path(top) / "notes.md").write_text("A token.\n")
+            fake = self.use(FakeGh())
+            with mock.patch.object(board.os, "getcwd", return_value=f"{top}/src"):
+                code, _, err = self.run_main("update", "on-track", f"{top}/notes.md")
+        self.assertEqual(code, 1)
+        self.assertIn(f"{top}/notes.md is in the checkout board.py runs in", err)
+        self.assertEqual(self.posted(fake), ([], []))
+
+    def test_takes_a_heredoc_a_system_can_t_place(self):
+        # zsh hands board.py a heredoc as a file it has already deleted, which macOS may not
+        # give a path for.
+        fake = self.use(FakeGh())
+        made, path = tempfile.mkstemp(suffix=".md")
+        os.write(made, b"From a heredoc.\n")
+        os.close(made)
+        with (
+            open(path) as given,
+            mock.patch.object(board, "opened_path", return_value=None),
+        ):
+            os.unlink(path)
+            code, _, err = self.run_given(given, "update", "on-track", "-")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            fake.mutations("createProjectV2StatusUpdate")[0]["b"], "From a heredoc."
+        )
+
+    @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "no /proc")
+    def test_refuses_a_file_named_as_linux_names_a_deleted_one(self):
+        # /proc ends a deleted file's path with " (deleted)", so a file named so, beside a link
+        # into the temp folder, read as that link.
+        with tempfile.TemporaryDirectory() as ok, tempfile.TemporaryDirectory() as out:
+            (Path(ok) / "ok.md").write_text("Fine.\n")
+            (Path(out) / "x.md (deleted)").write_text("A secret.\n")
+            (Path(out) / "x.md").symlink_to(Path(ok) / "ok.md")
+            fake = self.use(FakeGh())
+            folders = [os.path.realpath(ok)]
+            with mock.patch.object(board, "body_folders", return_value=folders):
+                code, _, err = self.run_reading(
+                    f"{out}/x.md (deleted)", "file", "t", "-"
+                )
         self.assertEqual(code, 1)
         self.assertIn("isn't in the temp folder", err)
         self.assertEqual(self.posted(fake), ([], []))
