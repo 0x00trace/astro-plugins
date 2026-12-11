@@ -423,6 +423,162 @@ class RunTest(CorkboardRepo):
         self.assertEqual({p: self.read(p) for p in self.tree()}, before)
 
 
+class PagesTest(CorkboardRepo):
+    """GitHub's REST lists give 100 a page, and the rest only when the next page is asked for."""
+
+    def read_pages(self, milestones=(), labels=()):
+        """Have the fake read the repo's milestones and labels with migrate.GitHub's own calls,
+        from a gh that gives 100 a page."""
+        lists = {"milestones": list(milestones), "labels": list(labels)}
+
+        def gh(*args, **_):
+            self.assertEqual(args[0], "api")
+            url = args[1]
+            what = url.split("?")[0].rsplit("/", 1)[1]
+            page = re.search(r"[?&]page=(\d+)", url)
+            at = (int(page.group(1)) - 1) * 100 if page else 0
+            return json.dumps(lists[what][at : at + 100])
+
+        patcher = mock.patch.object(board, "gh", gh)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        real = migrate.GitHub(self.gh.repo, None)
+        self.gh.milestones, self.gh.labels = real.milestones, real.labels
+
+    def milestone(self, number, title, state="closed", open_issues=0, closed_issues=1):
+        return {
+            "number": number,
+            "title": title,
+            "state": state,
+            "open_issues": open_issues,
+            "closed_issues": closed_issues,
+        }
+
+    def test_scan_sees_milestones_past_the_first_100(self):
+        milestones = [self.milestone(n, f"M{n}") for n in range(1, 121)]
+        milestones[109] = self.milestone(110, "alpha", "open", 1, 0)
+        milestones[114] = self.milestone(115, "Shipped", "open", 0, 3)
+        self.read_pages(milestones=milestones, labels=[{"name": "bug"}])
+        code, out, err = self.run_migrate("scan")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("make milestone alpha", out)
+        self.assertIn(
+            "close milestone Shipped, whose 3 issues and PRs are all closed", out
+        )
+
+    def test_run_makes_no_label_the_repo_has_past_the_first_100(self):
+        labels = [{"name": f"l{n}"} for n in range(120)]
+        labels[5], labels[50], labels[110] = (
+            {"name": "bug"},
+            {"name": "accounts"},
+            {"name": "UI"},
+        )
+        self.read_pages(labels=labels)
+        code, _, err = self.run_migrate("run")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([c for c in self.gh.calls if c[0] == "create_label"], [])
+
+
+class GraphQLPagesTest(unittest.TestCase):
+    """GitHub's GraphQL connections give at most 100 a page, and the rest from a cursor."""
+
+    def setUp(self):
+        # An owner with 120 boards, the last linked to 150 repos, and an issue blocked by 120.
+        self.boards = [f"B{n}" for n in range(1, 121)]
+        self.repos = [f"me/r{n}" for n in range(150)]
+        self.blockers = list(range(1000, 1120))
+        patcher = mock.patch.object(board, "graphql", self.graphql)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def page(self, items, query, field, after, node):
+        first = int(re.search(rf"{field}\(first:(\d+)", query).group(1))
+        at = int(after) if after else 0
+        return {
+            "pageInfo": {
+                "hasNextPage": at + first < len(items),
+                "endCursor": str(at + first),
+            },
+            "nodes": [node(x) for x in items[at : at + first]],
+        }
+
+    def graphql(self, query, *, once=False, **vars):
+        after = vars.get("after")
+        repos = lambda after: self.page(
+            self.repos, query, "repositories", after, lambda r: {"nameWithOwner": r}
+        )
+        blocked = lambda after: self.page(
+            self.blockers,
+            query,
+            "blockedBy",
+            after,
+            lambda n: {"number": n, "id": f"I{n}"},
+        )
+        if "node(id:" in query and getattr(self, "gone", False) and after:
+            return {"node": None}
+        if "node(id:" in query:
+            return {
+                "node": {
+                    "repositories" if "repositories(" in query else "blockedBy": (
+                        repos(after) if "repositories(" in query else blocked(after)
+                    )
+                }
+            }
+        if "projectsV2(" in query:
+            return {
+                "repositoryOwner": {
+                    "projectsV2": self.page(
+                        self.boards,
+                        query,
+                        "projectsV2",
+                        after,
+                        lambda b: {
+                            "id": b,
+                            "number": int(b[1:]),
+                            "title": b,
+                            "closed": False,
+                            "items": {"totalCount": 0},
+                            "repositories": repos(None),
+                        },
+                    )
+                }
+            }
+        if "issues(" in query:
+            issue = {
+                "number": 1,
+                "id": "I1",
+                "state": "OPEN",
+                "body": "",
+                "parent": None,
+                "blockedBy": blocked(None),
+            }
+            return {
+                "repository": {
+                    "issues": {"pageInfo": {"hasNextPage": False}, "nodes": [issue]}
+                }
+            }
+        raise AssertionError(query)
+
+    def test_projects_reads_every_board_and_every_repo_linked_to_one(self):
+        found = migrate.GitHub("me/game", None).projects()
+        self.assertEqual([x["title"] for x in found], self.boards)
+        self.assertEqual(found[-1]["repos"], self.repos)
+
+    def test_issues_reads_every_issue_an_issue_is_blocked_by(self):
+        found = migrate.GitHub("me/game", None).issues()
+        self.assertEqual(found[0]["blocked_by"], set(self.blockers))
+
+    def test_an_issue_gone_while_its_links_are_read_is_an_error(self):
+        # Deleted between two pages: a Fail, which add_blocked_by's check after a gateway error
+        # turns into that error, not a TypeError that hides it.
+        self.gone = True
+        with self.assertRaisesRegex(board.Fail, "went while its blockedBy were read"):
+            migrate.blockers("I1")
+
+    def test_blockers_reads_every_one(self):
+        self.assertEqual(migrate.blockers("I1"), {f"I{n}" for n in self.blockers})
+
+
 class RerunTest(CorkboardRepo):
     def test_a_run_cut_short_finishes_what_is_missing_and_opens_no_duplicates(self):
         self.run_migrate("run")
@@ -980,7 +1136,14 @@ class GatewayTest(unittest.TestCase):
             (
                 "blocked-by",
                 lambda: gh.add_blocked_by("C", "B"),
-                {"node": {"blockedBy": {"nodes": [{"id": "A"}, {"id": "B"}]}}},
+                {
+                    "node": {
+                        "blockedBy": {
+                            "pageInfo": {"hasNextPage": False},
+                            "nodes": [{"id": "A"}, {"id": "B"}],
+                        }
+                    }
+                },
             ),
         ):
             with self.subTest(what):
