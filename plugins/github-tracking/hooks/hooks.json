@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/approve.py\""
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/approve.py\" 2>/dev/null || true"
           }
         ]
       }

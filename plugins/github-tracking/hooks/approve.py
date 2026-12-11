@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Approve, in any turn, the Bash commands the track skill's allowed-tools approve.
+"""Approve, in later turns, the Bash commands the track skill's allowed-tools approve.
 
 A skill's allowed-tools approve its commands only in the turn the skill was invoked in, so a later
-turn's board.py show or update stopped for a permission prompt. This PreToolUse hook reads the
-track skill's allowed-tools and approves a command that starts with one of them only when the rest
-of it can run nothing else: plain words, quoted text with nothing expanded in it, and the quoted
-heredoc the skill passes a body in. Anything else, such as &&, ;, a pipe, a redirect or another
-substitution, gets no answer, and Claude Code asks as it would without the hook. The user's deny
-and ask rules still apply. Stdlib only, as it runs on every Bash call.
+turn's board.py show or update stopped for a permission prompt. This PreToolUse hook approves a
+command that starts with one of the track skill's allowed-tools, once the session has loaded the
+skill, when the rest of the command can run nothing else: plain words and quoted text with nothing
+expanded in it, quoted the same way in every shell. Anything else, such as &&, ;, a pipe, a
+redirect, a substitution or a heredoc, gets no answer, and Claude Code asks as it would without
+the hook. The user's deny and ask rules still apply. Stdlib only, as it runs on every Bash call.
 """
 
 from __future__ import annotations
@@ -15,20 +15,16 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
 SKILL = Path("skills/track/SKILL.md")
 # A rule the hook can follow: Bash(PREFIX *), as the track skill writes each of its rules.
 RULE = re.compile(r"Bash\(([^()]+?) \*\)")
-# Characters a word may hold outside quotes, none of which the shell treats as syntax.
+# Characters a word may hold outside quotes, none of which a shell treats as syntax.
 BARE = frozenset(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_@%+=:,./#-"
-)
-# The body form the track skill gives: --body "$(cat <<'WORD' ... WORD )". The shell expands
-# nothing in a heredoc whose word is quoted, and ends it at the first line that reads as the word.
-HEREDOC = re.compile(
-    r"\"\$\(cat <<'([A-Za-z_][A-Za-z0-9_]*)'\n(.*?)\n\1\n\)\"", re.DOTALL
 )
 
 
@@ -42,18 +38,17 @@ def rules(skill: str, root: str) -> list[str]:
 
 
 def inert(text: str) -> bool:
-    """Whether the shell would run nothing in text but hand it to the command as arguments."""
+    """Whether every shell would run nothing in text but hand it to the command as arguments:
+    words of BARE, text in single quotes, a quote written as \', and text in double quotes with
+    none of $, backtick, backslash or ! in it. A heredoc isn't taken: shells end one at different
+    lines, and bash ends one in $(...) at a line that only starts with its word."""
+    if "\0" in text or "\r" in text:
+        return False
     i, start = 0, True
     while i < len(text):
         c = text[i]
         if c in " \t":
             i, start = i + 1, True
-            continue
-        if c == '"' and text.startswith("\"$(cat <<'", i):
-            m = HEREDOC.match(text, i)
-            if not m or m[1] in m[2].split("\n"):
-                return False
-            i, start = m.end(), False
             continue
         if c == "'":
             end = text.find("'", i + 1)
@@ -61,10 +56,13 @@ def inert(text: str) -> bool:
                 return False
             i, start = end + 1, False
             continue
+        if text.startswith("\\'", i):
+            i, start = i + 2, False
+            continue
         if c == '"':
             end = i + 1
             while end < len(text) and text[end] != '"':
-                if text[end] in "$`\\":
+                if text[end] in "$`\\!":
                     return False
                 end += 1
             if end == len(text):
@@ -79,12 +77,71 @@ def inert(text: str) -> bool:
     return True
 
 
+# A repo as gh takes it with -R: OWNER/NAME. HOST/OWNER/NAME would send the call to another host.
+REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+
+
+def on_github(words: list[str]) -> bool:
+    """Whether a gh read stays on github.com and in the terminal: no -R or --repo naming another
+    host, no URL of another host, and no --web or -w, which opens a browser at its URL."""
+    for i, word in enumerate(words):
+        if "://" in word and not word.startswith("https://github.com/"):
+            return False
+        repo = None
+        if word.startswith("--"):
+            name, eq, value = word[2:].partition("=")
+            if name == "web":
+                return False
+            if name == "repo":
+                repo = value if eq else (words[i + 1] if i + 1 < len(words) else "")
+        elif word.startswith("-") and len(word) > 1:
+            letters = word[1:]
+            if "w" in letters:
+                return False
+            if letters == "R":
+                repo = words[i + 1] if i + 1 < len(words) else ""
+            elif letters.startswith("R"):
+                repo = letters[1:].removeprefix("=")
+            elif "R" in letters:
+                return False
+        if repo is not None and not REPO.fullmatch(repo):
+            return False
+    return True
+
+
 def approves(command: str, prefixes: list[str]) -> bool:
     for prefix in prefixes:
         if command == prefix:
             return True
-        if command.startswith(prefix + " ") and inert(command[len(prefix) + 1 :]):
+        rest = command[len(prefix) + 1 :]
+        if not command.startswith(prefix + " ") or not inert(rest):
+            continue
+        if not prefix.startswith("gh ") or on_github(shlex.split(rest)):
             return True
+    return False
+
+
+def loaded(transcript: str, root: str) -> bool:
+    """Whether the session has loaded the track skill: the text block Claude Code adds to the
+    conversation when it does, which starts with the skill's folder. Text Claude reads, such as an
+    issue body, comes back inside a tool result, never as such a block."""
+    mark = f"Base directory for this skill: {root}/skills/track"
+    with open(transcript, encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            if "Base directory for this skill: " not in line:
+                continue
+            entry = json.loads(line)
+            if entry.get("type") != "user":
+                continue
+            content = entry.get("message", {}).get("content")
+            for block in content if isinstance(content, list) else []:
+                if not isinstance(block, dict) or block.get("type") != "text":
+                    continue
+                text = block.get("text")
+                if isinstance(text, str) and (
+                    text == mark or text.startswith(mark + "\n")
+                ):
+                    return True
     return False
 
 
@@ -100,8 +157,9 @@ def main() -> int:
         prefixes = rules((Path(root) / SKILL).read_text(encoding="utf-8"), root)
         if not isinstance(command, str) or not approves(command, prefixes):
             return 0
+        if not loaded(event["transcript_path"], root):
+            return 0
     except Exception:  # noqa: BLE001 - any failure leaves the call to Claude Code's own check
-        # Any failure leaves the call to Claude Code's own check.
         return 0
     json.dump(
         {
