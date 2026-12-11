@@ -5,7 +5,7 @@ It finds the board linked to the repo and the board's Status and Priority fields
 repo needs to keep a project's ids in its CLAUDE.md. Commands: show where the board stands, file an
 issue onto the board, move issues and PRs to a status (adding them to the board first), make
 issues sub-issues of another, set an issue's or PR's priority, post a status update, give the
-board its views, and close a milestone whose issues are closed. Stdlib only, so any python3 runs it.
+board its views, and close a milestone whose issues and PRs are closed. Stdlib only, so any python3 runs it.
 """
 
 from __future__ import annotations

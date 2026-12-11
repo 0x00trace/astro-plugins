@@ -52,7 +52,7 @@ Run it in a repo that kept its work with corkboard in `.project/`, or one whose 
 | An item ID in the repo's Markdown, such as `EX-12` | A link to its issue, or for a done item to the merged PR that names it |
 | `.project/docs/` | `docs/`, moved with `git mv`, with the links to and from it fixed |
 | `.project/items`, `releases`, `config.yml` and `.project/` ignore lines | Removed. Git history keeps them. |
-| Closed issues not at Done, and milestones whose issues are all closed | Moved to Done, and closed |
+| Closed issues not at Done, and milestones whose issues and PRs are all closed | Moved to Done, and closed |
 
 Done and cancelled items get no issues. Each issue it opens has a hidden `<!-- corkboard: EX-12 -->` marker, so running it again opens nothing twice and finishes a run that stopped partway. While an issue names items that have no issue yet, its marker lists them too, and running it again links them, unless someone has edited the issue since. An issue edited since, or opened by a migrate.py older than 0.10.3, is named in its report instead, with the IDs to link by hand. It commits nothing. In a repo whose `.project/` is already gone, `migrate.py scan --prefix AP` links its old IDs to the PRs whose titles name them.
 
@@ -74,7 +74,7 @@ The track skill tells Claude how the board works and how to change it:
 - `board.py move` moves issues and PRs to a status, adding them to the board first, because the API can't turn on a board's auto-add workflow.
 - `board.py priority` sets an issue's or PR's priority, and gives a board with no Priority field one with P0, P1 and P2.
 - A PR whose body says `Closes #N` closes the issue when it merges, and the board's workflows move both to Done.
-- A milestone stays open after its last issue closes, until something closes it. `show` marks it `done`, and Claude asks you before it closes it with `board.py close-milestone`.
+- A milestone stays open after its last issue or PR closes, until something closes it. `show` marks it `done`, and Claude asks you before it closes it with `board.py close-milestone`.
 - `board.py show` says where the board stands, lists each status's items by priority with each one's priority shown, and marks what's out of step: a closed item that isn't Done, an open one that is, an open issue at In Progress whose linked PR merged, the repo's open issues that aren't on the board, workflows that are off, and views the board lacks or that `views` would make again.
 - When a repo has no board, Claude offers to set one up with `/github-tracking:init`, and remembers if you say no.
 

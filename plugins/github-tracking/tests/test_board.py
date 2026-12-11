@@ -1009,7 +1009,7 @@ class Show(BoardTest):
         )
 
     def test_marks_an_open_milestone_whose_issues_are_all_closed(self):
-        # GitHub leaves a milestone open after its last issue closes. One with no issues yet, or
+        # GitHub leaves a milestone open after its last issue or PR closes. One with none yet, or
         # with open ones, isn't done.
         self.use(
             FakeGh(

@@ -77,7 +77,7 @@ Branches, commits, merges and status updates follow the user's own rules and the
 - A PR whose body says `Closes #N` closes issue N when it merges, and the board shows the PR in the issue's row.
 - The board's Item closed and Pull request merged workflows move an item to Done when it closes or merges. A new board has them on, and `show` lists any that are off. The API can't turn one on: the user switches it on in the board's Workflows settings.
 - The board's Auto-add sub-issues workflow puts the sub-issues `sub` makes on the board. Only an issue can be a parent or a sub-issue, not a PR.
-- A milestone stays open after its last issue closes. `show` marks it, and once the user agrees, `board.py close-milestone TITLE` closes it.
+- A milestone stays open after its last issue or PR closes. `show` marks it, and once the user agrees, `board.py close-milestone TITLE` closes it.
 - A status update is a short post on the board, with one of `on-track`, `at-risk`, `off-track`, `complete` or `inactive`. The newest one shows at the top of the board. Write its body to a file and pass the file, or `-` to read it from stdin.
 
 ## Saying where things stand
