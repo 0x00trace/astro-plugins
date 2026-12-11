@@ -267,11 +267,16 @@ class TrackTest(unittest.TestCase):
         self.assertIn("closingIssuesReferences", lists[0])
 
     def test_its_examples_give_the_body_in_single_quotes(self):
-        # Claude copies the examples, and the hook approves no double-quoted body with $, a
-        # backtick or ! in it, so they show the form it does approve.
+        # Claude copies the examples, and the hook approves no double-quoted text with $, a
+        # backtick or ! in it, so they show the form it does approve, for every argument.
         readme = (PLUGIN / "README.md").read_text()
         for text in (self.body, readme):
             self.assertNotIn('--body "', text)
+            for line in re.findall(
+                r"^(?:python3 \S+/)?board\.py .*", text, re.MULTILINE
+            ):
+                with self.subTest(line=line):
+                    self.assertNotIn('"', line.split("#")[0])
         self.assertIn("--body 'BODY'", self.body)
         self.assertIn("--body 'BODY'", readme)
 

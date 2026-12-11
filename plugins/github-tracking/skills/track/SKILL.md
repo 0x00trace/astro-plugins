@@ -15,13 +15,13 @@ A repo's work on GitHub is its issues, its milestones, and a Projects board link
 
 ```
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show                    # where the board stands
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py file "TITLE" --body 'BODY' --label fix --priority P1   # file an issue with that body, onto the board at Todo
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 12 "In Progress"   # an issue or PR, by number, OWNER/NAME#N or URL
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py file 'TITLE' --body 'BODY' --label fix --priority P1   # file an issue with that body, onto the board at Todo
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 12 'In Progress'   # an issue or PR, by number, OWNER/NAME#N or URL
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 31 40 Todo         # several at once
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py priority 12 P1         # its priority; a board with no Priority field gets one with P0, P1 and P2
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13         # 11, 12 and 13 become sub-issues of 10
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track --body 'BODY'    # a status update with that body
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py close-milestone "v1"    # close an open milestone by its title, once its issues and PRs are all closed
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py close-milestone 'v1'    # close an open milestone by its title, once its issues and PRs are all closed
 ```
 
 Pass an issue's or a status update's body as text with `--body`: `board.py` reads no file for it. Give it in single quotes, as in `--body '### Problem…'`, with its lines as they are and each `'` in it written as `'\''`. In Code Mode's REPL, keep the body in a variable and splice it in, as in ``$`python3 ${board} file ${title} --body ${body}` ``, which quotes it that way. Don't give it in double quotes, a heredoc or `$(…)`: the plugin's hook approves a `board.py` command only when nothing in it can expand or run, so those ask the user first, as reading a file into `--body` does. A body that starts with `-` and has no space goes as `--body='…'`, as `board.py` would read it as an option.
@@ -111,7 +111,7 @@ In a repo that isn't the user's, post none: `board.py update` refuses one there,
 `show` also marks what's out of step:
 
 - `(closed)` or `(merged)` after an item that isn't at Done, and `(open)` after an open item at Done. Fix each with `move`.
-- `done` after an open milestone's count, as in `v1 (4 of 4 closed, done)`: it has issues or PRs and they're all closed. The user may plan more work in it, so ask before you close it, and once they agree, close it with `board.py close-milestone "v1"`.
+- `done` after an open milestone's count, as in `v1 (4 of 4 closed, done)`: it has issues or PRs and they're all closed. The user may plan more work in it, so ask before you close it, and once they agree, close it with `board.py close-milestone 'v1'`.
 - `(PR #41 merged)` after an open issue at In Progress or In Review whose linked PR merged after it was last opened. GitHub closes an issue when its linked PR merges into the default branch, so this PR merged into another branch, was linked after it merged, or merged in a repo that doesn't close issues that way. Check where the PR merged with `gh pr view 41 --json baseRefName`, and once the work is on the default branch, close the issue with `gh issue close N`, then `move` it to Done if the Item closed workflow is off. A PR that only mentions the issue doesn't count.
 - `Not on the board:` the repo's open issues that aren't on the board, such as ones filed on GitHub's site or by a bot. Put them all on it at Todo with one `move`, as in `board.py move 31 40 Todo`.
 - `Workflows off:` the board's workflows that are switched off.

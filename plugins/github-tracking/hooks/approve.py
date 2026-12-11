@@ -96,15 +96,17 @@ def on_github(words: list[str]) -> bool:
             if name == "repo":
                 repo = value if eq else (words[i + 1] if i + 1 < len(words) else "")
         elif word.startswith("-") and len(word) > 1:
-            letters = word[1:]
-            if set(letters) & set("wqt"):
-                return False
-            if letters == "R":
-                repo = words[i + 1] if i + 1 < len(words) else ""
-            elif letters.startswith("R"):
-                repo = letters[1:].removeprefix("=")
-            elif "R" in letters:
-                return False
+            # One-letter flags run together, up to the first that takes the rest as its value:
+            # -R, or one followed by what isn't a letter, as in -L5 or a search's -label:x.
+            for k, letter in enumerate(word[1:], 1):
+                if letter in "wqt":
+                    return False
+                if letter == "R":
+                    rest = word[k + 1 :].removeprefix("=")
+                    repo = rest or (words[i + 1] if i + 1 < len(words) else "")
+                    break
+                if not letter.isalpha():
+                    break
         if repo is not None and not REPO.fullmatch(repo):
             return False
     return True

@@ -105,14 +105,14 @@ Both need `gh` signed in with the `project` scope (`gh auth refresh -s project`)
 
 ```
 board.py show                                        # where the board stands
-board.py file "TITLE" --body 'BODY' --label fix --priority P1 # file an issue with that body, onto the board at Todo
-board.py move 12 "In Progress"                       # an issue or PR by number, OWNER/NAME#N or URL, added to the board if it isn't there
+board.py file 'TITLE' --body 'BODY' --label fix --priority P1 # file an issue with that body, onto the board at Todo
+board.py move 12 'In Progress'                       # an issue or PR by number, OWNER/NAME#N or URL, added to the board if it isn't there
 board.py move 31 40 Todo                             # several at once
 board.py priority 12 P1                              # its priority
 board.py sub 10 11 12                                # 11 and 12 become sub-issues of 10
 board.py update on-track --body 'BODY'                # a status update with that body
 board.py views                                       # the board's In Review status, and its views of its open work, milestones and recently done issues
-board.py close-milestone "v1"                        # close an open milestone by its title, once its issues and PRs are all closed
+board.py close-milestone 'v1'                        # close an open milestone by its title, once its issues and PRs are all closed
 ```
 
 | Command | What it does |

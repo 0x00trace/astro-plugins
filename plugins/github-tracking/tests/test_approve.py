@@ -110,6 +110,9 @@ class Approves(unittest.TestCase):
             "gh pr list -R o/r --limit 5",
             "gh pr list --repo=o/r.js",
             "gh pr list -Ro/r",
+            "gh issue view 3 -R0x00trace/astro-plugins",
+            "gh pr list --search '-label:wontfix'",
+            "gh pr list -L5",
             f"{BOARD} file t --body 'see https://example.com/x' --repo o/r",
             BOARD,
         ):
@@ -183,7 +186,7 @@ class Approves(unittest.TestCase):
             "gh issue view 1 --json title -q=env",
             "gh pr list --json number --jq '$ENV'",
             "gh pr list --json number --jq=env",
-            "gh pr list --json number -Lq 5 env",
+            "gh pr list --json number -dq env",
             "gh pr view 1 --json title --template '{{.title}}'",
             "gh pr view 1 --json title -t '{{.title}}'",
             "",
@@ -192,25 +195,31 @@ class Approves(unittest.TestCase):
                 self.assertFalse(approve.approves(command, PREFIXES))
 
     def test_what_it_approves_reaches_the_command_as_it_reads_it(self):
-        # bash and zsh hand board.py the body as the hook reads it: one argument, $ and ` kept.
+        # bash and zsh hand board.py the body as the hook reads it: one argument, $, ` and \r kept.
         show = (
             shlex.quote(sys.executable) + " -c 'import sys; print(repr(sys.argv[1:]))'"
         )
-        command = f"X update on-track --body {BODY}"
-        for shell in ("bash", "zsh"):
-            if not shutil.which(shell):
-                continue
-            with self.subTest(shell=shell):
-                done = subprocess.run(
-                    [shell, "-c", f'X() {{ {show} "$@"; }}; {command}'],
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-                body = '### Problem\n\nIt\'s `x`, "quoted", $HOME and $(id).\n\n### Goal\n\n- [ ] done'
-                self.assertEqual(
-                    done.stdout.strip(), repr(["update", "on-track", "--body", body])
-                )
+        lf = '### Problem\n\nIt\'s `x`, "quoted", $HOME and $(id).\n\n### Goal\n\n- [ ] done'
+        for quoted, body in (
+            (BODY, lf),
+            ("'### Done\r\n\r\nIt\r\n'", "### Done\r\n\r\nIt\r\n"),
+        ):
+            command = f"X update on-track --body {quoted}"
+            self.assertTrue(approve.approves(command.replace("X", BOARD, 1), PREFIXES))
+            for shell in ("bash", "zsh"):
+                if not shutil.which(shell):
+                    continue
+                with self.subTest(shell=shell, body=body):
+                    done = subprocess.run(
+                        [shell, "-c", f'X() {{ {show} "$@"; }}; {command}'],
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                    )
+                    self.assertEqual(
+                        done.stdout.rstrip("\n"),
+                        repr(["update", "on-track", "--body", body]),
+                    )
 
 
 class Loaded(unittest.TestCase):
