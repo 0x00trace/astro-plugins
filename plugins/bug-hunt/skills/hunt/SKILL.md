@@ -2,7 +2,7 @@
 name: hunt
 description: Hunt for bugs and prove each one by reproducing it. With no arguments, maps the whole codebase into components and sends a read-only hunter through each, riskiest first. Also takes paths, an area or a symptom in words, or a change (diff, PR, branch, range), which Claude Code's /code-review reviews first; "confirm" reproduces findings already in the conversation. Reports confirmed bugs with the failing test that shows each, suspected ones with the repro that would confirm them, and which components were and weren't hunted. Use when the user asks to hunt or find bugs in a codebase, component or area, to check code that has never been reviewed, or to confirm review findings by reproducing them. When starting it yourself after a change, pass `diff` or the paths changed: with no arguments it hunts the whole codebase, which costs far more.
 argument-hint: "[nothing for the whole codebase | paths | an area or symptom | diff | PR | branch or A..B | confirm]"
-allowed-tools: Bash(git rev-parse *), Bash(git status *), Bash(git log *), Bash(git diff *), Bash(git branch *), Bash(git merge-base *), Bash(git ls-files *), Bash(gh pr view *), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/inventory.py), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/inventory.py *)
+allowed-tools: Bash(git rev-parse *), Bash(git status *), Bash(git log *), Bash(git diff *), Bash(git branch *), Bash(git merge-base *), Bash(git ls-files *), Bash(gh pr view *), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/inventory.py), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/inventory.py *), Bash(python3 '${CLAUDE_SKILL_DIR}/scripts/inventory.py'), Bash(python3 '${CLAUDE_SKILL_DIR}/scripts/inventory.py' *)
 ---
 
 # Hunt bugs and reproduce them

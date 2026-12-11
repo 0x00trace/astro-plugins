@@ -34,6 +34,24 @@ class SkillTest(unittest.TestCase):
         begin = self.body.index(start)
         return self.body[begin : self.body.index(end, begin)]
 
+    def test_each_script_rule_also_approves_the_path_as_code_mode_quotes_it(self):
+        # In Code Mode, a path spliced into the REPL's $ from a variable runs as
+        # python3 '/…/inventory.py', which the rule with the bare path doesn't match, so the skill
+        # stops for a permission prompt. The bare rules stay, for sessions without Code Mode.
+        rules = re.findall(
+            r"Bash\(python3 (\$\{CLAUDE_SKILL_DIR\}/scripts/[\w.]+)((?: \*)?)\)",
+            self.allowed,
+        )
+        self.assertEqual(
+            rules,
+            [
+                ("${CLAUDE_SKILL_DIR}/scripts/inventory.py", ""),
+                ("${CLAUDE_SKILL_DIR}/scripts/inventory.py", " *"),
+            ],
+        )
+        for script, rest in rules:
+            self.assertIn(f"Bash(python3 '{script}'{rest})", self.allowed)
+
     def test_the_description_fits_the_skill_listing(self):
         # Claude Code cuts a skill's description at 1,536 characters in the listing.
         self.assertLess(len(self.front["description"]), 1536)
