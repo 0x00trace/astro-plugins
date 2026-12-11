@@ -5,7 +5,6 @@ import contextlib
 import io
 import re
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -267,28 +266,30 @@ class TrackTest(unittest.TestCase):
             )
         self.assertIn("closingIssuesReferences", lists[0])
 
-    def test_it_writes_a_body_file_where_board_py_takes_one(self):
-        # board.py takes a body file only from the temp folder, which mktemp makes them in.
+    def test_it_passes_each_body_as_text_with_body(self):
+        # board.py reads no file for a body, so the skill gives it as text, in the two forms that
+        # run with no permission prompt.
         flat = self.body.replace("\n", " ")
-        self.assertIn(
-            "Write it to a `.md` file of your own in `/tmp` or the system's temp folder",
-            flat,
+        runs = re.findall(
+            r"^python3 \S+/board\.py (?:file|update) .*", self.body, re.MULTILINE
         )
-        self.assertIn("in a folder `mktemp -d` makes", flat)
-        made, path = tempfile.mkstemp(suffix=".md")
-        self.addCleanup(Path(path).unlink)
-        with open(made, "w") as f:
-            f.write("### Problem\n")
-        self.assertEqual(board.read_body(path), "### Problem\n")
+        self.assertTrue(runs)
+        for run in runs:
+            self.assertIn("--body", run)
+        self.assertIn("`board.py` reads no file for it", flat)
+        self.assertIn("--body ${body}", flat)
+        self.assertIn("--body \"$(cat <<'EOF'", flat)
+        self.assertNotIn("temp folder", flat)
+        for command in ("file", "update"):
+            _, out = help_text(board.main, [command, "--help"])
+            self.assertIn("--body BODY", out)
 
-    def test_update_copies_a_file_the_user_names_into_the_temp_folder(self):
-        # board.py update takes a body file only from the temp folder, and the user may name one
-        # in the repo.
+    def test_update_reads_a_file_the_user_names_and_passes_its_text(self):
         row = next(
             line for line in self.body.splitlines() if line.startswith("| `move ITEM")
         )
         self.assertIn(
-            "copy it to a `.md` file in the temp folder and pass the copy", row
+            "With a FILE the user names, read it and pass its text with `--body`", row
         )
 
     def test_it_files_no_issue_with_board_py_in_a_repo_that_isn_t_the_user_s(self):

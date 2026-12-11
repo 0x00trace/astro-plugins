@@ -1,12 +1,9 @@
 import contextlib
 import io
 import json
-import os
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -605,6 +602,15 @@ class FakeGh:
         )
 
 
+class Unread(io.StringIO):
+    """A stdin board.py must not read: it takes no body from stdin."""
+
+    def read(self, *_):
+        raise AssertionError("board.py read stdin")
+
+    readline = read
+
+
 class BoardTest(unittest.TestCase):
     def use(self, fake):
         self.fake = fake
@@ -634,10 +640,10 @@ class BoardTest(unittest.TestCase):
             self.addCleanup(patch.stop)
         return fake
 
-    def run_main(self, *argv, stdin=""):
+    def run_main(self, *argv):
         out, err = io.StringIO(), io.StringIO()
         original = sys.stdin
-        sys.stdin = io.StringIO(stdin)
+        sys.stdin = Unread()
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 code = board.main(list(argv))
@@ -1015,12 +1021,11 @@ class Sub(BoardTest):
 
 
 class Update(BoardTest):
-    def test_posts_the_body_from_a_file_with_the_status_graphql_spells(self):
+    def test_posts_the_body_given_with_the_status_graphql_spells(self):
         fake = self.use(FakeGh())
-        with tempfile.NamedTemporaryFile("w", suffix=".md") as f:
-            f.write("**Step 1 is done.**\n\n**Next:** #8\n")
-            f.flush()
-            code, out, _ = self.run_main("update", "at-risk", f.name)
+        code, out, _ = self.run_main(
+            "update", "at-risk", "--body", "**Step 1 is done.**\n\n**Next:** #8\n"
+        )
         self.assertEqual(code, 0)
         self.assertIn("Posted a status update (at-risk) on Printborn", out)
         self.assertEqual(
@@ -1034,262 +1039,69 @@ class Update(BoardTest):
             ],
         )
 
-    def test_reads_stdin_and_refuses_an_empty_body(self):
+    def test_refuses_an_empty_body(self):
         fake = self.use(FakeGh())
         self.assertEqual(
-            self.run_main("update", "complete", "-", stdin="All done.\n")[0], 0
+            self.run_main("update", "complete", "--body", "All done.\n")[0], 0
         )
         self.assertEqual(
             fake.mutations("createProjectV2StatusUpdate")[0]["s"], "COMPLETE"
         )
-        code, _, err = self.run_main("update", "on-track", "-", stdin="  \n")
+        code, _, err = self.run_main("update", "on-track", "--body", "  \n")
         self.assertEqual(code, 1)
         self.assertIn("body is empty", err)
 
-    def test_a_missing_file_is_an_error_not_a_traceback(self):
-        self.use(FakeGh())
-        code, _, err = self.run_main("update", "on-track", "/nonexistent/update.md")
-        self.assertEqual(code, 1)
-        self.assertIn("board.py:", err)
 
-
-class BodyFile(BoardTest):
-    """file and update post a body file's text, and the skills pre-approve them, so they take a
-    file only from the temp folder, where Claude writes one."""
-
-    def outside(self):
-        """A .md file outside the temp folder, as a key in ~/.ssh would be."""
-        here = Path(__file__).resolve().parents[1] / "README.md"
-        self.assertFalse(str(here).startswith(os.path.realpath(tempfile.gettempdir())))
-        return str(here)
+class Body(BoardTest):
+    """file and update post the text given with --body and read no file or stdin. The skills
+    pre-approve board.py, so a command that read one could post a file's text, such as a key in
+    ~/.ssh, with no permission prompt. Text given with --body is text Claude wrote into the
+    command, and a shell that reads a file into it, as "$(cat FILE)" does, asks first."""
 
     def posted(self, fake):
-        return (fake.filed, fake.mutations("createProjectV2StatusUpdate"))
+        return len(fake.filed) + len(fake.mutations("createProjectV2StatusUpdate"))
 
-    def temp_file(self, text, folder=None):
-        made, path = tempfile.mkstemp(suffix=".md", dir=folder)
-        self.addCleanup(os.unlink, path)
-        with open(made, "w") as f:
-            f.write(text)
-        return path
-
-    def run_reading(self, path, *argv):
-        """run_main with stdin a file opened from path, as a shell's < path gives it."""
-        with open(path) as given:
-            return self.run_given(given, *argv)
-
-    def run_given(self, given, *argv):
-        """run_main with stdin the file given."""
-        out, err = io.StringIO(), io.StringIO()
-        original = sys.stdin
-        sys.stdin = given
-        try:
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = board.main(list(argv))
-        finally:
-            sys.stdin = original
-        return code, out.getvalue(), err.getvalue()
-
-    def test_refuses_a_file_outside_the_temp_folder(self):
-        secret = self.outside()
-        for argv in (["file", "t", secret], ["update", "on-track", secret]):
+    def test_neither_reads_a_file_or_stdin(self):
+        body = "### Problem\n\nIt's broken: `x` fails.\n\n- one\n- two\n"
+        for argv in (
+            ["file", "t", "--body", body],
+            ["update", "on-track", "--body", body],
+        ):
             with self.subTest(argv[0]):
                 fake = self.use(FakeGh())
-                code, out, err = self.run_main(*argv)
-                self.assertEqual((code, out), (1, ""))
-                self.assertIn(f"{secret} isn't in the temp folder", err)
-                self.assertEqual(self.posted(fake), ([], []))
-
-    def test_refuses_a_link_or_a_path_out_of_the_temp_folder(self):
-        secret = self.outside()
-        with tempfile.TemporaryDirectory() as folder:
-            link = Path(folder) / "body.md"
-            link.symlink_to(secret)
-            climb = str(Path(folder) / ".." / ".." / secret.lstrip("/"))
-            for path in (str(link), climb):
-                with self.subTest(path=path):
-                    fake = self.use(FakeGh())
-                    code, _, err = self.run_main("update", "on-track", path)
-                    self.assertEqual(code, 1)
-                    self.assertIn("isn't in the temp folder", err)
-                    self.assertEqual(self.posted(fake), ([], []))
-
-    def test_takes_a_file_mktemp_makes_and_stdin(self):
-        fake = self.use(FakeGh())
-        path = self.temp_file("On track.\n")
-        self.assertEqual(self.run_main("update", "on-track", path)[0], 0)
+                with (
+                    mock.patch(
+                        "builtins.open", side_effect=AssertionError("opened a file")
+                    ),
+                    mock.patch("os.open", side_effect=AssertionError("opened a file")),
+                ):
+                    code, _, err = self.run_main(*argv)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.posted(fake), 1)
         self.assertEqual(
-            self.run_main("update", "on-track", "-", stdin="Still.\n")[0], 0
-        )
-        self.assertEqual(
-            [m["b"] for m in fake.mutations("createProjectV2StatusUpdate")],
-            ["On track.", "Still."],
+            fake.mutations("createProjectV2StatusUpdate")[0]["b"], body.strip()
         )
 
-    def test_refuses_a_path_through_a_link_loop_and_a_linked_folder(self):
-        # Python 3.11's realpath stops at the loop and normalizes loop/.. away, reading
-        # FOLDER/loop/../out/x as FOLDER/out/x, and opening that follows out.
-        secret = self.outside()
-        with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "loop").symlink_to("loop")
-            (Path(folder) / "out").symlink_to(Path(secret).parent)
-            fake = self.use(FakeGh())
-            code, _, err = self.run_main(
-                "update", "on-track", f"{folder}/loop/../out/{Path(secret).name}"
-            )
-        self.assertEqual(code, 1)
-        self.assertIn("isn't in the temp folder", err)
-        self.assertEqual(self.posted(fake), ([], []))
-
-    def test_refuses_a_folder_swapped_for_a_link_after_the_check(self):
-        secret = self.outside()
-        real_open, swapped = os.open, []
-        with tempfile.TemporaryDirectory() as folder:
-            inside = Path(folder) / "x"
-            inside.mkdir()
-            (inside / Path(secret).name).write_text("A decoy.\n")
-
-            def swap_then_open(path, flags, *rest, **kw):
-                if not swapped:
-                    swapped.append(path)
-                    shutil.rmtree(inside)
-                    inside.symlink_to(Path(secret).parent)
-                return real_open(path, flags, *rest, **kw)
-
-            fake = self.use(FakeGh())
-            with mock.patch.object(board.os, "open", swap_then_open):
-                code, _, err = self.run_main(
-                    "update", "on-track", str(inside / Path(secret).name)
-                )
-        self.assertTrue(swapped)
-        self.assertEqual(code, 1)
-        self.assertIn("isn't in the temp folder", err)
-        self.assertEqual(self.posted(fake), ([], []))
-
-    def test_refuses_a_file_of_yours_in_the_temp_folder_that_isn_t_markdown(self):
-        # Such as the Kerberos credentials many Linux systems keep in /tmp/krb5cc_UID.
-        made, path = tempfile.mkstemp(prefix="krb5cc_")
-        self.addCleanup(os.unlink, path)
-        os.write(made, b"a ticket\n")
-        os.close(made)
-        for run in (
-            lambda: self.run_main("file", "t", path),
-            lambda: self.run_reading(path, "update", "on-track", "-"),
+    def test_a_file_or_stdin_in_place_of_the_body_is_refused(self):
+        # As the two commands took a body before: a path, or - for stdin.
+        secret = str(Path(__file__).resolve())
+        for argv in (
+            ["file", "t", secret],
+            ["file", "t", "-"],
+            ["update", "on-track", secret],
+            ["update", "on-track", "-"],
         ):
-            with self.subTest(run=run):
+            with self.subTest(argv=argv):
                 fake = self.use(FakeGh())
-                code, _, err = run()
-                self.assertEqual(code, 1)
-                self.assertIn(f"{path} isn't a Markdown file, ending in .md", err)
-                self.assertEqual(self.posted(fake), ([], []))
-
-    def test_refuses_a_file_in_a_checkout_in_the_temp_folder(self):
-        # A repo cloned into /tmp, run from a folder in it, with secrets in its files.
-        with tempfile.TemporaryDirectory() as top:
-            (Path(top) / ".git").mkdir()
-            (Path(top) / "src").mkdir()
-            (Path(top) / "notes.md").write_text("A token.\n")
-            fake = self.use(FakeGh())
-            with mock.patch.object(board.os, "getcwd", return_value=f"{top}/src"):
-                code, _, err = self.run_main("update", "on-track", f"{top}/notes.md")
-        self.assertEqual(code, 1)
-        self.assertIn(f"{top}/notes.md is in the checkout board.py runs in", err)
-        self.assertEqual(self.posted(fake), ([], []))
-
-    def test_takes_a_heredoc_a_system_can_t_place(self):
-        # zsh hands board.py a heredoc as a file it has already deleted, which macOS may not
-        # give a path for.
-        fake = self.use(FakeGh())
-        made, path = tempfile.mkstemp(suffix=".md")
-        os.write(made, b"From a heredoc.\n")
-        os.close(made)
-        with (
-            open(path) as given,
-            mock.patch.object(board, "opened_path", return_value=None),
-        ):
-            os.unlink(path)
-            code, _, err = self.run_given(given, "update", "on-track", "-")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(
-            fake.mutations("createProjectV2StatusUpdate")[0]["b"], "From a heredoc."
-        )
-
-    @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "no /proc")
-    def test_refuses_a_file_named_as_linux_names_a_deleted_one(self):
-        # /proc ends a deleted file's path with " (deleted)", so a file named so, beside a link
-        # into the temp folder, read as that link.
-        with tempfile.TemporaryDirectory() as ok, tempfile.TemporaryDirectory() as out:
-            (Path(ok) / "ok.md").write_text("Fine.\n")
-            (Path(out) / "x.md (deleted)").write_text("A secret.\n")
-            (Path(out) / "x.md").symlink_to(Path(ok) / "ok.md")
-            fake = self.use(FakeGh())
-            folders = [os.path.realpath(ok)]
-            with mock.patch.object(board, "body_folders", return_value=folders):
-                code, _, err = self.run_reading(
-                    f"{out}/x.md (deleted)", "file", "t", "-"
-                )
-        self.assertEqual(code, 1)
-        self.assertIn("isn't in the temp folder", err)
-        self.assertEqual(self.posted(fake), ([], []))
-
-    @unittest.skipUnless(os.path.isdir("/tmp"), "no /tmp")
-    def test_takes_a_file_in_tmp_when_the_system_s_temp_folder_is_elsewhere(self):
-        # On macOS, $TMPDIR is a folder under /var/folders, while Claude Code's scratchpad is in
-        # /tmp.
-        elsewhere = str(Path(__file__).resolve().parent)
-        path = self.temp_file("On track.\n", folder="/tmp")
-        fake = self.use(FakeGh())
-        with mock.patch.object(board.tempfile, "gettempdir", return_value=elsewhere):
-            code, _, err = self.run_main("update", "on-track", path)
-        self.assertEqual(code, 0, err)
-        self.assertEqual(len(fake.mutations("createProjectV2StatusUpdate")), 1)
-
-    def test_refuses_the_working_folder_tempfile_falls_back_to(self):
-        # With no temp folder it can write to, tempfile gives the working folder: a repo's
-        # checkout, with its .env.
-        here = Path(__file__).resolve().parent
-        fake = self.use(FakeGh())
-        with (
-            mock.patch.object(board.tempfile, "gettempdir", return_value=str(here)),
-            mock.patch.object(board.os, "getcwd", return_value=str(here)),
-        ):
-            code, _, err = self.run_main(
-                "update", "on-track", str(here / "test_board.py")
-            )
-        self.assertEqual(code, 1)
-        self.assertIn("isn't in the temp folder", err)
-        self.assertEqual(self.posted(fake), ([], []))
-
-    @unittest.skipUnless(hasattr(os, "getuid"), "no user ids")
-    def test_refuses_a_file_in_the_temp_folder_that_another_user_owns(self):
-        path = self.temp_file("Theirs.\n")
-        fake = self.use(FakeGh())
-        with mock.patch.object(board.os, "getuid", return_value=os.getuid() + 1):
-            code, _, err = self.run_main("update", "on-track", path)
-        self.assertEqual(code, 1)
-        self.assertIn(f"{path} isn't yours", err)
-        self.assertEqual(self.posted(fake), ([], []))
-
-    def test_refuses_stdin_redirected_from_a_file_outside_the_temp_folder(self):
-        # A shell's < hands board.py the file itself, and - reads it.
-        secret = self.outside()
-        for argv in (["file", "t", "-"], ["update", "on-track", "-"]):
-            with self.subTest(argv[0]):
-                fake = self.use(FakeGh())
-                code, out, err = self.run_reading(secret, *argv)
-                self.assertEqual((code, out), (1, ""))
-                self.assertIn(f"{secret} isn't in the temp folder", err)
-                self.assertEqual(self.posted(fake), ([], []))
-
-    def test_takes_stdin_redirected_from_a_file_in_the_temp_folder(self):
-        # As zsh hands board.py a heredoc: a file it wrote in /tmp.
-        fake = self.use(FakeGh())
-        path = self.temp_file("Still on track.\n")
-        code, _, err = self.run_reading(path, "update", "on-track", "-")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(
-            fake.mutations("createProjectV2StatusUpdate")[0]["b"], "Still on track."
-        )
+                err = io.StringIO()
+                with (
+                    contextlib.redirect_stderr(err),
+                    self.assertRaises(SystemExit) as stop,
+                ):
+                    board.main(argv)
+                self.assertEqual(stop.exception.code, 2)
+                self.assertIn("--body", err.getvalue())
+                self.assertEqual(self.posted(fake), 0)
 
 
 class Show(BoardTest):
@@ -1960,22 +1772,19 @@ class CloseMilestone(BoardTest):
 class File(BoardTest):
     BODY = "### Problem\n\nIt's broken.\n"
 
-    def run_main(self, *argv, stdin=BODY):
-        return super().run_main(*argv, stdin=stdin)
-
     def test_files_it_with_its_labels_and_puts_it_on_the_board_with_a_priority(self):
         fake = self.use(FakeGh(priority=PRIORITIES))
         code, out, err = self.run_main(
             "file",
             " scope: fix it ",
-            "-",
+            "--body",
+            self.BODY,
             "--label",
             "fix",
             "--label",
             "Docs,BUG",
             "--priority",
             "p1",
-            stdin=self.BODY,
         )
         self.assertEqual(code, 0, err)
         self.assertEqual(
@@ -2008,7 +1817,7 @@ class File(BoardTest):
     def test_a_label_given_twice_is_made_once(self):
         fake = self.use(FakeGh())
         code, _, err = self.run_main(
-            "file", "t", "-", "--label", "new,New", "--label", "new"
+            "file", "t", "--body", self.BODY, "--label", "new,New", "--label", "new"
         )
         self.assertEqual(code, 0, err)
         self.assertEqual(fake.made_labels, ["new"])
@@ -2018,7 +1827,7 @@ class File(BoardTest):
         for argv, status in (((), "T"), (("--status", "in progress"), "P")):
             with self.subTest(argv=argv):
                 fake = self.use(FakeGh())
-                code, _, err = self.run_main("file", "t", "-", *argv)
+                code, _, err = self.run_main("file", "t", "--body", self.BODY, *argv)
                 self.assertEqual(code, 0, err)
                 self.assertEqual(fake.filed[0]["labels"], [])
                 self.assertEqual(
@@ -2029,18 +1838,11 @@ class File(BoardTest):
                 self.assertEqual(fake.mutations("createProjectV2Field"), [])
                 self.assertFalse(any("/labels" in c[1] for c in fake.calls))
 
-    def test_reads_the_body_from_a_file(self):
-        fake = self.use(FakeGh())
-        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as body:
-            body.write(self.BODY)
-        self.addCleanup(Path(body.name).unlink)
-        code, _, err = self.run_main("file", "t", body.name)
-        self.assertEqual(code, 0, err)
-        self.assertEqual(fake.filed[0]["body"], self.BODY)
-
     def test_a_board_with_no_priority_field_gets_one_after_the_issue_is_filed(self):
         self.use(FakeGh())
-        code, out, err = self.run_main("file", "t", "-", "--priority", "P0")
+        code, out, err = self.run_main(
+            "file", "t", "--body", self.BODY, "--priority", "P0"
+        )
         self.assertEqual(code, 0, err)
         self.assertEqual(
             out.splitlines(),
@@ -2052,28 +1854,29 @@ class File(BoardTest):
             ],
         )
 
-    def test_a_bad_status_priority_title_or_body_file_makes_nothing(self):
+    def test_a_bad_status_priority_or_title_makes_nothing(self):
         for argv, problem in (
             (
-                ("t", "-", "--status", "Doing"),
+                ("t", "--body", self.BODY, "--status", "Doing"),
                 "no status 'Doing'; it has Todo, In Progress, In Review, Done",
             ),
-            (("t", "-", "--priority", "P5"), "no priority 'P5'; it has P0, P1, P2"),
             (
-                ("t", "-", "--priority", "High"),
+                ("t", "--body", self.BODY, "--priority", "P5"),
+                "no priority 'P5'; it has P0, P1, P2",
+            ),
+            (
+                ("t", "--body", self.BODY, "--priority", "High"),
                 "the one board.py gives a board has P0, P1, P2, not 'High'",
             ),
-            ((" ", "-"), "an issue needs a title"),
-            (
-                ("t", os.path.join(tempfile.gettempdir(), "no-such-body.md")),
-                "No such file",
-            ),
-            (("t", "/nonexistent/body.md"), "isn't in the temp folder"),
+            ((" ", "--body", self.BODY), "an issue needs a title"),
         ):
             with self.subTest(problem=problem):
                 fake = self.use(FakeGh(priority=None if "High" in argv else PRIORITIES))
                 code, out, err = self.run_main(
-                    "file", *argv, "--label", "new", stdin=self.BODY
+                    "file",
+                    *argv,
+                    "--label",
+                    "new",
                 )
                 self.assertEqual((code, out), (1, ""))
                 self.assertIn(problem, err)
@@ -2088,7 +1891,7 @@ class File(BoardTest):
             with self.subTest(stdin=stdin):
                 fake = self.use(FakeGh())
                 code, out, err = self.run_main(
-                    "file", "t", "-", "--label", "new", stdin=stdin
+                    "file", "t", "--body", stdin, "--label", "new"
                 )
                 self.assertEqual((code, out), (1, ""))
                 self.assertEqual(err, "board.py: the issue's body is empty\n")
@@ -2105,7 +1908,9 @@ class File(BoardTest):
             with self.subTest(mutation=mutation):
                 fake = FakeGh()
                 self.use(failing(fake, mutation))
-                code, out, err = self.run_main("file", "t", "-", "--label", "new")
+                code, out, err = self.run_main(
+                    "file", "t", "--body", self.BODY, "--label", "new"
+                )
                 self.assertEqual(code, 1)
                 self.assertEqual(
                     out.splitlines(),
@@ -2124,7 +1929,14 @@ class File(BoardTest):
                 fake = FakeGh(priority=PRIORITIES)
                 self.use(failing(fake, mutation))
                 code, _, err = self.run_main(
-                    "file", "t", "-", "--status", "in progress", "--priority", "p1"
+                    "file",
+                    "t",
+                    "--body",
+                    self.BODY,
+                    "--status",
+                    "in progress",
+                    "--priority",
+                    "p1",
                 )
                 self.assertEqual(code, 1)
                 self.assertIn("HTTP 400", err)
@@ -2146,7 +1958,8 @@ class File(BoardTest):
         code, _, err = self.run_main(
             "file",
             "t",
-            "-",
+            "--body",
+            self.BODY,
             "--repo",
             "x/y",
             "--project",
@@ -2165,7 +1978,9 @@ class File(BoardTest):
 
     def test_a_label_another_run_made_meanwhile_is_used(self):
         fake = self.use(FakeGh(label_race={"new"}))
-        code, out, err = self.run_main("file", "t", "-", "--label", "new")
+        code, out, err = self.run_main(
+            "file", "t", "--body", self.BODY, "--label", "new"
+        )
         self.assertEqual(code, 0, err)
         self.assertEqual(out.splitlines()[0], "o/r has the label new now")
         self.assertEqual(fake.filed[0]["labels"], ["new"])
@@ -2173,14 +1988,18 @@ class File(BoardTest):
     def test_a_label_github_refuses_to_make_files_nothing(self):
         fake = FakeGh()
         self.use(failing(fake, "POST"))
-        code, out, err = self.run_main("file", "t", "-", "--label", "new")
+        code, out, err = self.run_main(
+            "file", "t", "--body", self.BODY, "--label", "new"
+        )
         self.assertEqual((code, out), (1, ""))
         self.assertIn("HTTP 400", err)
         self.assertEqual(fake.filed, [])
 
     def test_says_when_github_leaves_its_labels_off(self):
         self.use(FakeGh(cant_label=True))
-        code, out, err = self.run_main("file", "t", "-", "--label", "fix")
+        code, out, err = self.run_main(
+            "file", "t", "--body", self.BODY, "--label", "fix"
+        )
         self.assertEqual(code, 0, err)
         self.assertIn(
             "GitHub left off #50's labels fix, as you can't label issues in o/r",
@@ -2200,12 +2019,15 @@ class NotYours(BoardTest):
     )
 
     def test_file_refuses_it_even_with_not_mine(self):
-        # A pre-approved file posts a body file's text as an issue, and anyone can open one in
+        # A pre-approved file posts its body as an issue, and anyone can open one in
         # a public repo that isn't the user's, so it files only in the user's own.
-        for argv in (["file", "t", "-"], ["file", "t", "-", "--not-mine"]):
+        for argv in (
+            ["file", "t", "--body", "a secret"],
+            ["file", "t", "--body", "a secret", "--not-mine"],
+        ):
             with self.subTest(argv=argv):
                 fake = self.use(FakeGh(permission="READ"))
-                code, _, err = self.run_main(*argv, stdin="a secret")
+                code, _, err = self.run_main(*argv)
                 self.assertEqual(code, 1)
                 self.assertIn(
                     "o/r belongs to o, and your permission on it is read", err
@@ -2218,12 +2040,12 @@ class NotYours(BoardTest):
         # update posts a body's text on the board, and --not-mine is a flag Claude adds itself, so
         # it posts only on the user's own boards.
         for argv in (
-            ["update", "on-track", "-"],
-            ["update", "on-track", "-", "--not-mine"],
+            ["update", "on-track", "--body", "a secret"],
+            ["update", "on-track", "--body", "a secret", "--not-mine"],
         ):
             with self.subTest(argv=argv):
                 fake = self.use(FakeGh(permission="TRIAGE"))
-                code, _, err = self.run_main(*argv, stdin="a secret")
+                code, _, err = self.run_main(*argv)
                 self.assertEqual(code, 1)
                 self.assertIn(
                     "o/r belongs to o, and your permission on it is triage", err
@@ -2273,7 +2095,7 @@ class NotYours(BoardTest):
         for argv in self.WRITES:
             with self.subTest(argv[0]):
                 fake = self.use(FakeGh(permission="READ", views=[]))
-                code, _, err = self.run_main(*argv, stdin="on track")
+                code, _, err = self.run_main(*argv)
                 self.assertEqual(code, 1)
                 self.assertIn(
                     "o/r belongs to o, and your permission on it is read", err
@@ -3046,7 +2868,7 @@ class Gateway(BoardTest):
 
     def test_a_status_update_is_sent_once_and_may_have_been_posted(self):
         fake = self.through_gh(FakeGh(gateway={"createProjectV2StatusUpdate"}))
-        code, out, err = self.run_main("update", "on-track", "-", stdin="All done.\n")
+        code, out, err = self.run_main("update", "on-track", "--body", "All done.\n")
         self.assertEqual((code, out), (1, ""))
         self.assertIn("the status update may have been posted", err)
         self.assertIn("https://github.com/users/o/projects/20", err)
@@ -3054,7 +2876,7 @@ class Gateway(BoardTest):
 
     def test_an_issue_is_filed_once_and_may_have_been_filed(self):
         fake = self.through_gh(FakeGh(gateway={"POST issues"}))
-        code, out, err = self.run_main("file", "t", "-", stdin="body")
+        code, out, err = self.run_main("file", "t", "--body", "body")
         self.assertEqual((code, out), (1, ""))
         self.assertIn("the issue may have been filed", err)
         self.assertIn(
@@ -3064,7 +2886,7 @@ class Gateway(BoardTest):
 
     def test_a_label_made_before_the_error_is_made(self):
         fake = self.through_gh(FakeGh(gateway={"POST labels"}))
-        code, out, err = self.run_main("file", "t", "-", "--label", "new", stdin="body")
+        code, out, err = self.run_main("file", "t", "--body", "body", "--label", "new")
         self.assertEqual(code, 0, err)
         self.assertEqual(out.splitlines()[0], "o/r has the label new now")
         self.assertEqual(fake.filed[0]["labels"], ["new"])
@@ -3074,7 +2896,7 @@ class Gateway(BoardTest):
         fake = self.through_gh(
             FakeGh(gateway={"createProjectV2StatusUpdate"}, gateway_error=TIMEOUT)
         )
-        code, out, err = self.run_main("update", "on-track", "-", stdin="All done.\n")
+        code, out, err = self.run_main("update", "on-track", "--body", "All done.\n")
         self.assertEqual((code, out), (1, ""))
         self.assertIn("the status update may have been posted", err)
         self.assertEqual(len(fake.mutations("createProjectV2StatusUpdate")), 1)

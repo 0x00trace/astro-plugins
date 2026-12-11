@@ -12,13 +12,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import shlex
-import stat
 import subprocess
 import sys
-import tempfile
 import time
 from collections import defaultdict
 
@@ -1274,119 +1271,6 @@ def close_milestone(repo: str, title: str) -> str:
     )
 
 
-def body_folders() -> list[str]:
-    """The folders a body file has to be in: the system's temp folder and /tmp, where Claude
-    writes one. On macOS the first is under /var/folders, while Claude Code's scratchpad is in
-    /tmp. Not the working folder, which tempfile gives when no temp folder can be written to."""
-    here = os.path.realpath(os.getcwd())
-    system = os.path.realpath(tempfile.gettempdir())
-    found = [] if system == here else [system]
-    tmp = os.path.realpath("/tmp")
-    if os.path.isdir(tmp) and tmp not in found:
-        found.append(tmp)
-    return found
-
-
-def opened_path(fd: int) -> str | None:
-    """Where the file open as fd is, or None when this system can't say."""
-    try:
-        import fcntl
-
-        if hasattr(fcntl, "F_GETPATH"):  # macOS
-            got = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
-            return os.fsdecode(got.split(b"\0", 1)[0])
-    except (ImportError, OSError):
-        return None
-    try:
-        return os.readlink(f"/proc/self/fd/{fd}")  # Linux
-    except OSError:
-        return None
-
-
-def checkout() -> str:
-    """The top of the git checkout board.py runs in, or the working folder outside one."""
-    here = os.path.realpath(os.getcwd())
-    top = here
-    while not os.path.lexists(os.path.join(top, ".git")):
-        if os.path.dirname(top) == top:
-            return here
-        top = os.path.dirname(top)
-    return top
-
-
-def inside(folder: str, real: str) -> bool:
-    return os.path.commonpath([folder, real]) == folder
-
-
-def check_folder(path: str, real: str) -> None:
-    """Refuse a body file, at real with links and .. resolved, that isn't a .md file in
-    body_folders(), or is in the checkout board.py runs in. The skills pre-approve the commands
-    that post one, so they can't post a file from anywhere else, such as a key in ~/.ssh, the
-    Kerberos credentials in /tmp/krb5cc_UID, or a .env in a repo cloned into /tmp."""
-    folders = body_folders()
-    if not any(inside(f, real) for f in folders):
-        raise Fail(
-            f"{path} isn't in the temp folder, {' or '.join(folders) or 'which has none'}, "
-            "where a body file has to be. Write the body to a .md file there"
-        )
-    if not real.endswith(".md"):
-        raise Fail(
-            f"{path} isn't a Markdown file, ending in .md, which a body file has to be. "
-            "Write the body to a .md file in the temp folder"
-        )
-    if inside(checkout(), real):
-        raise Fail(
-            f"{path} is in the checkout board.py runs in, {checkout()}. Write the body to a .md "
-            "file in the temp folder outside it"
-        )
-
-
-def check_owner(path: str, fd: int) -> None:
-    """Refuse a body file open as fd that another user owns, such as one left in /tmp."""
-    if hasattr(os, "getuid") and os.fstat(fd).st_uid != os.getuid():
-        raise Fail(
-            f"{path} isn't yours, so board.py won't post it. Write the body to a file of your "
-            "own in the temp folder"
-        )
-
-
-def read_body(path: str) -> str:
-    """A Markdown file's text, or stdin's for -, checked by check_folder and check_owner. A
-    shell's < hands board.py a file as stdin, so that's checked the same way, while a pipe is
-    read as it is, and so is a heredoc: a file the shell deleted once it opened it, which no
-    command can name."""
-    if path == "-":
-        try:
-            fd = sys.stdin.fileno()
-            st = os.fstat(fd)
-        except (OSError, ValueError):  # io.UnsupportedOperation is both
-            return sys.stdin.read()
-        if stat.S_ISREG(st.st_mode) and st.st_nlink:
-            # /proc's path is already resolved, and isn't resolved again: a file named
-            # "x.md (deleted)" beside a link x.md would read as that link.
-            where = opened_path(fd)
-            if where is None:
-                raise Fail(
-                    "board.py can't tell where the file given as stdin is on this system. "
-                    "Pass it as FILE instead of -"
-                )
-            check_folder(where, where)
-        if stat.S_ISREG(st.st_mode):
-            check_owner("The file given as stdin", fd)
-        return sys.stdin.read()
-    real = os.path.realpath(path)
-    check_folder(path, real)
-    # O_NOFOLLOW: a link swapped in for the file after realpath isn't followed. The file opened
-    # is checked again where it really is, as real can name another file: a folder on the way
-    # swapped for a link meanwhile, or a link loop, which Python 3.11's realpath stops at, so
-    # FOLDER/loop/../out/x reads as FOLDER/out/x, which opening follows through out.
-    fd = os.open(real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-    with open(fd) as file:
-        check_folder(path, opened_path(fd) or os.path.realpath(real, strict=True))
-        check_owner(path, fd)
-        return file.read()
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     # --repo and --project go before or after the command. After it, SUPPRESS keeps the
@@ -1432,7 +1316,12 @@ def main(argv: list[str] | None = None) -> int:
         "at Todo",
     )
     f.add_argument("title", help="the issue's title")
-    f.add_argument("file", help="a Markdown file with its body, or - for stdin")
+    f.add_argument(
+        "--body",
+        required=True,
+        help="its body, as Markdown text. board.py reads no file for it: the skills pre-approve "
+        "board.py, so a file read here could be posted without a prompt",
+    )
     f.add_argument(
         "--label",
         action="append",
@@ -1484,7 +1373,9 @@ def main(argv: list[str] | None = None) -> int:
         "update", parents=[options, writes], help="post a status update on the board"
     )
     u.add_argument("status", choices=UPDATE_STATUSES)
-    u.add_argument("file", help="a Markdown file with its body, or - for stdin")
+    u.add_argument(
+        "--body", required=True, help="its body, as Markdown text, as for file"
+    )
     cm = commands.add_parser(
         "close-milestone",
         parents=[options, writes],
@@ -1552,7 +1443,7 @@ def main(argv: list[str] | None = None) -> int:
                         repo,
                         args.project,
                         args.title,
-                        read_body(args.file),
+                        args.body,
                         labels,
                         args.priority,
                         args.status,
@@ -1579,7 +1470,7 @@ def main(argv: list[str] | None = None) -> int:
                         "the views the board still needs"
                     ) from None
             else:
-                out = update(repo, args.project, args.status, read_body(args.file))
+                out = update(repo, args.project, args.status, args.body)
         except BaseException:
             # Any stop, Ctrl-C too: the changes made before it are on GitHub now.
             if said:

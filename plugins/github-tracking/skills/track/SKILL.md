@@ -15,14 +15,16 @@ A repo's work on GitHub is its issues, its milestones, and a Projects board link
 
 ```
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show                    # where the board stands
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py file "TITLE" FILE --label fix --priority P1   # file an issue, its body from a .md FILE in the temp folder or - for stdin, onto the board at Todo
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py file "TITLE" --body BODY --label fix --priority P1   # file an issue with that body, onto the board at Todo
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 12 "In Progress"   # an issue or PR, by number, OWNER/NAME#N or URL
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 31 40 Todo         # several at once
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py priority 12 P1         # its priority; a board with no Priority field gets one with P0, P1 and P2
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13         # 11, 12 and 13 become sub-issues of 10
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track FILE    # a status update, its body from a .md FILE in the temp folder or - for stdin
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track --body BODY    # a status update with that body
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py close-milestone "v1"    # close an open milestone by its title, once its issues and PRs are all closed
 ```
+
+Pass an issue's or a status update's body as text with `--body`: `board.py` reads no file for it. In Code Mode's REPL, keep the body in a variable and splice it in, as in ``$`python3 ${board} file ${title} --body ${body}` ``, which passes it as one argument. In a shell command, give it in a quoted heredoc: `--body "$(cat <<'EOF'`, then the body's lines, then `EOF` and `)"` on lines of their own. Both run with no permission prompt. Reading a file into it, as `"$(cat FILE)"` does, asks the user first.
 
 Read issues and PRs with `gh issue view`, `gh issue list`, `gh pr view` and `gh pr list`, which run without a permission prompt. The skill pre-approves no other `gh` command, so the user's permission mode and settings decide whether one asks first.
 
@@ -45,7 +47,7 @@ When the first word of the skill's argument is one of these operations, do what 
 | `show` | Run `board.py show`, and say where the project stands: what's in progress, what's next, and anything `show` marks as out of step, with the command that fixes each. Words after `show` say what to report on. |
 | `file DESCRIPTION` | Write an issue from the description by the rules below and file it with `board.py file`, which makes the labels the repo lacks and puts it on the board at Todo, with `--priority` by the rules below. Give its URL. Ask first only when the description doesn't say what's wrong or what to change. |
 | `start ISSUE` | Read the issue with `gh issue view`, move it to In Progress, and start work on it by the user's own rules for branches and plans. If this session already has an issue in progress, finish it, move it to In Review once its PR is open, or move it back to Todo first. Leave other issues at In Progress as they are, and don't ask about them: other sessions may be working on them. |
-| `move ITEM... STATUS`, `priority ITEM PRIORITY`, `sub PARENT ISSUE...` or `update STATUS [FILE]` | Run that command of `board.py` with the rest of the argument. `update` posts with the status the user gave, even when nothing changed. A FILE the user names outside the temp folder, such as one in the repo: copy it to a `.md` file in the temp folder and pass the copy, as `board.py` takes a body file only from there. With no file, write the body as [Keep the status update current](#keep-the-status-update-current) says, from the lists it gives. |
+| `move ITEM... STATUS`, `priority ITEM PRIORITY`, `sub PARENT ISSUE...` or `update STATUS [FILE]` | Run that command of `board.py` with the rest of the argument. `update` posts with the status the user gave, even when nothing changed. With a FILE the user names, read it and pass its text with `--body`. With no file, write the body as [Keep the status update current](#keep-the-status-update-current) says, from the lists it gives. |
 
 With no argument, or one whose first word isn't an operation, do what the user asked by the rest of this skill.
 
@@ -60,7 +62,7 @@ These are the user's rules in every repo of theirs. Where a repo's own rules say
 - A PR's body says `Closes #N` for each issue it finishes.
 - Write each issue so someone who wasn't in the conversation can start on it:
   - Title: the commit scope and what to change, in lowercase, such as `docs-site: add a switcher on each hub site`. The commit type goes in a label (`feat`, `fix`, `docs`, `test`, `chore` or `refactor`), not the title. Give it with `--label`, which makes it if the repo lacks it, and add the repo's other labels where they fit.
-  - Body, under these headings in this order, the same ones the user's GitHub issue forms use. Write it to a `.md` file of your own in `/tmp` or the system's temp folder, outside the repo, such as `body.md` in your scratchpad there or in a folder `mktemp -d` makes, and pass the file, or `-` to read it from stdin, as from a heredoc. `board.py` refuses a body file from anywhere else:
+  - Body, under these headings in this order, the same ones the user's GitHub issue forms use. Pass it with `--body`, as [above](#track-work-on-github) says:
     1. `### Problem`: what's wrong or missing, and the evidence: where it was found (link the issue or PR), the command and its output, or the numbers.
     2. `### Goal`: what to change, in a sentence or two, as the result the user gets. Leave how to build it to the plan unless the cause is already known.
     3. `### Acceptance criteria`: a checklist (`- [ ]`). Each item is one result that will be true when the issue is done, that someone can check as pass or fail, and that says how to check it: a named test, a command and the output it prints, or a screenshot. Give numbers for speed, size or counts. Include what must stay as it is when the change could break it. Describe the result, not how it's built.
@@ -100,7 +102,7 @@ In a repo that isn't the user's, post none: `board.py update` refuses one there,
 - The board's Item closed and Pull request merged workflows move an item to Done when it closes or merges. A new board has them on, and `show` lists any that are off. The API can't turn one on: the user switches it on in the board's Workflows settings.
 - The board's Auto-add sub-issues workflow puts the sub-issues `sub` makes on the board. Only an issue can be a parent or a sub-issue, not a PR.
 - A milestone stays open after its last issue or PR closes. `show` marks it, and once the user agrees, `board.py close-milestone TITLE` closes it.
-- A status update is a short post on the board, with one of `on-track`, `at-risk`, `off-track`, `complete` or `inactive`. The newest one shows at the top of the board. Write its body to a `.md` file in the temp folder and pass the file, or `-` to read it from stdin, as for an issue.
+- A status update is a short post on the board, with one of `on-track`, `at-risk`, `off-track`, `complete` or `inactive`. The newest one shows at the top of the board. Pass its body with `--body`, as for an issue.
 
 ## Saying where things stand
 
