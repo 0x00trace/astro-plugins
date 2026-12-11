@@ -41,7 +41,7 @@ class SkillTest(unittest.TestCase):
 
     def test_every_check_py_it_runs_is_pre_approved(self):
         # An unapproved run stops the skill for a permission prompt, or fails under -p.
-        runs = re.findall(r"^python3 (\S+check\.py)", self.body, re.MULTILINE)
+        runs = re.findall(r"^python3 '?(\S+?check\.py)'?", self.body, re.MULTILINE)
         self.assertTrue(runs)
         for script in set(runs):
             self.assertIn(f"Bash(python3 {script} *)", self.allowed)
