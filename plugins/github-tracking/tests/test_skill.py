@@ -149,6 +149,25 @@ class TrackTest(unittest.TestCase):
         commands = set(re.search(r"\{([a-z,-]+)\}", out).group(1).split(","))
         self.assertLessEqual(set(self.operations()) - {"start"}, commands)
 
+    def test_update_lists_every_pr_merged_since_the_latest_update(self):
+        # gh pr list stops at 30 unless given --limit, and GitHub's search at 1000 whatever the
+        # limit, so a busy stretch would drop PRs from the update without a word.
+        listed = [
+            c for c in re.findall(r"`(gh pr list [^`]*)`", self.body) if "merged:>" in c
+        ]
+        self.assertTrue(listed)
+        for command in listed:
+            self.assertIn("--state merged", command)
+            self.assertGreater(int(re.search(r"--limit (\d+)", command)[1]), 30)
+        self.assertRegex(self.body, r"comes back with 1000[^.]*split the range")
+
+    def test_it_says_what_the_first_status_update_covers(self):
+        self.assertRegex(
+            self.body,
+            r"first status update on a board[^.]*`No status update yet \(board made TIME\)`"
+            r"[^.]*since the board was made",
+        )
+
     def test_every_update_status_it_names_is_one_board_py_takes(self):
         named = set(
             re.findall(r"`(on-track|at-risk|off-track|complete|inactive)`", self.body)

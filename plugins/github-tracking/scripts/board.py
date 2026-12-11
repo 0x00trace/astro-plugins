@@ -900,6 +900,7 @@ def views(repo: str, project: int | None, said: list[str] | None = None) -> list
 
 ITEMS = (
     """query($id:ID!,$after:String){node(id:$id){... on ProjectV2{
+  createdAt
   workflows(first:20){nodes{name enabled}}
   views(first:50){nodes{"""
     + VIEW
@@ -1090,12 +1091,15 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
     latest = page["statusUpdates"]["nodes"]
     if latest:
         u = latest[0]
+        # To the second, as the next update covers the PRs merged after it, and GitHub's search
+        # takes the time as show gives it.
         lines.append(
-            f"Latest status update ({u['createdAt'][:10]}, {u['status'].lower().replace('_', '-')}):"
+            f"Latest status update ({u['createdAt']}, {u['status'].lower().replace('_', '-')}):"
         )
         lines += [f"  {line}" for line in u["body"].splitlines()]
     else:
-        lines.append("No status update yet")
+        # The first update covers the PRs merged since the board was made.
+        lines.append(f"No status update yet (board made {page['createdAt']})")
     return "\n".join(lines)
 
 
