@@ -195,13 +195,37 @@ def load_corkboard(root: Path) -> Corkboard | None:
 # ---------------------------------------------------------------- GitHub
 
 
+def every_node(
+    node: str, kind: str, field: str, fields: str, first: dict
+) -> list[dict]:
+    """A connection's nodes on a node, from its first page and every page after it. A connection
+    gives at most 100 a page, and GitHub sets no limit on blocked-by links or a board's repos."""
+    nodes, page = list(first["nodes"]), first["pageInfo"]
+    while page["hasNextPage"]:
+        found = gb.graphql(
+            f"query($i:ID!,$after:String){{node(id:$i){{... on {kind}{{{field}"
+            f"(first:100,after:$after){{pageInfo{{hasNextPage endCursor}} nodes{{{fields}}}}}}}}}}}",
+            i=node,
+            after=page["endCursor"],
+        )["node"][field]
+        nodes += found["nodes"]
+        page = found["pageInfo"]
+    return nodes
+
+
 def blockers(issue: str) -> set[str]:
     """The node ids of the issues an issue is blocked by."""
     found = gb.graphql(
-        "query($i:ID!){node(id:$i){... on Issue{blockedBy(first:100){nodes{id}}}}}",
+        "query($i:ID!){node(id:$i){... on Issue{blockedBy(first:100){"
+        "pageInfo{hasNextPage endCursor} nodes{id}}}}}",
         i=issue,
     )["node"]
-    return {b["id"] for b in ((found or {}).get("blockedBy") or {}).get("nodes", [])}
+    if not (found or {}).get("blockedBy"):
+        return set()
+    return {
+        b["id"]
+        for b in every_node(issue, "Issue", "blockedBy", "id", found["blockedBy"])
+    }
 
 
 class GitHub:
@@ -231,7 +255,8 @@ class GitHub:
         found = self.paged(
             """query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
             issues(first:100,after:$after){pageInfo{hasNextPage endCursor}
-            nodes{number id state body parent{number} blockedBy(first:50){nodes{number}}}}}}""",
+            nodes{number id state body parent{number}
+            blockedBy(first:100){pageInfo{hasNextPage endCursor} nodes{number}}}}}}""",
             ["repository", "issues"],
         )
         return [
@@ -241,7 +266,12 @@ class GitHub:
                 "state": i["state"],
                 "body": i["body"],
                 "parent": (i["parent"] or {}).get("number"),
-                "blocked_by": {b["number"] for b in i["blockedBy"]["nodes"]},
+                "blocked_by": {
+                    b["number"]
+                    for b in every_node(
+                        i["id"], "Issue", "blockedBy", "number", i["blockedBy"]
+                    )
+                },
             }
             for i in found
         ]
@@ -318,19 +348,36 @@ class GitHub:
 
     def projects(self) -> list[dict]:
         """The owner's projects, each with the repos linked to it."""
-        found = gb.graphql(
-            """query($owner:String!){repositoryOwner(login:$owner){... on ProjectV2Owner{
-            projectsV2(first:100){nodes{number title closed items{totalCount}
-            repositories(first:10){nodes{nameWithOwner}}}}}}}""",
-            owner=self.owner,
-        )["repositoryOwner"]["projectsV2"]["nodes"]
+        found, after = [], None
+        while True:
+            page = gb.graphql(
+                """query($owner:String!,$after:String){repositoryOwner(login:$owner){
+                ... on ProjectV2Owner{projectsV2(first:100,after:$after){
+                pageInfo{hasNextPage endCursor} nodes{id number title closed items{totalCount}
+                repositories(first:100){pageInfo{hasNextPage endCursor} nodes{nameWithOwner}}}}}}}""",
+                owner=self.owner,
+                **({"after": after} if after else {}),
+            )["repositoryOwner"]["projectsV2"]
+            found += page["nodes"]
+            if not page["pageInfo"]["hasNextPage"]:
+                break
+            after = page["pageInfo"]["endCursor"]
         return [
             {
                 "number": x["number"],
                 "title": x["title"],
                 "closed": x["closed"],
                 "items": x["items"]["totalCount"],
-                "repos": [r["nameWithOwner"] for r in x["repositories"]["nodes"]],
+                "repos": [
+                    r["nameWithOwner"]
+                    for r in every_node(
+                        x["id"],
+                        "ProjectV2",
+                        "repositories",
+                        "nameWithOwner",
+                        x["repositories"],
+                    )
+                ],
             }
             for x in found
         ]

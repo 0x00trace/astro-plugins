@@ -479,6 +479,97 @@ class PagesTest(CorkboardRepo):
         self.assertEqual([c for c in self.gh.calls if c[0] == "create_label"], [])
 
 
+class GraphQLPagesTest(unittest.TestCase):
+    """GitHub's GraphQL connections give at most 100 a page, and the rest from a cursor."""
+
+    def setUp(self):
+        # An owner with 120 boards, the last linked to 150 repos, and an issue blocked by 120.
+        self.boards = [f"B{n}" for n in range(1, 121)]
+        self.repos = [f"me/r{n}" for n in range(150)]
+        self.blockers = list(range(1000, 1120))
+        patcher = mock.patch.object(board, "graphql", self.graphql)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def page(self, items, query, field, after, node):
+        first = int(re.search(rf"{field}\(first:(\d+)", query).group(1))
+        at = int(after) if after else 0
+        return {
+            "pageInfo": {
+                "hasNextPage": at + first < len(items),
+                "endCursor": str(at + first),
+            },
+            "nodes": [node(x) for x in items[at : at + first]],
+        }
+
+    def graphql(self, query, *, once=False, **vars):
+        after = vars.get("after")
+        repos = lambda after: self.page(
+            self.repos, query, "repositories", after, lambda r: {"nameWithOwner": r}
+        )
+        blocked = lambda after: self.page(
+            self.blockers,
+            query,
+            "blockedBy",
+            after,
+            lambda n: {"number": n, "id": f"I{n}"},
+        )
+        if "node(id:" in query:
+            return {
+                "node": {
+                    "repositories" if "repositories(" in query else "blockedBy": (
+                        repos(after) if "repositories(" in query else blocked(after)
+                    )
+                }
+            }
+        if "projectsV2(" in query:
+            return {
+                "repositoryOwner": {
+                    "projectsV2": self.page(
+                        self.boards,
+                        query,
+                        "projectsV2",
+                        after,
+                        lambda b: {
+                            "id": b,
+                            "number": int(b[1:]),
+                            "title": b,
+                            "closed": False,
+                            "items": {"totalCount": 0},
+                            "repositories": repos(None),
+                        },
+                    )
+                }
+            }
+        if "issues(" in query:
+            issue = {
+                "number": 1,
+                "id": "I1",
+                "state": "OPEN",
+                "body": "",
+                "parent": None,
+                "blockedBy": blocked(None),
+            }
+            return {
+                "repository": {
+                    "issues": {"pageInfo": {"hasNextPage": False}, "nodes": [issue]}
+                }
+            }
+        raise AssertionError(query)
+
+    def test_projects_reads_every_board_and_every_repo_linked_to_one(self):
+        found = migrate.GitHub("me/game", None).projects()
+        self.assertEqual([x["title"] for x in found], self.boards)
+        self.assertEqual(found[-1]["repos"], self.repos)
+
+    def test_issues_reads_every_issue_an_issue_is_blocked_by(self):
+        found = migrate.GitHub("me/game", None).issues()
+        self.assertEqual(found[0]["blocked_by"], set(self.blockers))
+
+    def test_blockers_reads_every_one(self):
+        self.assertEqual(migrate.blockers("I1"), {f"I{n}" for n in self.blockers})
+
+
 class RerunTest(CorkboardRepo):
     def test_a_run_cut_short_finishes_what_is_missing_and_opens_no_duplicates(self):
         self.run_migrate("run")
@@ -1036,7 +1127,14 @@ class GatewayTest(unittest.TestCase):
             (
                 "blocked-by",
                 lambda: gh.add_blocked_by("C", "B"),
-                {"node": {"blockedBy": {"nodes": [{"id": "A"}, {"id": "B"}]}}},
+                {
+                    "node": {
+                        "blockedBy": {
+                            "pageInfo": {"hasNextPage": False},
+                            "nodes": [{"id": "A"}, {"id": "B"}],
+                        }
+                    }
+                },
             ),
         ):
             with self.subTest(what):
