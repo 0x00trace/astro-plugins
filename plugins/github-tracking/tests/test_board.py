@@ -1040,8 +1040,8 @@ class Update(BoardTest):
         )
 
     def test_takes_a_body_that_starts_with_a_dash_given_with_equals(self):
-        # The skill gives --body=TEXT: argparse reads a separate argument that starts with -
-        # and has no space as an option.
+        # argparse reads a separate --body argument that starts with - and has no space as an
+        # option, so the skill, the README and the help say to give such a body as --body=TEXT.
         for body in ("-x", "---\nDone", "--\nDone"):
             with self.subTest(body=body):
                 fake = self.use(FakeGh())
@@ -1055,29 +1055,32 @@ class Update(BoardTest):
         self.assertEqual(code, 0, err)
         self.assertEqual(fake.filed[0]["body"], "-x")
 
-    def test_a_body_argparse_reads_as_no_text_is_refused_without_a_traceback(self):
-        # Python 3.11.4's argparse reads --body=-- as [], and file and update called .strip()
-        # on it. Later releases read it as "--", which posts.
-        for argv in (["update", "on-track", "--body=--"], ["file", "t", "--body=--"]):
+    def test_a_body_of_only_dashes_is_refused_on_every_python(self):
+        # Python 3.11.4's argparse reads --body=-- as [], on which file and update called
+        # .strip(), and later releases read it as "--", which posted. --body -- is refused by
+        # argparse itself.
+        for argv in (
+            ["update", "on-track", "--body=--"],
+            ["file", "t", "--body=--"],
+            ["update", "on-track", "--body", "--"],
+            ["file", "t", "--body", "--"],
+        ):
             with self.subTest(argv=argv):
-                self.use(FakeGh())
+                fake = self.use(FakeGh())
                 err = io.StringIO()
                 with (
                     contextlib.redirect_stderr(err),
-                    mock.patch.object(
-                        board.argparse.Namespace,
-                        "__getattribute__",
-                        lambda ns, name: (
-                            [] if name == "body" else object.__getattribute__(ns, name)
-                        ),
-                    ),
                     self.assertRaises(SystemExit) as stop,
                 ):
                     board.main(argv)
                 self.assertEqual(stop.exception.code, 2)
-                self.assertIn(
-                    "--body takes the body's text, as in --body=TEXT", err.getvalue()
-                )
+                self.assertIn("--body", err.getvalue())
+                self.assertEqual(fake.filed, [])
+                self.assertEqual(fake.mutations("createProjectV2StatusUpdate"), [])
+                if "=" in argv[-1]:
+                    self.assertIn(
+                        "--body: a body of only -- isn't taken", err.getvalue()
+                    )
 
     def test_a_body_after_a_double_dash_is_left_as_it_is(self):
         # After --, argparse takes every argument as positional, so --body there isn't one.

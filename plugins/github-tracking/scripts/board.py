@@ -1392,9 +1392,10 @@ def main(argv: list[str] | None = None) -> int:
         "milestones and recently done issues",
     )
     args = parser.parse_args(argv)
-    if not isinstance(getattr(args, "body", ""), str):
-        # Some 3.11 releases read --body=-- as [].
-        parser.error("--body takes the body's text, as in --body=TEXT")
+    body = getattr(args, "body", "")
+    if not isinstance(body, str) or body == "--":
+        # Python 3.11.4's argparse reads --body=-- as [] and later releases as "--".
+        parser.error("--body: a body of only -- isn't taken")
 
     try:
         if args.repo and not re.fullmatch(r"[^/\s]+/[^/\s]+", args.repo):

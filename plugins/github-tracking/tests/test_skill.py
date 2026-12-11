@@ -289,6 +289,8 @@ class TrackTest(unittest.TestCase):
             _, out = help_text(board.main, [command, "--help"])
             self.assertIn("--body BODY", out)
         self.assertIn("with a space after `--body`, not `=`", flat)
+        # argparse reads such a body as an option, and the README and help say to use = for it.
+        self.assertIn("A body that starts with `-` and has no space", flat)
         _, out = help_text(board.main, ["file", "--help"])
         self.assertIn("goes as --body=TEXT", " ".join(out.split()))
 
