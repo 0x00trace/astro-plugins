@@ -1,7 +1,7 @@
 ---
 name: init
 description: Set up GitHub tracking for a repo with a GitHub remote - a Projects board linked to the repo, with a Priority field, views of its open work, milestones and recently done issues, and the repo's open issues on it. On a repo that already has a board, adds only what's missing or out of date, such as the views. Use when the user asks to set up, start or initialize a GitHub project, board, views or issue tracking for a repo, or says yes to setting one up.
-allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(gh repo view *)
+allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *), Bash(gh repo view *)
 ---
 
 # Set up tracking on GitHub
