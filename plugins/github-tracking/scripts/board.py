@@ -5,7 +5,7 @@ It finds the board linked to the repo and the board's Status and Priority fields
 repo needs to keep a project's ids in its CLAUDE.md. Commands: show where the board stands, file an
 issue onto the board, move issues and PRs to a status (adding them to the board first), make
 issues sub-issues of another, set an issue's or PR's priority, post a status update, give the
-board its views, and close a milestone whose issues and PRs are closed. Stdlib only, so any python3 runs it.
+board its In Review status and its views, and close a milestone whose issues and PRs are closed. Stdlib only, so any python3 runs it.
 """
 
 from __future__ import annotations
@@ -32,15 +32,24 @@ URL = re.compile(r"https://github\.com/([^/]+)/([^/]+)/(?:issues|pull)/(\d+)")
 NAMED = re.compile(r"([^/\s#]+)/([^/\s#]+)#(\d+)")
 # The REST version that can create a project's views.
 API_VERSION = "2026-03-10"
+# The status `views` gives a board between In Progress and Done, for an issue whose PR is open and
+# waiting for review: its name, color and description.
+IN_REVIEW = ("In Review", "BLUE", "Its pull request is open and waiting for review")
 # The views `views` gives a board. Each shows issues only, as an issue's PR shows in its Linked
 # pull requests. Open work and Milestones show each issue's priority and list P0 first. The API
-# can neither show nor sort by Created, Updated or Closed, so the done view keeps to the last two
-# weeks instead of sorting by when each issue closed.
+# can neither show nor sort by Created, Updated or Closed, so the done views keep to the last two
+# weeks instead of sorting by when each issue closed. Open work shows the open issues and those
+# closed since then, so its Done column holds the issues done lately: a filter's qualifiers all
+# have to match, and an open issue has no close date to be on or before the day two weeks ago.
+# was: the filters an earlier views gave the view, each with what the view lacked then.
 VIEWS = (
     {
         "name": "Open work",
         "layout": "board",
-        "filter": "is:issue is:open",
+        "filter": "is:issue -closed:<=@today-14d",
+        "was": {
+            "is:issue is:open": "the issues closed in the last two weeks in its Done column"
+        },
         "vertical_group_by": "Status",
         "fields": (
             "Title",
@@ -685,17 +694,18 @@ def canon(name: str) -> str:
 
 
 def made_by_views(view: dict, spec: dict, have: set[str]) -> str | None:
-    """Whether a view is spec as views makes it now ("now"), as it made it before its views
-    showed priority ("before"), or neither (None), such as one someone has changed since, given
-    the names of the board's fields."""
+    """Whether a view is spec as views makes it now ("now"), as an earlier views made it, before
+    its views showed priority or with a filter spec was ("before"), or neither (None), such as one
+    someone has changed since, given the names of the board's fields."""
 
     def names(key: str) -> list[str]:
         return [canon(n["name"]) for n in view[key]["nodes"] if n and n.get("name")]
 
+    old_filter = (view["filter"] or "") in spec.get("was", {})
     if (
         view["name"] != spec["name"]
         or view["layout"] != f"{spec['layout'].upper()}_LAYOUT"
-        or (view["filter"] or "") != spec["filter"]
+        or ((view["filter"] or "") != spec["filter"] and not old_filter)
         or names("groupByFields") != [f for f in [spec.get("group_by")] if f in have]
         or names("verticalGroupByFields")
         != [f for f in [spec.get("vertical_group_by")] if f in have]
@@ -711,10 +721,23 @@ def made_by_views(view: dict, spec: dict, have: set[str]) -> str | None:
     if shown == wanted and sort == [
         (f, "ASC") for f in [spec.get("sort_by")] if f in have
     ]:
-        return "now"
+        return "before" if old_filter else "now"
     if not sort and shown == wanted - {"Priority"}:
         return "before"
     return None
+
+
+def lacks(view: dict, spec: dict) -> list[str]:
+    """What a view an earlier views made lacks that spec has now, as views says it."""
+    out = []
+    # As made_by_views reads its sort.
+    if not any(
+        n and (n.get("field") or {}).get("name") for n in view["sortByFields"]["nodes"]
+    ):
+        out.append("each issue's priority, P0 first")
+    if (view["filter"] or "") in spec.get("was", {}):
+        out.append(spec["was"][view["filter"]])
+    return out
 
 
 def plan_views(
@@ -733,7 +756,7 @@ def plan_views(
     for spec in VIEWS:
         named = [(at, v) for at, v in enumerate(nodes) if v["name"] == spec["name"]]
         mine = [
-            (at, v["id"], kind)
+            (at, v["id"], kind, v)
             for at, v in named
             if (kind := made_by_views(v, spec, have)) in ("now", "before")
         ]
@@ -746,7 +769,7 @@ def plan_views(
         ]
     out, last, prev, moved = [], -1, None, False
     for spec, mine in plans:
-        now = [(at, id) for at, id, kind in mine if kind == "now" and at > last]
+        now = [(at, id) for at, id, kind, _ in mine if kind == "now" and at > last]
         if now and not moved:
             last, keep = now[0]
             why = None
@@ -754,12 +777,12 @@ def plan_views(
             keep, why = None, ""
         else:
             keep = None
-            if not any(kind == "now" for *_, kind in mine):
-                why = " again, with each issue's priority, P0 first"
+            if not any(kind == "now" for _, _, kind, _ in mine):
+                why = " again, with " + " and ".join(lacks(mine[0][3], spec))
             else:
                 why = f" again, to keep it after {prev}"
             moved = True
-        out.append((spec, keep, why, [id for _, id, _ in mine if id != keep]))
+        out.append((spec, keep, why, [id for _, id, _, _ in mine if id != keep]))
         prev = spec["name"]
     return out
 
@@ -775,6 +798,54 @@ def views_to_update(page: dict) -> list[str]:
         )
         if why or (why is None and drops)
     ]
+
+
+STATUS_OPTIONS = """query($f:ID!){node(id:$f){... on ProjectV2SingleSelectField{
+  options{id name color description}}}}"""
+
+
+def add_in_review(b: dict, said: list[str]) -> None:
+    """Give the board's Status field IN_REVIEW, after In Progress, or before Done on a board with no
+    In Progress, or last, and say so in said. updateProjectV2Field replaces a field's options, so
+    each option the field has goes back with its id, which keeps it and the items at it as they
+    are. The options go as variables, as their names and descriptions are the board's."""
+    options = graphql(STATUS_OPTIONS, f=b["field"]["id"])["node"]["options"]
+    if pick(options, IN_REVIEW[0]):
+        return
+    names = [o["name"].casefold() for o in options]
+    if "in progress" in names:
+        at = names.index("in progress") + 1
+    else:
+        at = next((i for i, n in enumerate(names) if at_done(n)), len(options))
+    name, color, description = IN_REVIEW
+    new = [
+        {k: o[k] or "" for k in ("id", "name", "color", "description")} for o in options
+    ]
+    new.insert(at, {"name": name, "color": color, "description": description})
+    # Made again after a gateway error that came after the change, it gives In Review a new id,
+    # which no item has had the time to be at.
+    gh(
+        "api",
+        "graphql",
+        "--input",
+        "-",
+        input=json.dumps(
+            {
+                "query": """mutation($f:ID!,$o:[ProjectV2SingleSelectFieldOptionInput!]!){
+                updateProjectV2Field(input:{fieldId:$f,singleSelectOptions:$o}){projectV2Field{
+                ... on ProjectV2SingleSelectField{id}}}}""",
+                "variables": {"f": b["field"]["id"], "o": new},
+            }
+        ),
+    )
+    after = options[at - 1 : at] if at else []
+    before = options[at : at + 1]
+    where = " and ".join(o["name"] for o in after + before)
+    if where:
+        where = (
+            ", between " if after and before else ", after " if after else ", before "
+        ) + where
+    said.append(f"Added the status {name} to {b['title']}{where}")
 
 
 def board_views(b: dict) -> list[dict]:
@@ -806,6 +877,7 @@ def views(repo: str, project: int | None, said: list[str] | None = None) -> list
     said = [] if said is None else said
     if not priority_field(graphql(FIELDS_QUERY, id=b["id"])["node"]["fields"]["nodes"]):
         add_priority_field(b, said)
+    add_in_review(b, said)
     found = graphql(VIEWS_QUERY, id=b["id"])["node"]
     ids = {
         canon(f["name"]): f["databaseId"]
@@ -1007,6 +1079,9 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
     stale = views_to_update(page)
     if stale and not theirs:
         lines.append("Views to update: " + ", ".join(stale))
+    # The status views gives a board, for an issue whose PR waits for review.
+    if not pick(b["field"]["options"], IN_REVIEW[0]) and not theirs:
+        lines.append(f"Statuses missing: {IN_REVIEW[0]}")
     lines.append(
         "Open milestones: "
         + (
@@ -1061,8 +1136,10 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
             label += f" ({c['state'].lower()})"
         elif at_done(status):
             label += " (open)"
-        # So is an issue still in progress after its work merged.
-        elif status.casefold() == "in progress" and c.get("__typename") == "Issue":
+        # So is an issue still in progress or in review after its work merged.
+        elif status.casefold() in ("in progress", IN_REVIEW[0].casefold()) and (
+            c.get("__typename") == "Issue"
+        ):
             merged = merged_prs(repo, c)
             if merged:
                 label += f" ({'PR' if len(merged) == 1 else 'PRs'} {', '.join(merged)} merged)"
@@ -1284,8 +1361,8 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser(
         "views",
         parents=[options, writes],
-        help="give the board a Priority field and views of its open work, milestones and "
-        "recently done issues",
+        help="give the board a Priority field, an In Review status, and views of its open work, "
+        "milestones and recently done issues",
     )
     args = parser.parse_args(argv)
 

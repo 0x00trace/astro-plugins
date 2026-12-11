@@ -197,6 +197,18 @@ class TrackTest(unittest.TestCase):
             r"[^.]*since the board was made",
         )
 
+    def test_it_moves_an_issue_to_the_status_views_adds_when_its_pr_opens(self):
+        # The status by the name views gives it, so move finds it on a board views set up.
+        _, body = skill("track")
+        self.assertIn(
+            f"move it to {board.IN_REVIEW[0]} when you open its PR",
+            body.replace("\n", " "),
+        )
+        _, init = skill("init")
+        readme = (PLUGIN / "README.md").read_text()
+        for text in (init, readme):
+            self.assertIn(f"an {board.IN_REVIEW[0]} status", text)
+
     def test_every_update_status_it_names_is_one_board_py_takes(self):
         named = set(
             re.findall(r"`(on-track|at-risk|off-track|complete|inactive)`", self.body)

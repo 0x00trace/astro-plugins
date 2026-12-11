@@ -32,6 +32,8 @@ class FakeGitHub:
         self.closed_items = []  # {number, state, status}, on the board already
         self.views = {v["name"] for v in board.VIEWS}
         self.views_to_update = []
+        # The board's Status options.
+        self.statuses = ["Todo", "In Progress", "In Review", "Done"]
         self.workflows_off = []
         self.latest_update = None
         self.linked = linked
@@ -65,9 +67,7 @@ class FakeGitHub:
             "title": "game",
             "field": {
                 "id": "F",
-                "options": [
-                    {"id": s, "name": s} for s in ("Todo", "In Progress", "Done")
-                ],
+                "options": [{"id": s, "name": s} for s in self.statuses],
             },
         }
 
@@ -101,6 +101,7 @@ class FakeGitHub:
         self.log("add_views")
         self.views = {v["name"] for v in board.VIEWS}
         self.views_to_update = []
+        self.statuses = ["Todo", "In Progress", "In Review", "Done"]
         return []
 
     def create_milestone(self, title, description):
@@ -768,6 +769,17 @@ class BoardTest(RepoTest):
         self.assertEqual(
             self.gh.calls, [("move", "me/other#5", "Done"), ("move", "#6", "Done")]
         )
+
+    def test_a_linked_board_with_no_in_review_status_gets_one(self):
+        self.gh.statuses = ["Todo", "In Progress", "Done"]
+        _, scan, _ = self.run_migrate("scan")
+        self.assertIn(
+            "add the status In Review to the board, with board.py views, which also gives "
+            "the board a Priority field if it has none",
+            scan,
+        )
+        self.run_migrate("run")
+        self.assertEqual(self.gh.calls, [("add_views",)])
 
     def test_a_linked_board_s_views_made_before_priority_are_updated(self):
         self.gh.views_to_update = ["Open work", "Milestones", "Recently done"]
