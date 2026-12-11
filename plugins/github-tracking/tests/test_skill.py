@@ -277,7 +277,8 @@ class TrackTest(unittest.TestCase):
         for run in runs:
             self.assertIn("--body", run)
         self.assertIn("`board.py` reads no file for it", flat)
-        self.assertIn("--body ${body}", flat)
+        self.assertIn("write that heredoc in the `$` template itself", flat)
+        self.assertIn("Don't splice the body in from a variable", flat)
         self.assertIn("--body \"$(cat <<'EOF'", flat)
         self.assertNotIn("temp folder", flat)
         for command in ("file", "update"):

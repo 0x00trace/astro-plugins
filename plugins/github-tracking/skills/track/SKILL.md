@@ -24,7 +24,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track --body BODY    # 
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py close-milestone "v1"    # close an open milestone by its title, once its issues and PRs are all closed
 ```
 
-Pass an issue's or a status update's body as text with `--body`: `board.py` reads no file for it. In Code Mode's REPL, keep the body in a variable and splice it in, as in ``$`python3 ${board} file ${title} --body ${body}` ``, which passes it as one argument. In a shell command, give it in a quoted heredoc: `--body "$(cat <<'EOF'`, then the body's lines, then `EOF` and `)"` on lines of their own. Both run with no permission prompt. Reading a file into it, as `"$(cat FILE)"` does, asks the user first.
+Pass an issue's or a status update's body as text with `--body`: `board.py` reads no file for it. Give the body in a quoted heredoc: `--body "$(cat <<'EOF'`, then the body's lines, then `EOF` and `)"` on lines of their own. In Code Mode's REPL, write that heredoc in the `$` template itself, with each backtick in the body written as `` \` `` and each `${` as `\${`. Don't splice the body in from a variable: Claude Code asks before it runs a command with a line that starts with `#`, such as a heading, inside a quoted argument, and the heredoc isn't one. Reading a file into `--body`, as `"$(cat FILE)"` does, asks the user first too.
 
 Read issues and PRs with `gh issue view`, `gh issue list`, `gh pr view` and `gh pr list`, which run without a permission prompt. The skill pre-approves no other `gh` command, so the user's permission mode and settings decide whether one asks first.
 
