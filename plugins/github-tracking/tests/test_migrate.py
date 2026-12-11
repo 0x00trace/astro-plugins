@@ -717,6 +717,19 @@ class BoardTest(RepoTest):
             [("add_views",), ("move", 5, "Done"), ("set_milestone_state", 1, "closed")],
         )
 
+    def test_a_closed_item_at_a_status_spelled_done_in_any_case_stays(self):
+        # move matches a status in any case, so a board's "done" is Done.
+        self.gh.closed_items = [
+            {"number": 5, "state": "CLOSED", "status": "In Progress"},
+            {"number": 6, "state": "CLOSED", "status": "done"},
+            {"number": 7, "state": "MERGED", "status": "DONE"},
+            {"number": 9, "state": "CLOSED", "status": None},
+        ]
+        _, scan, _ = self.run_migrate("scan")
+        self.assertIn("move 2 closed issues and PRs to Done: #5, #9", scan)
+        self.run_migrate("run")
+        self.assertEqual(self.gh.calls, [("move", 5, "Done"), ("move", 9, "Done")])
+
     def test_a_linked_board_s_views_made_before_priority_are_updated(self):
         self.gh.views_to_update = ["Open work", "Milestones", "Recently done"]
         _, scan, _ = self.run_migrate("scan")

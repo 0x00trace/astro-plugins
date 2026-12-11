@@ -250,6 +250,11 @@ def content(repo: str, ref: str) -> tuple[str, str, int]:
     return found["id"], found["__typename"], number
 
 
+def at_done(status: str | None) -> bool:
+    """Whether an item's status is the board's Done, in any case, as move matches a status."""
+    return (status or "").casefold() == "done"
+
+
 def pick(options: list[dict], name: str) -> dict | None:
     """The option of a single-select field with that name, in any case."""
     return next((o for o in options if o["name"].casefold() == name.casefold()), None)
@@ -1011,7 +1016,7 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         c = item["content"] or {}
         closed = c.get("state") in ("CLOSED", "MERGED")
         # A draft can't be closed, so at Done it's done.
-        if status == "Done" and (closed or c.get("__typename") == "DraftIssue"):
+        if at_done(status) and (closed or c.get("__typename") == "DraftIssue"):
             continue
         # Its priority, by the field's own name, which priority_field matches in any case.
         level = (
@@ -1033,7 +1038,7 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         # A closed item that isn't Done, or an open one that is, is the board out of step.
         if closed:
             label += f" ({c['state'].lower()})"
-        elif status == "Done":
+        elif at_done(status):
             label += " (open)"
         # So is an issue still in progress after its work merged.
         elif status.casefold() == "in progress" and c.get("__typename") == "Issue":

@@ -1238,6 +1238,38 @@ class Show(BoardTest):
             "  #41 shipped (PR #51 merged)", board.show("o/r", None).splitlines()
         )
 
+    def test_reads_a_status_spelled_done_in_any_case_as_done(self):
+        # move matches a status in any case, so a board's "done" is Done.
+        status = {
+            "id": "FIELD",
+            "options": [
+                {"id": "T", "name": "Todo"},
+                {"id": "P", "name": "In Progress"},
+                {"id": "D", "name": "done"},
+            ],
+        }
+        self.use(
+            FakeGh(
+                boards=[project(field=status)],
+                pages=[
+                    [
+                        item("done", 31, "merged", "CLOSED"),
+                        item("done", 29, "reopened"),
+                        item("done", title="an idea", kind="DraftIssue"),
+                    ]
+                ],
+            )
+        )
+        self.assertEqual(
+            board.show("o/r", None).splitlines()[1:],
+            [
+                "Open milestones: none",
+                "done:",
+                "  #29 reopened (open)",
+                "No status update yet",
+            ],
+        )
+
     def test_leaves_unmarked_an_issue_whose_linked_prs_haven_t_merged_since_it_opened(
         self,
     ):
