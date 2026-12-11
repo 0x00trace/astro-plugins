@@ -224,7 +224,6 @@ class TrackTest(unittest.TestCase):
             "when the user says to merge: once, after the last merge they asked for",
             "before you end a stretch of work that opened or merged PRs",
             # What changed, by the lists it names, and none posted when they're empty.
-            "Post nothing when all four come back empty",
             # Items the workflows haven't moved yet go to Done first, but not an open issue.
             "`(closed)` or `(merged)`",
             "Leave an open issue it marks `(PR #41 merged)`",
@@ -244,6 +243,15 @@ class TrackTest(unittest.TestCase):
         self.assertNotIn("status updates follow the user's own rules", body)
         # The update operation writes its body by this section, so the two can't differ.
         self.assertIn("write the body as [Keep the status update current]", body)
+        # One the user asks for goes out with their status, even when nothing changed.
+        self.assertIn(
+            "`update` posts with the status the user gave, even when nothing changed",
+            body,
+        )
+        self.assertIn(
+            "When no one asked for the update, post nothing if all four", flat
+        )
+        self.assertIn("When no one gave its status, pick it", flat)
         # The description loads the skill at those times.
         self.assertIn(
             "after PRs merge, before you end a stretch of work", fields["description"]
