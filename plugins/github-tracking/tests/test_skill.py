@@ -14,6 +14,10 @@ import board
 import migrate
 
 SKILLS = ["track", "init", "migrate"]
+# A rule that pre-approves one of the plugin's scripts.
+SCRIPT_RULE = re.compile(
+    r"Bash\(python3 (\$\{CLAUDE_PLUGIN_ROOT\}/scripts/\w+\.py)( [^)]*)?\)"
+)
 BOARD_SKILLS = ["track", "init"]
 # The gh commands each board skill runs without a permission prompt. Each only reads.
 GH_READS = {
@@ -53,6 +57,20 @@ class EverySkillTest(unittest.TestCase):
                 self.assertLess(len(front["description"]), 1536)
 
 
+class QuotedPathTest(unittest.TestCase):
+    def test_each_script_rule_also_approves_the_path_as_code_mode_quotes_it(self):
+        # In Code Mode, a path spliced into the REPL's $ from a variable runs as
+        # python3 '/…/board.py' show, which the rule with the bare path doesn't match, so the
+        # skill stops for a permission prompt.
+        for name in SKILLS:
+            with self.subTest(name):
+                allowed = skill(name)[0]["allowed-tools"]
+                rules = SCRIPT_RULE.findall(allowed)
+                self.assertTrue(rules)
+                for script, rest in rules:
+                    self.assertIn(f"Bash(python3 '{script}'{rest})", allowed)
+
+
 class BoardSkillsTest(unittest.TestCase):
     def test_every_board_py_command_each_runs_is_pre_approved(self):
         # An unapproved run stops the skill for a permission prompt, or fails outright under -p.
@@ -72,7 +90,9 @@ class BoardSkillsTest(unittest.TestCase):
             with self.subTest(name):
                 front, body = skill(name)
                 scripts = set(
-                    re.findall(r"python3 (\S+board\.py)", front["allowed-tools"] + body)
+                    re.findall(
+                        r"python3 '?(\S+?board\.py)", front["allowed-tools"] + body
+                    )
                 )
                 self.assertEqual(scripts, {"${CLAUDE_PLUGIN_ROOT}/scripts/board.py"})
         self.assertTrue((PLUGIN / "scripts" / "board.py").is_file())
@@ -124,7 +144,10 @@ class TrackTest(unittest.TestCase):
         # that the repo is the user's, and refuses one that isn't without --not-mine.
         self.assertEqual(
             self.front["allowed-tools"].split(", "),
-            ["Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *)"]
+            [
+                "Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *)",
+                "Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *)",
+            ]
             + [
                 f"Bash({command} *)"
                 for command in [
@@ -192,7 +215,9 @@ class MigrateTest(unittest.TestCase):
         self.assertIn(f"Bash(python3 {script} scan)", self.allowed)
         self.assertIn(f"Bash(python3 {script} scan *)", self.allowed)
         self.assertNotIn(f"Bash(python3 {script} *)", self.allowed)
+        self.assertNotIn(f"Bash(python3 '{script}' *)", self.allowed)
         self.assertNotIn(f"{script} run", self.allowed)
+        self.assertNotIn(f"{script}' run", self.allowed)
         for command in re.findall(r"`(git (?:log|show)) ", self.body):
             self.assertIn(f"Bash({command} *)", self.allowed)
         self.assertTrue((PLUGIN / "scripts" / "migrate.py").is_file())
