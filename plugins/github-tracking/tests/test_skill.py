@@ -160,10 +160,12 @@ class TrackTest(unittest.TestCase):
             self.assertIn("--state merged", command)
             self.assertGreater(int(re.search(r"--limit (\d+)", command)[1]), 30)
         self.assertRegex(self.body, r"comes back with 1000[^.]*split the range")
-        # merged:A..B takes in A, the time of the update that listed the PRs merged then.
-        self.assertNotRegex(self.body, r"merged:TIME\.\.")
+        # merged:A..B takes in A, the time of the update that listed the PRs merged then, so
+        # each range starts after its time.
+        self.assertNotRegex(self.body, r"merged:[^\s`\"]*\.\.")
+        self.assertIn("`merged:>TIME merged:<=MIDDLE` and `merged:>MIDDLE`", self.body)
         # The next update starts at the time this one is posted, after its list.
-        self.assertRegex(self.body, r"Run the lists again just before you post")
+        self.assertRegex(self.body, r"Run the list again just before you post")
 
     def test_it_says_what_the_first_status_update_covers(self):
         self.assertRegex(
