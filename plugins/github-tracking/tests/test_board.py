@@ -4,7 +4,6 @@ import json
 import re
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -603,6 +602,15 @@ class FakeGh:
         )
 
 
+class Unread(io.StringIO):
+    """A stdin board.py must not read: it takes no body from stdin."""
+
+    def read(self, *_):
+        raise AssertionError("board.py read stdin")
+
+    readline = read
+
+
 class BoardTest(unittest.TestCase):
     def use(self, fake):
         self.fake = fake
@@ -632,10 +640,10 @@ class BoardTest(unittest.TestCase):
             self.addCleanup(patch.stop)
         return fake
 
-    def run_main(self, *argv, stdin=""):
+    def run_main(self, *argv):
         out, err = io.StringIO(), io.StringIO()
         original = sys.stdin
-        sys.stdin = io.StringIO(stdin)
+        sys.stdin = Unread()
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 code = board.main(list(argv))
@@ -1013,12 +1021,11 @@ class Sub(BoardTest):
 
 
 class Update(BoardTest):
-    def test_posts_the_body_from_a_file_with_the_status_graphql_spells(self):
+    def test_posts_the_body_given_with_the_status_graphql_spells(self):
         fake = self.use(FakeGh())
-        with tempfile.NamedTemporaryFile("w", suffix=".md") as f:
-            f.write("**Step 1 is done.**\n\n**Next:** #8\n")
-            f.flush()
-            code, out, _ = self.run_main("update", "at-risk", f.name)
+        code, out, _ = self.run_main(
+            "update", "at-risk", "--body", "**Step 1 is done.**\n\n**Next:** #8\n"
+        )
         self.assertEqual(code, 0)
         self.assertIn("Posted a status update (at-risk) on Printborn", out)
         self.assertEqual(
@@ -1032,23 +1039,121 @@ class Update(BoardTest):
             ],
         )
 
-    def test_reads_stdin_and_refuses_an_empty_body(self):
+    def test_takes_a_body_that_starts_with_a_dash_given_with_equals(self):
+        # argparse reads a separate --body argument that starts with - and has no space as an
+        # option, so the skill, the README and the help say to give such a body as --body=TEXT.
+        for body in ("-x", "---\nDone", "--\nDone"):
+            with self.subTest(body=body):
+                fake = self.use(FakeGh())
+                code, _, err = self.run_main("update", "on-track", f"--body={body}")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(
+                    fake.mutations("createProjectV2StatusUpdate")[0]["b"], body
+                )
+        fake = self.use(FakeGh())
+        code, _, err = self.run_main("file", "t", "--body=-x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.filed[0]["body"], "-x")
+
+    def test_a_body_of_only_dashes_is_refused_on_every_python(self):
+        # Python 3.11.4's argparse reads --body=-- as [], on which file and update called
+        # .strip(), and later releases read it as "--", which posted. --body -- is refused by
+        # argparse itself.
+        for argv in (
+            ["update", "on-track", "--body=--"],
+            ["file", "t", "--body=--"],
+            ["update", "on-track", "--body", "--"],
+            ["file", "t", "--body", "--"],
+        ):
+            with self.subTest(argv=argv):
+                fake = self.use(FakeGh())
+                err = io.StringIO()
+                with (
+                    contextlib.redirect_stderr(err),
+                    self.assertRaises(SystemExit) as stop,
+                ):
+                    board.main(argv)
+                self.assertEqual(stop.exception.code, 2)
+                self.assertIn("--body", err.getvalue())
+                self.assertEqual(fake.filed, [])
+                self.assertEqual(fake.mutations("createProjectV2StatusUpdate"), [])
+                if "=" in argv[-1]:
+                    self.assertIn(
+                        "--body: a body of only -- isn't taken", err.getvalue()
+                    )
+
+    def test_a_body_after_a_double_dash_is_left_as_it_is(self):
+        # After --, argparse takes every argument as positional, so --body there isn't one.
+        fake = self.use(FakeGh())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+            board.main(["file", "--body", "text", "--", "--body", "foo"])
+        self.assertEqual(stop.exception.code, 2)
+        self.assertEqual(fake.filed, [])
+
+    def test_refuses_an_empty_body(self):
         fake = self.use(FakeGh())
         self.assertEqual(
-            self.run_main("update", "complete", "-", stdin="All done.\n")[0], 0
+            self.run_main("update", "complete", "--body", "All done.\n")[0], 0
         )
         self.assertEqual(
             fake.mutations("createProjectV2StatusUpdate")[0]["s"], "COMPLETE"
         )
-        code, _, err = self.run_main("update", "on-track", "-", stdin="  \n")
+        code, _, err = self.run_main("update", "on-track", "--body", "  \n")
         self.assertEqual(code, 1)
         self.assertIn("body is empty", err)
 
-    def test_a_missing_file_is_an_error_not_a_traceback(self):
-        self.use(FakeGh())
-        code, _, err = self.run_main("update", "on-track", "/nonexistent/update.md")
-        self.assertEqual(code, 1)
-        self.assertIn("board.py:", err)
+
+class Body(BoardTest):
+    """file and update post the text given with --body and read no file or stdin. The skills
+    pre-approve board.py, so a command that read one could post a file's text, such as a key in
+    ~/.ssh, with no permission prompt. Text given with --body is text Claude wrote into the
+    command, and a shell that reads a file into it, as "$(cat FILE)" does, asks first."""
+
+    def posted(self, fake):
+        return len(fake.filed) + len(fake.mutations("createProjectV2StatusUpdate"))
+
+    def test_neither_reads_a_file_or_stdin(self):
+        body = "### Problem\n\nIt's broken: `x` fails.\n\n- one\n- two\n"
+        for argv in (
+            ["file", "t", "--body", body],
+            ["update", "on-track", "--body", body],
+        ):
+            with self.subTest(argv[0]):
+                fake = self.use(FakeGh())
+                with (
+                    mock.patch(
+                        "builtins.open", side_effect=AssertionError("opened a file")
+                    ),
+                    mock.patch("os.open", side_effect=AssertionError("opened a file")),
+                ):
+                    code, _, err = self.run_main(*argv)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.posted(fake), 1)
+        self.assertEqual(
+            fake.mutations("createProjectV2StatusUpdate")[0]["b"], body.strip()
+        )
+
+    def test_a_file_or_stdin_in_place_of_the_body_is_refused(self):
+        # As the two commands took a body before: a path, or - for stdin.
+        secret = str(Path(__file__).resolve())
+        for argv in (
+            ["file", "t", secret],
+            ["file", "t", "-"],
+            ["update", "on-track", secret],
+            ["update", "on-track", "-"],
+        ):
+            with self.subTest(argv=argv):
+                fake = self.use(FakeGh())
+                err = io.StringIO()
+                with (
+                    contextlib.redirect_stderr(err),
+                    self.assertRaises(SystemExit) as stop,
+                ):
+                    board.main(argv)
+                self.assertEqual(stop.exception.code, 2)
+                self.assertIn("--body", err.getvalue())
+                self.assertEqual(self.posted(fake), 0)
 
 
 class Show(BoardTest):
@@ -1719,22 +1824,19 @@ class CloseMilestone(BoardTest):
 class File(BoardTest):
     BODY = "### Problem\n\nIt's broken.\n"
 
-    def run_main(self, *argv, stdin=BODY):
-        return super().run_main(*argv, stdin=stdin)
-
     def test_files_it_with_its_labels_and_puts_it_on_the_board_with_a_priority(self):
         fake = self.use(FakeGh(priority=PRIORITIES))
         code, out, err = self.run_main(
             "file",
             " scope: fix it ",
-            "-",
+            "--body",
+            self.BODY,
             "--label",
             "fix",
             "--label",
             "Docs,BUG",
             "--priority",
             "p1",
-            stdin=self.BODY,
         )
         self.assertEqual(code, 0, err)
         self.assertEqual(
@@ -1767,7 +1869,7 @@ class File(BoardTest):
     def test_a_label_given_twice_is_made_once(self):
         fake = self.use(FakeGh())
         code, _, err = self.run_main(
-            "file", "t", "-", "--label", "new,New", "--label", "new"
+            "file", "t", "--body", self.BODY, "--label", "new,New", "--label", "new"
         )
         self.assertEqual(code, 0, err)
         self.assertEqual(fake.made_labels, ["new"])
@@ -1777,7 +1879,7 @@ class File(BoardTest):
         for argv, status in (((), "T"), (("--status", "in progress"), "P")):
             with self.subTest(argv=argv):
                 fake = self.use(FakeGh())
-                code, _, err = self.run_main("file", "t", "-", *argv)
+                code, _, err = self.run_main("file", "t", "--body", self.BODY, *argv)
                 self.assertEqual(code, 0, err)
                 self.assertEqual(fake.filed[0]["labels"], [])
                 self.assertEqual(
@@ -1788,18 +1890,11 @@ class File(BoardTest):
                 self.assertEqual(fake.mutations("createProjectV2Field"), [])
                 self.assertFalse(any("/labels" in c[1] for c in fake.calls))
 
-    def test_reads_the_body_from_a_file(self):
-        fake = self.use(FakeGh())
-        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as body:
-            body.write(self.BODY)
-        self.addCleanup(Path(body.name).unlink)
-        code, _, err = self.run_main("file", "t", body.name)
-        self.assertEqual(code, 0, err)
-        self.assertEqual(fake.filed[0]["body"], self.BODY)
-
     def test_a_board_with_no_priority_field_gets_one_after_the_issue_is_filed(self):
         self.use(FakeGh())
-        code, out, err = self.run_main("file", "t", "-", "--priority", "P0")
+        code, out, err = self.run_main(
+            "file", "t", "--body", self.BODY, "--priority", "P0"
+        )
         self.assertEqual(code, 0, err)
         self.assertEqual(
             out.splitlines(),
@@ -1811,24 +1906,29 @@ class File(BoardTest):
             ],
         )
 
-    def test_a_bad_status_priority_title_or_body_file_makes_nothing(self):
+    def test_a_bad_status_priority_or_title_makes_nothing(self):
         for argv, problem in (
             (
-                ("t", "-", "--status", "Doing"),
+                ("t", "--body", self.BODY, "--status", "Doing"),
                 "no status 'Doing'; it has Todo, In Progress, In Review, Done",
             ),
-            (("t", "-", "--priority", "P5"), "no priority 'P5'; it has P0, P1, P2"),
             (
-                ("t", "-", "--priority", "High"),
+                ("t", "--body", self.BODY, "--priority", "P5"),
+                "no priority 'P5'; it has P0, P1, P2",
+            ),
+            (
+                ("t", "--body", self.BODY, "--priority", "High"),
                 "the one board.py gives a board has P0, P1, P2, not 'High'",
             ),
-            ((" ", "-"), "an issue needs a title"),
-            (("t", "/nonexistent/body.md"), "No such file"),
+            ((" ", "--body", self.BODY), "an issue needs a title"),
         ):
             with self.subTest(problem=problem):
                 fake = self.use(FakeGh(priority=None if "High" in argv else PRIORITIES))
                 code, out, err = self.run_main(
-                    "file", *argv, "--label", "new", stdin=self.BODY
+                    "file",
+                    *argv,
+                    "--label",
+                    "new",
                 )
                 self.assertEqual((code, out), (1, ""))
                 self.assertIn(problem, err)
@@ -1838,12 +1938,12 @@ class File(BoardTest):
                 )
 
     def test_an_empty_body_files_nothing(self):
-        # As a stdin that was never piped in: every issue the track skill writes has a body.
-        for stdin in ("", "  \n"):
-            with self.subTest(stdin=stdin):
+        # Every issue the track skill writes has a body.
+        for body in ("", "  \n"):
+            with self.subTest(body=body):
                 fake = self.use(FakeGh())
                 code, out, err = self.run_main(
-                    "file", "t", "-", "--label", "new", stdin=stdin
+                    "file", "t", "--body", body, "--label", "new"
                 )
                 self.assertEqual((code, out), (1, ""))
                 self.assertEqual(err, "board.py: the issue's body is empty\n")
@@ -1860,7 +1960,9 @@ class File(BoardTest):
             with self.subTest(mutation=mutation):
                 fake = FakeGh()
                 self.use(failing(fake, mutation))
-                code, out, err = self.run_main("file", "t", "-", "--label", "new")
+                code, out, err = self.run_main(
+                    "file", "t", "--body", self.BODY, "--label", "new"
+                )
                 self.assertEqual(code, 1)
                 self.assertEqual(
                     out.splitlines(),
@@ -1879,7 +1981,14 @@ class File(BoardTest):
                 fake = FakeGh(priority=PRIORITIES)
                 self.use(failing(fake, mutation))
                 code, _, err = self.run_main(
-                    "file", "t", "-", "--status", "in progress", "--priority", "p1"
+                    "file",
+                    "t",
+                    "--body",
+                    self.BODY,
+                    "--status",
+                    "in progress",
+                    "--priority",
+                    "p1",
                 )
                 self.assertEqual(code, 1)
                 self.assertIn("HTTP 400", err)
@@ -1895,14 +2004,14 @@ class File(BoardTest):
         # Run from another repo's checkout, a bare move would find that repo's #50 and board.
         fake = FakeGh(
             boards=[project(20, "A"), project(21, "B")],
-            permission="TRIAGE",
             priority=PRIORITIES,
         )
         self.use(failing(fake, "addProjectV2ItemById"))
         code, _, err = self.run_main(
             "file",
             "t",
-            "-",
+            "--body",
+            self.BODY,
             "--repo",
             "x/y",
             "--project",
@@ -1921,7 +2030,9 @@ class File(BoardTest):
 
     def test_a_label_another_run_made_meanwhile_is_used(self):
         fake = self.use(FakeGh(label_race={"new"}))
-        code, out, err = self.run_main("file", "t", "-", "--label", "new")
+        code, out, err = self.run_main(
+            "file", "t", "--body", self.BODY, "--label", "new"
+        )
         self.assertEqual(code, 0, err)
         self.assertEqual(out.splitlines()[0], "o/r has the label new now")
         self.assertEqual(fake.filed[0]["labels"], ["new"])
@@ -1929,14 +2040,18 @@ class File(BoardTest):
     def test_a_label_github_refuses_to_make_files_nothing(self):
         fake = FakeGh()
         self.use(failing(fake, "POST"))
-        code, out, err = self.run_main("file", "t", "-", "--label", "new")
+        code, out, err = self.run_main(
+            "file", "t", "--body", self.BODY, "--label", "new"
+        )
         self.assertEqual((code, out), (1, ""))
         self.assertIn("HTTP 400", err)
         self.assertEqual(fake.filed, [])
 
     def test_says_when_github_leaves_its_labels_off(self):
         self.use(FakeGh(cant_label=True))
-        code, out, err = self.run_main("file", "t", "-", "--label", "fix")
+        code, out, err = self.run_main(
+            "file", "t", "--body", self.BODY, "--label", "fix"
+        )
         self.assertEqual(code, 0, err)
         self.assertIn(
             "GitHub left off #50's labels fix, as you can't label issues in o/r",
@@ -1951,11 +2066,46 @@ class NotYours(BoardTest):
         ["move", "7", "Done"],
         ["sub", "7", "8"],
         ["priority", "7", "P1"],
-        ["update", "on-track", "-"],
         ["views"],
-        ["file", "t", "-", "--label", "new"],
         ["close-milestone", "v1"],
     )
+
+    def test_file_refuses_it_even_with_not_mine(self):
+        # A pre-approved file posts its body as an issue, and anyone can open one in
+        # a public repo that isn't the user's, so it files only in the user's own.
+        for argv in (
+            ["file", "t", "--body", "a secret"],
+            ["file", "t", "--body", "a secret", "--not-mine"],
+        ):
+            with self.subTest(argv=argv):
+                fake = self.use(FakeGh(permission="READ"))
+                code, _, err = self.run_main(*argv)
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    "o/r belongs to o, and your permission on it is read", err
+                )
+                self.assertIn("doesn't file issues there, even with --not-mine", err)
+                self.assertIn("gh issue create", err)
+                self.assertEqual((fake.filed, fake.made_labels), ([], []))
+
+    def test_update_refuses_it_even_with_not_mine(self):
+        # update posts a body's text on the board, and --not-mine is a flag Claude adds itself, so
+        # it posts only on the user's own boards.
+        for argv in (
+            ["update", "on-track", "--body", "a secret"],
+            ["update", "on-track", "--body", "a secret", "--not-mine"],
+        ):
+            with self.subTest(argv=argv):
+                fake = self.use(FakeGh(permission="TRIAGE"))
+                code, _, err = self.run_main(*argv)
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    "o/r belongs to o, and your permission on it is triage", err
+                )
+                self.assertIn(
+                    "doesn't post status updates there, even with --not-mine", err
+                )
+                self.assertEqual(fake.mutations("createProjectV2StatusUpdate"), [])
 
     def test_show_says_whose_it_is_and_leaves_its_settings_to_its_owner(self):
         self.use(
@@ -1997,7 +2147,7 @@ class NotYours(BoardTest):
         for argv in self.WRITES:
             with self.subTest(argv[0]):
                 fake = self.use(FakeGh(permission="READ", views=[]))
-                code, _, err = self.run_main(*argv, stdin="on track")
+                code, _, err = self.run_main(*argv)
                 self.assertEqual(code, 1)
                 self.assertIn(
                     "o/r belongs to o, and your permission on it is read", err
@@ -2770,7 +2920,7 @@ class Gateway(BoardTest):
 
     def test_a_status_update_is_sent_once_and_may_have_been_posted(self):
         fake = self.through_gh(FakeGh(gateway={"createProjectV2StatusUpdate"}))
-        code, out, err = self.run_main("update", "on-track", "-", stdin="All done.\n")
+        code, out, err = self.run_main("update", "on-track", "--body", "All done.\n")
         self.assertEqual((code, out), (1, ""))
         self.assertIn("the status update may have been posted", err)
         self.assertIn("https://github.com/users/o/projects/20", err)
@@ -2778,7 +2928,7 @@ class Gateway(BoardTest):
 
     def test_an_issue_is_filed_once_and_may_have_been_filed(self):
         fake = self.through_gh(FakeGh(gateway={"POST issues"}))
-        code, out, err = self.run_main("file", "t", "-", stdin="body")
+        code, out, err = self.run_main("file", "t", "--body", "body")
         self.assertEqual((code, out), (1, ""))
         self.assertIn("the issue may have been filed", err)
         self.assertIn(
@@ -2788,7 +2938,7 @@ class Gateway(BoardTest):
 
     def test_a_label_made_before_the_error_is_made(self):
         fake = self.through_gh(FakeGh(gateway={"POST labels"}))
-        code, out, err = self.run_main("file", "t", "-", "--label", "new", stdin="body")
+        code, out, err = self.run_main("file", "t", "--body", "body", "--label", "new")
         self.assertEqual(code, 0, err)
         self.assertEqual(out.splitlines()[0], "o/r has the label new now")
         self.assertEqual(fake.filed[0]["labels"], ["new"])
@@ -2798,7 +2948,7 @@ class Gateway(BoardTest):
         fake = self.through_gh(
             FakeGh(gateway={"createProjectV2StatusUpdate"}, gateway_error=TIMEOUT)
         )
-        code, out, err = self.run_main("update", "on-track", "-", stdin="All done.\n")
+        code, out, err = self.run_main("update", "on-track", "--body", "All done.\n")
         self.assertEqual((code, out), (1, ""))
         self.assertIn("the status update may have been posted", err)
         self.assertEqual(len(fake.mutations("createProjectV2StatusUpdate")), 1)

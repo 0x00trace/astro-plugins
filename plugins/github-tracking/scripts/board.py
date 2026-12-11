@@ -543,7 +543,7 @@ def file_issue(
     said = [] if said is None else said
     if not title.strip():
         raise Fail("an issue needs a title")
-    # As for a status update: an empty body is a file or a pipe that didn't hold it.
+    # As for a status update: an empty --body, such as a heredoc with nothing in it.
     if not body.strip():
         raise Fail("the issue's body is empty")
     b = board(repo, project)
@@ -1271,14 +1271,6 @@ def close_milestone(repo: str, title: str) -> str:
     )
 
 
-def read_body(path: str) -> str:
-    """A Markdown file's text, or stdin's for -."""
-    if path == "-":
-        return sys.stdin.read()
-    with open(path) as file:
-        return file.read()
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     # --repo and --project go before or after the command. After it, SUPPRESS keeps the
@@ -1324,7 +1316,13 @@ def main(argv: list[str] | None = None) -> int:
         "at Todo",
     )
     f.add_argument("title", help="the issue's title")
-    f.add_argument("file", help="a Markdown file with its body, or - for stdin")
+    f.add_argument(
+        "--body",
+        required=True,
+        help="its body, as Markdown text. One that starts with - and has no space goes as "
+        "--body=TEXT, or it's read as an option. board.py reads no file for it: the skills "
+        "pre-approve board.py, so a file read here could be posted without a prompt",
+    )
     f.add_argument(
         "--label",
         action="append",
@@ -1376,7 +1374,11 @@ def main(argv: list[str] | None = None) -> int:
         "update", parents=[options, writes], help="post a status update on the board"
     )
     u.add_argument("status", choices=UPDATE_STATUSES)
-    u.add_argument("file", help="a Markdown file with its body, or - for stdin")
+    u.add_argument(
+        "--body",
+        required=True,
+        help="its body, as Markdown text, as for file",
+    )
     cm = commands.add_parser(
         "close-milestone",
         parents=[options, writes],
@@ -1390,6 +1392,10 @@ def main(argv: list[str] | None = None) -> int:
         "milestones and recently done issues",
     )
     args = parser.parse_args(argv)
+    body = getattr(args, "body", "")
+    if not isinstance(body, str) or body == "--":
+        # Python 3.11.4's argparse reads --body=-- as [] and later releases as "--".
+        parser.error("--body: a body of only -- isn't taken")
 
     try:
         if args.repo and not re.fullmatch(r"[^/\s]+/[^/\s]+", args.repo):
@@ -1402,6 +1408,20 @@ def main(argv: list[str] | None = None) -> int:
                 {repo_of(repo, ref) for ref in (args.parent, *args.children)}
             )
         theirs = next(filter(None, map(not_mine, changed)), None)
+        # file and update post a body's text, and --not-mine is a flag Claude adds itself, so
+        # they post only in the user's own repos and on their boards. Anyone can open an issue in
+        # a public repo, and a board's owner can give the user a say on it.
+        if theirs and args.command == "file":
+            raise Fail(
+                f"{theirs}, so board.py doesn't file issues there, even with --not-mine. "
+                "File one by the repo's own process with gh issue create, which the skills "
+                "don't pre-approve, so the user sees it first"
+            )
+        if theirs and args.command == "update":
+            raise Fail(
+                f"{theirs}, so board.py doesn't post status updates there, even with "
+                "--not-mine. The user can post one on the board's page"
+            )
         if theirs and args.command != "show" and not args.not_mine:
             raise Fail(
                 f"{theirs}, so its issues and board follow its own process. Change them only "
@@ -1430,7 +1450,7 @@ def main(argv: list[str] | None = None) -> int:
                         repo,
                         args.project,
                         args.title,
-                        read_body(args.file),
+                        args.body,
                         labels,
                         args.priority,
                         args.status,
@@ -1457,7 +1477,7 @@ def main(argv: list[str] | None = None) -> int:
                         "the views the board still needs"
                     ) from None
             else:
-                out = update(repo, args.project, args.status, read_body(args.file))
+                out = update(repo, args.project, args.status, args.body)
         except BaseException:
             # Any stop, Ctrl-C too: the changes made before it are on GitHub now.
             if said:

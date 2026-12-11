@@ -141,7 +141,7 @@ class TrackTest(unittest.TestCase):
     def test_it_pre_approves_board_py_and_gh_reads_only(self):
         # Claude loads track before every change, so approving gh issue create or gh label create
         # here would let it file issues and make labels in any repo. board.py file checks first
-        # that the repo is the user's, and refuses one that isn't without --not-mine.
+        # that the repo is the user's, and refuses one that isn't, even with --not-mine.
         self.assertEqual(
             self.front["allowed-tools"].split(", "),
             [
@@ -236,7 +236,7 @@ class TrackTest(unittest.TestCase):
             "`at-risk`",
             "`off-track`",
             # Only in the user's own repos, and not when told not to.
-            "In a repo that isn't the user's, post one only when the user asks",
+            "In a repo that isn't the user's, post none: `board.py update` refuses one there",
             "CLAUDE.md",
         ):
             self.assertIn(said, flat)
@@ -265,6 +265,50 @@ class TrackTest(unittest.TestCase):
                 command, r'--search "(merged|created|closed):>TIME" --limit 1000'
             )
         self.assertIn("closingIssuesReferences", lists[0])
+
+    def test_it_passes_each_body_as_text_with_body(self):
+        # board.py reads no file for a body, so the skill gives it as text, in the two forms that
+        # run with no permission prompt.
+        flat = self.body.replace("\n", " ")
+        runs = re.findall(
+            r"^python3 \S+/board\.py (?:file|update) .*", self.body, re.MULTILINE
+        )
+        self.assertTrue(runs)
+        for run in runs:
+            self.assertIn("--body", run)
+        self.assertIn("`board.py` reads no file for it", flat)
+        self.assertIn("write that heredoc in the `$` template itself", flat)
+        self.assertIn("Don't splice the body in from a variable", flat)
+        # A line of the body that reads as the delimiter would end the heredoc there.
+        self.assertIn("--body \"$(cat <<'END_OF_BODY'", flat)
+        self.assertIn(
+            "If a line of the body reads `END_OF_BODY`, pick another word", flat
+        )
+        self.assertNotIn("temp folder", flat)
+        for command in ("file", "update"):
+            _, out = help_text(board.main, [command, "--help"])
+            self.assertIn("--body BODY", out)
+        self.assertIn("with a space after `--body`, not `=`", flat)
+        # argparse reads such a body as an option, and the README and help say to use = for it.
+        self.assertIn("A body that starts with `-` and has no space", flat)
+        _, out = help_text(board.main, ["file", "--help"])
+        self.assertIn("goes as --body=TEXT", " ".join(out.split()))
+
+    def test_update_reads_a_file_the_user_names_and_passes_its_text(self):
+        row = next(
+            line for line in self.body.splitlines() if line.startswith("| `move ITEM")
+        )
+        self.assertIn(
+            "With a FILE the user names, read it and pass its text with `--body`", row
+        )
+
+    def test_it_files_no_issue_with_board_py_in_a_repo_that_isn_t_the_user_s(self):
+        # board.py file refuses one even with --not-mine, so the skill doesn't send it there.
+        at = self.body.index("Add `--not-mine`")
+        refusing = self.body[at : self.body.index("\n", at)]
+        self.assertNotIn("`file`, `move`", refusing)
+        self.assertNotIn("`sub`, `update`", refusing)
+        self.assertIn("`file` and `update` refuse one even with it", refusing)
 
     def test_every_update_status_it_names_is_one_board_py_takes(self):
         named = set(
