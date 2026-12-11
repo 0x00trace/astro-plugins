@@ -83,20 +83,21 @@ REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 def on_github(words: list[str]) -> bool:
     """Whether a gh read stays on github.com and in the terminal: no -R or --repo naming another
-    host, no URL of another host, and no --web or -w, which opens a browser at its URL."""
+    host, no URL of another host, no --web or -w, which opens a browser at its URL, and no --jq,
+    -q, --template or -t, whose jq and templates read the environment, such as GH_TOKEN."""
     for i, word in enumerate(words):
         if "://" in word and not word.startswith("https://github.com/"):
             return False
         repo = None
         if word.startswith("--"):
             name, eq, value = word[2:].partition("=")
-            if name == "web":
+            if name in ("web", "jq", "template"):
                 return False
             if name == "repo":
                 repo = value if eq else (words[i + 1] if i + 1 < len(words) else "")
         elif word.startswith("-") and len(word) > 1:
             letters = word[1:]
-            if "w" in letters:
+            if set(letters) & set("wqt"):
                 return False
             if letters == "R":
                 repo = words[i + 1] if i + 1 < len(words) else ""

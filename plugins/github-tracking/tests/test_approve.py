@@ -177,6 +177,15 @@ class Approves(unittest.TestCase):
             "gh pr list --web --search secret",
             "gh pr list -w",
             "gh pr list -Lw 5",
+            # gh's jq reads the environment, such as GH_TOKEN: env and $ENV.
+            "gh issue list --limit 1 --json number -q env",
+            "gh issue view 1 --json title -qenv",
+            "gh issue view 1 --json title -q=env",
+            "gh pr list --json number --jq '$ENV'",
+            "gh pr list --json number --jq=env",
+            "gh pr list --json number -Lq 5 env",
+            "gh pr view 1 --json title --template '{{.title}}'",
+            "gh pr view 1 --json title -t '{{.title}}'",
             "",
         ):
             with self.subTest(command=command):
