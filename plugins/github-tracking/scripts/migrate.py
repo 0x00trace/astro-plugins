@@ -814,7 +814,7 @@ def plan_milestones(p: Plan) -> None:
             and m["title"].casefold() not in wanted_titles
         ):
             p.do(
-                f"close milestone {m['title']}, whose {m['closed_issues']} issues are all closed",
+                f"close milestone {m['title']}, whose {m['closed_issues']} issues and PRs are all closed",
                 lambda n=m["number"]: gh.set_milestone_state(n, "closed"),
             )
 

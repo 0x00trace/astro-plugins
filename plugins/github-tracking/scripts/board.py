@@ -1011,7 +1011,7 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         + (
             ", ".join(
                 f"{m['title']} ({m['closed_issues']} of {m['open_issues'] + m['closed_issues']} closed"
-                # Its issues are all closed and it's open: the board out of step.
+                # Its issues and PRs are all closed and it's open: the board out of step.
                 + (", done)" if milestone_done(m) else ")")
                 for m in milestones
             )

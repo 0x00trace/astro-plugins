@@ -726,7 +726,9 @@ class BoardTest(RepoTest):
         _, scan, _ = self.run_migrate("scan")
         self.assertIn("add the board's missing views: Milestones, Recently done", scan)
         self.assertIn("move 1 closed issues and PRs to Done: #5", scan)
-        self.assertIn("close milestone Factions, whose 4 issues are all closed", scan)
+        self.assertIn(
+            "close milestone Factions, whose 4 issues and PRs are all closed", scan
+        )
         self.assertIn("workflows that are off: Auto-add sub-issues", scan)
         self.assertIn("latest status update is from 2026-11-13", scan)
         self.run_migrate("run")
