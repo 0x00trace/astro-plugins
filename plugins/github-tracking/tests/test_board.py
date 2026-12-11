@@ -2097,7 +2097,8 @@ class Views(BoardTest):
                     {
                         "name": "Open work",
                         "layout": "board",
-                        # Its Done column shows the issues completed in the last two weeks.
+                        # Its Done column shows the issues closed in the last two weeks, but for those
+                        # closed as not planned.
                         "filter": 'is:issue -closed:<=@today-14d -reason:"not planned"',
                         "visible_fields": [1, 20, 4, 6, 5, 10],
                         "vertical_group_by": [3],
@@ -2219,6 +2220,31 @@ class Views(BoardTest):
         self.assertEqual((code, out, fake.option_updates), (1, "", []))
         self.assertIn("Run board.py views again", err)
 
+    def test_in_review_lost_and_unread_still_says_to_run_views_again(self):
+        fake = FakeGh(
+            boards=[project(field=OLD_STATUS)],
+            priority=PRIORITIES,
+            lost=("updateProjectV2Field",),
+        )
+
+        def gh(*args, input=None, once=False):
+            # The read-back after the gateway error fails too.
+            if (
+                fake.calls
+                and "--input" in fake.calls[-1]
+                and "color description" in str(args)
+            ):
+                raise board.Fail(
+                    "gh: HTTP 502: Bad Gateway (https://api.github.com/graphql)"
+                )
+            return fake(*args, input=input, once=once)
+
+        self.through_gh(gh)
+        code, out, err = self.run_main("views")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("so it wasn't asked again", err)
+        self.assertIn("Run board.py views again", err)
+
     def test_puts_in_review_before_done_or_last_on_a_board_with_other_statuses(self):
         for names, said, at in (
             (["Backlog", "Done"], "between Backlog and Done", 1),
@@ -2271,7 +2297,7 @@ class Views(BoardTest):
             out,
             [
                 (
-                    "Added Open work again, with the issues completed in the last two weeks"
+                    "Added Open work again, with the issues closed in the last two weeks"
                     f" in its Done column: {url}/2"
                 ),
                 f"Added Milestones again, to keep it after Open work: {url}/3",
@@ -2297,7 +2323,7 @@ class Views(BoardTest):
         self.assertEqual(
             out[0],
             "Added Open work again, with each issue's priority, P0 first and the issues"
-            " completed in the last two weeks in its Done column:"
+            " closed in the last two weeks in its Done column:"
             " https://github.com/users/o/projects/20/views/2",
         )
 

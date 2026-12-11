@@ -39,7 +39,8 @@ IN_REVIEW = ("In Review", "BLUE", "Its pull request is open and waiting for revi
 # pull requests. Open work and Milestones show each issue's priority and list P0 first. The API
 # can neither show nor sort by Created, Updated or Closed, so the done views keep to the last two
 # weeks instead of sorting by when each issue closed. Open work shows the open issues and those
-# completed since then, so its Done column holds the issues done lately: a filter's qualifiers all
+# closed since then, but for those closed as not planned, so its Done column holds the issues done
+# lately: a filter's qualifiers all
 # have to match, and an open issue has no close date to be on or before the day two weeks ago, nor
 # a close reason. A closed issue the board hasn't moved to Done shows in its own column, which show
 # marks (closed).
@@ -50,7 +51,7 @@ VIEWS = (
         "layout": "board",
         "filter": 'is:issue -closed:<=@today-14d -reason:"not planned"',
         "was": {
-            "is:issue is:open": "the issues completed in the last two weeks in its Done column"
+            "is:issue is:open": "the issues closed in the last two weeks in its Done column"
         },
         "vertical_group_by": "Status",
         "fields": (
@@ -843,7 +844,12 @@ def add_in_review(b: dict, said: list[str]) -> None:
             once=True,
         )
     except Unsure:
-        there = graphql(STATUS_OPTIONS, f=b["field"]["id"])["node"]["options"]
+        # GitHub may have made it before the error. If the field can't be read to see, the
+        # error stands, so main says to run views again.
+        try:
+            there = graphql(STATUS_OPTIONS, f=b["field"]["id"])["node"]["options"]
+        except Fail:
+            there = []
         if not pick(there, name):
             raise
     after = options[at - 1 : at] if at else []

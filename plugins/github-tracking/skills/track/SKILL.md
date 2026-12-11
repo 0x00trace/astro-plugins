@@ -92,7 +92,7 @@ Branches, commits, merges and status updates follow the user's own rules and the
 - `Not on the board:` the repo's open issues that aren't on the board, such as ones filed on GitHub's site or by a bot. Put them all on it at Todo with one `move`, as in `board.py move 31 40 Todo`.
 - `Workflows off:` the board's workflows that are switched off.
 - `Views missing:` the board's views of open work, milestones and recently done issues that it lacks. `/github-tracking:init` adds them, and only them.
-- `Views to update:` the board's views of open work, milestones and recently done issues that `/github-tracking:init` would make again, such as those made before they showed each issue's priority, or an Open work made before its Done column showed the issues completed in the last two weeks, or remove an old copy of. A view made again gets a new URL.
+- `Views to update:` the board's views of open work, milestones and recently done issues that `/github-tracking:init` would make again, such as those made before they showed each issue's priority, or an Open work made before its Done column showed the issues closed in the last two weeks, or remove an old copy of. A view made again gets a new URL.
 - `Statuses missing: In Review`: the board's Status field has no In Review. `/github-tracking:init` adds it between In Progress and Done, and every item keeps its status.
 
 ## Errors
