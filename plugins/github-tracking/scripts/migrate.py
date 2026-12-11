@@ -254,14 +254,24 @@ class GitHub:
             ["repository", "pullRequests"],
         )
 
+    def every_page(self, path: str) -> list[dict]:
+        """Every page of one of the repo's REST lists, which GitHub gives 100 at a time."""
+        found, page = [], 1
+        join = "&" if "?" in path else "?"
+        while True:
+            batch = json.loads(
+                gb.gh("api", f"repos/{self.repo}/{path}{join}per_page=100&page={page}")
+            )
+            found += batch
+            if len(batch) < 100:
+                return found
+            page += 1
+
     def milestones(self) -> list[dict]:
-        return json.loads(
-            gb.gh("api", f"repos/{self.repo}/milestones?state=all&per_page=100")
-        )
+        return self.every_page("milestones?state=all")
 
     def labels(self) -> set[str]:
-        found = json.loads(gb.gh("api", f"repos/{self.repo}/labels?per_page=100"))
-        return {label["name"].casefold() for label in found}
+        return {label["name"].casefold() for label in self.every_page("labels")}
 
     def board(self) -> dict | None:
         try:
