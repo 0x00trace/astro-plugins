@@ -1065,6 +1065,26 @@ class BodyFile(BoardTest):
     def posted(self, fake):
         return (fake.filed, fake.mutations("createProjectV2StatusUpdate"))
 
+    def temp_file(self, text, folder=None):
+        made, path = tempfile.mkstemp(suffix=".md", dir=folder)
+        self.addCleanup(os.unlink, path)
+        with open(made, "w") as f:
+            f.write(text)
+        return path
+
+    def run_reading(self, path, *argv):
+        """run_main with stdin a file opened from path, as a shell's < path gives it."""
+        out, err = io.StringIO(), io.StringIO()
+        original = sys.stdin
+        with open(path) as given:
+            sys.stdin = given
+            try:
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = board.main(list(argv))
+            finally:
+                sys.stdin = original
+        return code, out.getvalue(), err.getvalue()
+
     def test_refuses_a_file_outside_the_temp_folder(self):
         secret = self.outside()
         for argv in (["file", "t", secret], ["update", "on-track", secret]):
@@ -1091,10 +1111,7 @@ class BodyFile(BoardTest):
 
     def test_takes_a_file_mktemp_makes_and_stdin(self):
         fake = self.use(FakeGh())
-        made, path = tempfile.mkstemp(suffix=".md")
-        self.addCleanup(Path(path).unlink)
-        with open(made, "w") as f:
-            f.write("On track.\n")
+        path = self.temp_file("On track.\n")
         self.assertEqual(self.run_main("update", "on-track", path)[0], 0)
         self.assertEqual(
             self.run_main("update", "on-track", "-", stdin="Still.\n")[0], 0
@@ -1102,6 +1119,65 @@ class BodyFile(BoardTest):
         self.assertEqual(
             [m["b"] for m in fake.mutations("createProjectV2StatusUpdate")],
             ["On track.", "Still."],
+        )
+
+    @unittest.skipUnless(os.path.isdir("/tmp"), "no /tmp")
+    def test_takes_a_file_in_tmp_when_the_system_s_temp_folder_is_elsewhere(self):
+        # On macOS, $TMPDIR is a folder under /var/folders, while Claude Code's scratchpad is in
+        # /tmp.
+        elsewhere = str(Path(__file__).resolve().parent)
+        path = self.temp_file("On track.\n", folder="/tmp")
+        fake = self.use(FakeGh())
+        with mock.patch.object(board.tempfile, "gettempdir", return_value=elsewhere):
+            code, _, err = self.run_main("update", "on-track", path)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(fake.mutations("createProjectV2StatusUpdate")), 1)
+
+    def test_refuses_the_working_folder_tempfile_falls_back_to(self):
+        # With no temp folder it can write to, tempfile gives the working folder: a repo's
+        # checkout, with its .env.
+        here = Path(__file__).resolve().parent
+        fake = self.use(FakeGh())
+        with (
+            mock.patch.object(board.tempfile, "gettempdir", return_value=str(here)),
+            mock.patch.object(board.os, "getcwd", return_value=str(here)),
+        ):
+            code, _, err = self.run_main(
+                "update", "on-track", str(here / "test_board.py")
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("isn't in the temp folder", err)
+        self.assertEqual(self.posted(fake), ([], []))
+
+    @unittest.skipUnless(hasattr(os, "getuid"), "no user ids")
+    def test_refuses_a_file_in_the_temp_folder_that_another_user_owns(self):
+        path = self.temp_file("Theirs.\n")
+        fake = self.use(FakeGh())
+        with mock.patch.object(board.os, "getuid", return_value=os.getuid() + 1):
+            code, _, err = self.run_main("update", "on-track", path)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{path} isn't yours", err)
+        self.assertEqual(self.posted(fake), ([], []))
+
+    def test_refuses_stdin_redirected_from_a_file_outside_the_temp_folder(self):
+        # A shell's < hands board.py the file itself, and - reads it.
+        secret = self.outside()
+        for argv in (["file", "t", "-"], ["update", "on-track", "-"]):
+            with self.subTest(argv[0]):
+                fake = self.use(FakeGh())
+                code, out, err = self.run_reading(secret, *argv)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(f"{secret} isn't in the temp folder", err)
+                self.assertEqual(self.posted(fake), ([], []))
+
+    def test_takes_stdin_redirected_from_a_file_in_the_temp_folder(self):
+        # As zsh hands board.py a heredoc: a file it wrote in /tmp.
+        fake = self.use(FakeGh())
+        path = self.temp_file("Still on track.\n")
+        code, _, err = self.run_reading(path, "update", "on-track", "-")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            fake.mutations("createProjectV2StatusUpdate")[0]["b"], "Still on track."
         )
 
 

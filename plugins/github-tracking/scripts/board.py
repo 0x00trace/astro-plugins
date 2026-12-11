@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1273,24 +1274,83 @@ def close_milestone(repo: str, title: str) -> str:
     )
 
 
-def body_folder() -> str:
-    """The folder a body file has to be in: the system's temp folder, where Claude writes one."""
-    return os.path.realpath(tempfile.gettempdir())
+def body_folders() -> list[str]:
+    """The folders a body file has to be in: the system's temp folder and /tmp, where Claude
+    writes one. On macOS the first is under /var/folders, while Claude Code's scratchpad is in
+    /tmp. Not the working folder, which tempfile gives when no temp folder can be written to."""
+    here = os.path.realpath(os.getcwd())
+    system = os.path.realpath(tempfile.gettempdir())
+    found = [] if system == here else [system]
+    tmp = os.path.realpath("/tmp")
+    if os.path.isdir(tmp) and tmp not in found:
+        found.append(tmp)
+    return found
+
+
+def opened_path(fd: int) -> str | None:
+    """Where the file open as fd is, or None when this system can't say."""
+    try:
+        import fcntl
+
+        if hasattr(fcntl, "F_GETPATH"):  # macOS
+            got = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+            return os.fsdecode(got.split(b"\0", 1)[0])
+    except (ImportError, OSError):
+        return None
+    try:
+        # Linux. A file deleted since it was opened, as a shell's heredoc can be, ends so.
+        return os.readlink(f"/proc/self/fd/{fd}").removesuffix(" (deleted)")
+    except OSError:
+        return None
+
+
+def check_folder(path: str, real: str) -> None:
+    """Refuse a body file outside body_folders(). The skills pre-approve the commands that post
+    one, so they can't post a file from anywhere else, such as a key in ~/.ssh."""
+    folders = body_folders()
+    if not any(os.path.commonpath([f, real]) == f for f in folders):
+        raise Fail(
+            f"{path} isn't in the temp folder, {' or '.join(folders) or 'which has none'}, "
+            "where a body file has to be. Write the body to a file there, such as one mktemp "
+            "makes"
+        )
+
+
+def check_owner(path: str, fd: int) -> None:
+    """Refuse a body file open as fd that another user owns, such as one left in /tmp."""
+    if hasattr(os, "getuid") and os.fstat(fd).st_uid != os.getuid():
+        raise Fail(
+            f"{path} isn't yours, so board.py won't post it. Write the body to a file of your "
+            "own in the temp folder"
+        )
 
 
 def read_body(path: str) -> str:
-    """A Markdown file's text, or stdin's for -. The skills pre-approve the commands that post it,
-    so the file has to be in body_folder(), with its path resolved through links and .., and
-    those commands can't post a file from anywhere else, such as a key in ~/.ssh."""
+    """A Markdown file's text, or stdin's for -, resolved through links and .. and checked by
+    check_folder and check_owner. A shell's < hands board.py a file as stdin, so that's checked the same way,
+    while a pipe or a heredoc held in memory is read as it is."""
     if path == "-":
+        try:
+            fd = sys.stdin.fileno()
+            regular = stat.S_ISREG(os.fstat(fd).st_mode)
+        except (OSError, ValueError):  # io.UnsupportedOperation is both
+            regular = False
+        if regular:
+            where = opened_path(fd)
+            if where is None:
+                raise Fail(
+                    "board.py can't tell where the file given as stdin is on this system. "
+                    "Pass it as FILE instead of -"
+                )
+            check_folder(where, os.path.realpath(where))
+            check_owner(where, fd)
         return sys.stdin.read()
-    folder, real = body_folder(), os.path.realpath(path)
-    if os.path.commonpath([folder, real]) != folder:
-        raise Fail(
-            f"{path} isn't in the temp folder {folder}, where a body file has to be. Write "
-            "the body to a file there, such as one mktemp makes"
-        )
-    with open(real) as file:
+    real = os.path.realpath(path)
+    check_folder(path, real)
+    # O_NOFOLLOW: a link swapped in after realpath read the path isn't followed.
+    fd = os.open(real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with open(fd) as file:
+        check_owner(path, fd)
         return file.read()
 
 

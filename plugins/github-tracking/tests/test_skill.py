@@ -142,7 +142,7 @@ class TrackTest(unittest.TestCase):
     def test_it_pre_approves_board_py_and_gh_reads_only(self):
         # Claude loads track before every change, so approving gh issue create or gh label create
         # here would let it file issues and make labels in any repo. board.py file checks first
-        # that the repo is the user's, and refuses one that isn't without --not-mine.
+        # that the repo is the user's, and refuses one that isn't, even with --not-mine.
         self.assertEqual(
             self.front["allowed-tools"].split(", "),
             [
@@ -270,13 +270,23 @@ class TrackTest(unittest.TestCase):
     def test_it_writes_a_body_file_where_board_py_takes_one(self):
         # board.py takes a body file only from the temp folder, which mktemp makes them in.
         flat = self.body.replace("\n", " ")
-        self.assertIn("Write it to a file in the system's temp folder", flat)
+        self.assertIn(
+            "Write it to a file of your own in `/tmp` or the system's temp folder", flat
+        )
         self.assertIn("`mktemp`", flat)
         made, path = tempfile.mkstemp(suffix=".md")
         self.addCleanup(Path(path).unlink)
         with open(made, "w") as f:
             f.write("### Problem\n")
         self.assertEqual(board.read_body(path), "### Problem\n")
+
+    def test_update_copies_a_file_the_user_names_into_the_temp_folder(self):
+        # board.py update takes a body file only from the temp folder, and the user may name one
+        # in the repo.
+        row = next(
+            line for line in self.body.splitlines() if line.startswith("| `move ITEM")
+        )
+        self.assertIn("copy it into the temp folder and pass the copy", row)
 
     def test_it_files_no_issue_with_board_py_in_a_repo_that_isn_t_the_user_s(self):
         # board.py file refuses one even with --not-mine, so the skill doesn't send it there.
