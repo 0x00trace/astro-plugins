@@ -1,6 +1,8 @@
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,6 +37,7 @@ def skill_loaded(root):
     text = MARK.format(root=root) + "\n\n# Track work on GitHub\n"
     return {
         "type": "user",
+        "isMeta": True,
         "message": {"role": "user", "content": [{"type": "text", "text": text}]},
     }
 
@@ -94,6 +97,9 @@ class Approves(unittest.TestCase):
             f"{QUOTED} update on-track --body {BODY}",
             f"{BOARD} update on-track --body='-x'",
             f"{BOARD} update on-track --body=-x",
+            # A body from GitHub's web page has CRLF line ends, kept as they are in single quotes.
+            f"{BOARD} update on-track --body '### Done\r\n\r\nIt\r\n'",
+            f"{BOARD} move 12 a=b",
             (
                 'gh pr list --state merged --search "merged:>2026-12-10T23:34:59Z" --limit 1000 '
                 "--json number,title,mergedAt,closingIssuesReferences"
@@ -139,6 +145,10 @@ class Approves(unittest.TestCase):
             f'{BOARD} file t --body "unclosed',
             f"{BOARD} file t --body 'a\0b'",
             f"{BOARD} show #; rm -rf ~",
+            # zsh reads a word that starts with = as the path of that command.
+            "gh pr list --search =python3",
+            f"{BOARD} file t --body =x",
+            f'{BOARD} file t --body "x"=y =z',
             # No heredoc, the skill's quoted one included: bash 5.3 ends one in $(...) at a
             # line that only starts with its word, and runs what follows.
             f"{BOARD} file t --body \"$(cat <<'W'\nx\nW\n)\"",
@@ -174,39 +184,23 @@ class Approves(unittest.TestCase):
 
     def test_what_it_approves_reaches_the_command_as_it_reads_it(self):
         # bash and zsh hand board.py the body as the hook reads it: one argument, $ and ` kept.
-        argv = [sys.executable, "-c", "import sys; print(repr(sys.argv[1:]))"]
-        command = f"{QUOTED} update on-track --body {BODY}".replace(QUOTED, "X")
+        show = (
+            shlex.quote(sys.executable) + " -c 'import sys; print(repr(sys.argv[1:]))'"
+        )
+        command = f"X update on-track --body {BODY}"
         for shell in ("bash", "zsh"):
-            if not any(
-                (Path(p) / shell).exists() for p in os.environ["PATH"].split(":")
-            ):
+            if not shutil.which(shell):
                 continue
             with self.subTest(shell=shell):
                 done = subprocess.run(
-                    [
-                        shell,
-                        "-c",
-                        'X() { "$@"; }; X '
-                        + " ".join(argv[:2])
-                        + " "
-                        + repr(argv[2])
-                        + " "
-                        + command[2:],
-                    ],
+                    [shell, "-c", f'X() {{ {show} "$@"; }}; {command}'],
                     capture_output=True,
                     text=True,
                     check=True,
                 )
+                body = '### Problem\n\nIt\'s `x`, "quoted", $HOME and $(id).\n\n### Goal\n\n- [ ] done'
                 self.assertEqual(
-                    done.stdout.strip(),
-                    repr(
-                        [
-                            "update",
-                            "on-track",
-                            "--body",
-                            '### Problem\n\nIt\'s `x`, "quoted", $HOME and $(id).\n\n### Goal\n\n- [ ] done',
-                        ]
-                    ),
+                    done.stdout.strip(), repr(["update", "on-track", "--body", body])
                 )
 
 
@@ -235,6 +229,9 @@ class Loaded(unittest.TestCase):
                 },
             },
             {"type": "user", "message": {"content": MARK.format(root=root)}},
+            # A prompt that starts with the mark, such as one claude -p is fed from an issue.
+            {k: v for k, v in skill_loaded(root).items() if k != "isMeta"},
+            {**skill_loaded(root), "isMeta": "true"},
             skill_loaded("/other"),
             skill_loaded(root + "x"),
         )

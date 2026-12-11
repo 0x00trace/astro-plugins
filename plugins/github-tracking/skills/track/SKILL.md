@@ -15,12 +15,12 @@ A repo's work on GitHub is its issues, its milestones, and a Projects board link
 
 ```
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show                    # where the board stands
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py file "TITLE" --body "BODY" --label fix --priority P1   # file an issue with that body, onto the board at Todo
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py file "TITLE" --body 'BODY' --label fix --priority P1   # file an issue with that body, onto the board at Todo
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 12 "In Progress"   # an issue or PR, by number, OWNER/NAME#N or URL
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 31 40 Todo         # several at once
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py priority 12 P1         # its priority; a board with no Priority field gets one with P0, P1 and P2
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13         # 11, 12 and 13 become sub-issues of 10
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track --body "BODY"    # a status update with that body
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track --body 'BODY'    # a status update with that body
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py close-milestone "v1"    # close an open milestone by its title, once its issues and PRs are all closed
 ```
 

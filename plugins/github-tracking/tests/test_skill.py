@@ -266,6 +266,15 @@ class TrackTest(unittest.TestCase):
             )
         self.assertIn("closingIssuesReferences", lists[0])
 
+    def test_its_examples_give_the_body_in_single_quotes(self):
+        # Claude copies the examples, and the hook approves no double-quoted body with $, a
+        # backtick or ! in it, so they show the form it does approve.
+        readme = (PLUGIN / "README.md").read_text()
+        for text in (self.body, readme):
+            self.assertNotIn('--body "', text)
+        self.assertIn("--body 'BODY'", self.body)
+        self.assertIn("--body 'BODY'", readme)
+
     def test_it_passes_each_body_as_text_with_body(self):
         # board.py reads no file for a body, so the skill gives it as text, in single quotes,
         # the one form the plugin's hook approves in every turn (tests/test_approve.py).

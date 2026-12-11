@@ -42,7 +42,7 @@ def inert(text: str) -> bool:
     words of BARE, text in single quotes, a quote written as \', and text in double quotes with
     none of $, backtick, backslash or ! in it. A heredoc isn't taken: shells end one at different
     lines, and bash ends one in $(...) at a line that only starts with its word."""
-    if "\0" in text or "\r" in text:
+    if "\0" in text:
         return False
     i, start = 0, True
     while i < len(text):
@@ -69,8 +69,8 @@ def inert(text: str) -> bool:
                 return False
             i, start = end + 1, False
             continue
-        # A # that starts a word starts a comment.
-        if c in BARE and not (c == "#" and start):
+        # A # that starts a word starts a comment, and zsh reads =WORD as the path of WORD.
+        if c in BARE and not (c in "#=" and start):
             i, start = i + 1, False
             continue
         return False
@@ -131,7 +131,8 @@ def loaded(transcript: str, root: str) -> bool:
             if "Base directory for this skill: " not in line:
                 continue
             entry = json.loads(line)
-            if entry.get("type") != "user":
+            # Claude Code marks the block it adds as meta; a prompt that starts with the mark isn't.
+            if entry.get("type") != "user" or entry.get("isMeta") is not True:
                 continue
             content = entry.get("message", {}).get("content")
             for block in content if isinstance(content, list) else []:
