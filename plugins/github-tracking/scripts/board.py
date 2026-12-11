@@ -543,7 +543,7 @@ def file_issue(
     said = [] if said is None else said
     if not title.strip():
         raise Fail("an issue needs a title")
-    # As for a status update: an empty body is a file or a pipe that didn't hold it.
+    # As for a status update: an empty --body, such as a heredoc with nothing in it.
     if not body.strip():
         raise Fail("the issue's body is empty")
     b = board(repo, project)
@@ -1271,6 +1271,19 @@ def close_milestone(repo: str, title: str) -> str:
     )
 
 
+def bind_body(argv: list[str]) -> list[str]:
+    """Join --body and the argument after it as --body=TEXT, so a body that starts with -, such
+    as -x or ---, is taken as the body. argparse reads such an argument as an option."""
+    out = []
+    rest = iter(argv)
+    for arg in rest:
+        if arg == "--body":
+            body = next(rest, None)
+            arg = arg if body is None else f"--body={body}"
+        out.append(arg)
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     # --repo and --project go before or after the command. After it, SUPPRESS keeps the
@@ -1388,7 +1401,7 @@ def main(argv: list[str] | None = None) -> int:
         help="give the board a Priority field, an In Review status, and views of its open work, "
         "milestones and recently done issues",
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_args(bind_body(sys.argv[1:] if argv is None else argv))
 
     try:
         if args.repo and not re.fullmatch(r"[^/\s]+/[^/\s]+", args.repo):

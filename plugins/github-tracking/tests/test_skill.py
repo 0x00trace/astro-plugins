@@ -279,7 +279,11 @@ class TrackTest(unittest.TestCase):
         self.assertIn("`board.py` reads no file for it", flat)
         self.assertIn("write that heredoc in the `$` template itself", flat)
         self.assertIn("Don't splice the body in from a variable", flat)
-        self.assertIn("--body \"$(cat <<'EOF'", flat)
+        # A line of the body that reads as the delimiter would end the heredoc there.
+        self.assertIn("--body \"$(cat <<'END_OF_BODY'", flat)
+        self.assertIn(
+            "If a line of the body reads `END_OF_BODY`, pick another word", flat
+        )
         self.assertNotIn("temp folder", flat)
         for command in ("file", "update"):
             _, out = help_text(board.main, [command, "--help"])

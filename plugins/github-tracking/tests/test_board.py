@@ -1039,6 +1039,22 @@ class Update(BoardTest):
             ],
         )
 
+    def test_takes_a_body_that_starts_with_a_dash(self):
+        # The skill passes --body and its text as two arguments, and argparse reads a second one
+        # that starts with - and has no space as an option.
+        for body in ("-x", "---\nDone", "--"):
+            with self.subTest(body=body):
+                fake = self.use(FakeGh())
+                code, _, err = self.run_main("update", "on-track", "--body", body)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(
+                    fake.mutations("createProjectV2StatusUpdate")[0]["b"], body
+                )
+        fake = self.use(FakeGh())
+        code, _, err = self.run_main("file", "t", "--body", "-x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.filed[0]["body"], "-x")
+
     def test_refuses_an_empty_body(self):
         fake = self.use(FakeGh())
         self.assertEqual(
@@ -1886,12 +1902,12 @@ class File(BoardTest):
                 )
 
     def test_an_empty_body_files_nothing(self):
-        # As a stdin that was never piped in: every issue the track skill writes has a body.
-        for stdin in ("", "  \n"):
-            with self.subTest(stdin=stdin):
+        # Every issue the track skill writes has a body.
+        for body in ("", "  \n"):
+            with self.subTest(body=body):
                 fake = self.use(FakeGh())
                 code, out, err = self.run_main(
-                    "file", "t", "--body", stdin, "--label", "new"
+                    "file", "t", "--body", body, "--label", "new"
                 )
                 self.assertEqual((code, out), (1, ""))
                 self.assertEqual(err, "board.py: the issue's body is empty\n")
