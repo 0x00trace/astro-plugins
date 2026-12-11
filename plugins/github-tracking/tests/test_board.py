@@ -477,9 +477,19 @@ class FakeGh:
                 }
             }
         elif "projectsV2" in query:
+            first = int(re.search(r"projectsV2\(first:(\d+)", query).group(1))
+            at = int(vars.get("after") or 0)
             data = {
                 "repository": {
-                    "projectsV2": {"nodes": [answer(b, query) for b in self.boards]}
+                    "projectsV2": {
+                        "pageInfo": {
+                            "hasNextPage": at + first < len(self.boards),
+                            "endCursor": str(at + first),
+                        },
+                        "nodes": [
+                            answer(b, query) for b in self.boards[at : at + first]
+                        ],
+                    }
                 }
             }
         elif "issueOrPullRequest" in query:
@@ -635,6 +645,13 @@ class BoardTest(unittest.TestCase):
 
 
 class FindsTheBoard(BoardTest):
+    def test_its_open_board_past_the_first_page_of_those_linked(self):
+        # A repo keeps the boards linked to it, closed ones too, and GitHub gives them a page at
+        # a time.
+        boards = [project(n, f"Old {n}", closed=True) for n in range(1, 121)]
+        self.use(FakeGh(boards=[*boards, project(200)]))
+        self.assertEqual(board.board("o/r", None)["number"], 200)
+
     def test_the_repo_s_one_open_board(self):
         self.use(FakeGh(boards=[project(3, "Old", closed=True), project(20)]))
         self.assertEqual(board.board("o/r", None)["number"], 20)

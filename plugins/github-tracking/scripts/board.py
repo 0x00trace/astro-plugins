@@ -199,15 +199,23 @@ FIELDS = """fields(first:100){nodes{
 def board(repo: str, number: int | None) -> dict:
     """The open board linked to repo, with its Status field: the one with that number, or its only one."""
     owner, name = repo.split("/")
-    found = graphql(
-        """query($owner:String!,$name:String!){repository(owner:$owner,name:$name){projectsV2(first:20){nodes{
-        id number title url closed """
-        + FIELDS
-        + "}}}}",
-        owner=owner,
-        name=name,
-    )
-    boards = [b for b in found["repository"]["projectsV2"]["nodes"] if not b["closed"]]
+    boards, after = [], None
+    while True:
+        # Every page: a repo keeps the boards linked to it, closed ones too.
+        found = graphql(
+            """query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
+            projectsV2(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
+            id number title url closed """
+            + FIELDS
+            + "}}}}",
+            owner=owner,
+            name=name,
+            **({"after": after} if after else {}),
+        )["repository"]["projectsV2"]
+        boards += [b for b in found["nodes"] if not b["closed"]]
+        if not found["pageInfo"]["hasNextPage"]:
+            break
+        after = found["pageInfo"]["endCursor"]
     if number is not None:
         boards = [b for b in boards if b["number"] == number]
         if not boards:

@@ -514,6 +514,8 @@ class GraphQLPagesTest(unittest.TestCase):
             after,
             lambda n: {"number": n, "id": f"I{n}"},
         )
+        if "node(id:" in query and getattr(self, "gone", False) and after:
+            return {"node": None}
         if "node(id:" in query:
             return {
                 "node": {
@@ -565,6 +567,13 @@ class GraphQLPagesTest(unittest.TestCase):
     def test_issues_reads_every_issue_an_issue_is_blocked_by(self):
         found = migrate.GitHub("me/game", None).issues()
         self.assertEqual(found[0]["blocked_by"], set(self.blockers))
+
+    def test_an_issue_gone_while_its_links_are_read_is_an_error(self):
+        # Deleted between two pages: a Fail, which add_blocked_by's check after a gateway error
+        # turns into that error, not a TypeError that hides it.
+        self.gone = True
+        with self.assertRaisesRegex(board.Fail, "went while its blockedBy were read"):
+            migrate.blockers("I1")
 
     def test_blockers_reads_every_one(self):
         self.assertEqual(migrate.blockers("I1"), {f"I{n}" for n in self.blockers})

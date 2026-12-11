@@ -207,7 +207,10 @@ def every_node(
             f"(first:100,after:$after){{pageInfo{{hasNextPage endCursor}} nodes{{{fields}}}}}}}}}}}",
             i=node,
             after=page["endCursor"],
-        )["node"][field]
+        )["node"]
+        found = (found or {}).get(field)
+        if not found:
+            raise Fail(f"the {kind} {node} went while its {field} were read")
         nodes += found["nodes"]
         page = found["pageInfo"]
     return nodes
