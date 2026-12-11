@@ -21,7 +21,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 31 40 Todo         # several
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py priority 12 P1         # its priority; a board with no Priority field gets one with P0, P1 and P2
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13         # 11, 12 and 13 become sub-issues of 10
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track FILE    # a status update, its body from FILE or - for stdin
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py close-milestone "v1"    # close an open milestone by its title, unless it has open issues
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py close-milestone "v1"    # close an open milestone by its title, once its issues and PRs are all closed
 ```
 
 Read issues and PRs with `gh issue view`, `gh issue list`, `gh pr view` and `gh pr list`, which run without a permission prompt. The skill pre-approves no other `gh` command, so the user's permission mode and settings decide whether one asks first.
@@ -87,7 +87,7 @@ Branches, commits, merges and status updates follow the user's own rules and the
 `show` also marks what's out of step:
 
 - `(closed)` or `(merged)` after an item that isn't at Done, and `(open)` after an open item at Done. Fix each with `move`.
-- `done` after an open milestone's count, as in `v1 (4 of 4 closed, done)`: it has issues and they're all closed. Close it with `board.py close-milestone "v1"`, unless the user plans more work in it.
+- `done` after an open milestone's count, as in `v1 (4 of 4 closed, done)`: it has issues or PRs and they're all closed. The user may plan more work in it, so ask before you close it, and once they agree, close it with `board.py close-milestone "v1"`.
 - `(PR #41 merged)` after an open issue at In Progress whose linked PR merged after it was last opened. GitHub closes an issue when its linked PR merges into the default branch, so this PR merged into another branch, was linked after it merged, or merged in a repo that doesn't close issues that way. Check where the PR merged with `gh pr view 41 --json baseRefName`, and once the work is on the default branch, close the issue with `gh issue close N`, then `move` it to Done if the Item closed workflow is off. A PR that only mentions the issue doesn't count.
 - `Not on the board:` the repo's open issues that aren't on the board, such as ones filed on GitHub's site or by a bot. Put them all on it at Todo with one `move`, as in `board.py move 31 40 Todo`.
 - `Workflows off:` the board's workflows that are switched off.

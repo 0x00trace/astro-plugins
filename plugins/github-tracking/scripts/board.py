@@ -1100,18 +1100,27 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
 
 
 def milestone_done(m: dict) -> bool:
-    """Whether a milestone, as GitHub's REST API gives it, has issues and none of them open.
-    GitHub leaves it open after its last issue closes."""
+    """Whether a milestone, as GitHub's REST API gives it, has issues or PRs and none of them
+    open. GitHub leaves it open after its last one closes."""
     return m["open_issues"] == 0 and m["closed_issues"] > 0
 
 
 def open_milestones(repo: str) -> list[dict]:
-    return json.loads(gh("api", f"repos/{repo}/milestones?state=open&per_page=100"))
+    """The repo's open milestones, every page of them."""
+    found, page = [], 1
+    while True:
+        batch = json.loads(
+            gh("api", f"repos/{repo}/milestones?state=open&per_page=100&page={page}")
+        )
+        found += batch
+        if len(batch) < 100:
+            return found
+        page += 1
 
 
 def close_milestone(repo: str, title: str) -> str:
     """Close the repo's open milestone with that title, the exact one or else the one in another
-    case, unless it has open issues."""
+    case, once it's done: it has issues or PRs, as GitHub counts them, and none open."""
     milestones = open_milestones(repo)
     title = title.strip()
     found = [m for m in milestones if m["title"] == title] or [
@@ -1131,8 +1140,15 @@ def close_milestone(repo: str, title: str) -> str:
     m = found[0]
     if m["open_issues"]:
         raise Fail(
-            f"the milestone {m['title']} has {m['open_issues']} open issues, so it stays open: "
-            "close them or move them to another milestone first"
+            f"the milestone {m['title']} has open issues or PRs ({m['open_issues']} of "
+            f"{m['open_issues'] + m['closed_issues']}), so it stays open: close them or move "
+            "them to another milestone first"
+        )
+    # One made for work not filed yet, which a title in the wrong case could name.
+    if not m["closed_issues"]:
+        raise Fail(
+            f"the milestone {m['title']} has no issues or PRs yet, so it isn't done and "
+            "stays open"
         )
     # Setting the state again sets it to the same, so the call is made again after an error.
     gh(
@@ -1143,12 +1159,10 @@ def close_milestone(repo: str, title: str) -> str:
         "-f",
         "state=closed",
     )
-    issues = (
-        f"whose {m['closed_issues']} issues are all closed"
-        if m["closed_issues"]
-        else "which has no issues"
+    return (
+        f"Closed the milestone {m['title']}, with {m['closed_issues']} closed and none open: "
+        f"{m['html_url']}"
     )
-    return f"Closed the milestone {m['title']}, {issues}: {m['html_url']}"
 
 
 def read_body(path: str) -> str:
@@ -1260,7 +1274,7 @@ def main(argv: list[str] | None = None) -> int:
     cm = commands.add_parser(
         "close-milestone",
         parents=[options, writes],
-        help="close an open milestone by its title, unless it has open issues",
+        help="close an open milestone by its title, once its issues and PRs are all closed",
     )
     cm.add_argument("title", help="its title, matched in any case")
     commands.add_parser(

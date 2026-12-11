@@ -363,7 +363,13 @@ class FakeGh:
             self.closed_milestones.append((number, args[4:]))
             return json.dumps({"number": number, "state": "closed"})
         if args[0] == "api" and args[1] != "graphql":
-            return json.dumps(self.milestones)
+            # GitHub gives at most per_page, and at most 100, a page.
+            query = dict(
+                p.split("=", 1) for p in args[1].partition("?")[2].split("&") if p
+            )
+            size = min(int(query.get("per_page", 30)), 100)
+            start = (int(query.get("page", 1)) - 1) * size
+            return json.dumps(self.milestones[start : start + size])
         query = args[3].removeprefix("query=")
         vars = dict(a.split("=", 1) for a in args[5::2])
         if "viewerPermission" in query:
@@ -1478,30 +1484,36 @@ class CloseMilestone(BoardTest):
         self.assertEqual(code, 0, err)
         self.assertEqual(
             out,
-            "Closed the milestone v1, whose 4 issues are all closed: "
+            "Closed the milestone v1, with 4 closed and none open: "
             "https://github.com/o/r/milestone/1\n",
         )
         self.assertEqual(fake.closed_milestones, [(1, ("-f", "state=closed"))])
         self.assertIn(
-            ("api", "repos/o/r/milestones?state=open&per_page=100"), fake.calls
+            ("api", "repos/o/r/milestones?state=open&per_page=100&page=1"), fake.calls
         )
 
-    def test_an_empty_milestone_closes_too(self):
+    def test_an_empty_milestone_isn_t_done_and_stays_open(self):
+        # One made for work not filed yet, which a title in the wrong case could name.
         fake = self.use(FakeGh(milestones=self.MILESTONES))
-        code, out, err = self.run_main("close-milestone", "Empty")
+        code, out, err = self.run_main("close-milestone", "empty")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("the milestone Empty has no issues or PRs yet", err)
+        self.assertEqual(fake.closed_milestones, [])
+
+    def test_finds_one_past_the_first_100_open_milestones(self):
+        many = [milestone(n, f"m{n}", 1, 0) for n in range(1, 121)]
+        many[109] = milestone(110, "v1", 0, 2)
+        fake = self.use(FakeGh(milestones=many))
+        code, _, err = self.run_main("close-milestone", "v1")
         self.assertEqual(code, 0, err)
-        self.assertEqual(
-            out,
-            "Closed the milestone Empty, which has no issues: "
-            "https://github.com/o/r/milestone/3\n",
-        )
-        self.assertEqual([n for n, _ in fake.closed_milestones], [3])
+        self.assertEqual([n for n, _ in fake.closed_milestones], [110])
+        self.assertIn("v1 (2 of 2 closed, done)", board.show("o/r", None))
 
     def test_one_with_open_issues_stays_open(self):
         fake = self.use(FakeGh(milestones=self.MILESTONES))
         code, out, err = self.run_main("close-milestone", "Slice 4")
         self.assertEqual((code, out), (1, ""))
-        self.assertIn("the milestone Slice 4 has 3 open issues", err)
+        self.assertIn("the milestone Slice 4 has open issues or PRs (3 of 4)", err)
         self.assertEqual(fake.closed_milestones, [])
 
     def test_a_title_with_no_open_milestone_names_the_open_ones(self):
