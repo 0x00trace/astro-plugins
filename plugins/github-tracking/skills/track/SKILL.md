@@ -9,7 +9,7 @@ allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(pyth
 
 This skill was invoked with: `$ARGUMENTS`
 
-A repo's work on GitHub is its issues, its milestones, and a Projects board linked to the repo. Each issue and PR on the board has a Status: Todo, In Progress or Done. The user reads the board to see where the project stands, so keep it true as you work. An issue still at In Progress a day after its PR merged misleads them.
+A repo's work on GitHub is its issues, its milestones, and a Projects board linked to the repo. Each issue and PR on the board has a Status: Todo, In Progress, In Review or Done. An issue waits at In Review while its PR is open, so the user sees there what's ready for them to review and check. The user reads the board to see where the project stands, so keep it true as you work. An issue still at In Progress a day after its PR merged misleads them.
 
 `board.py` makes the board's API calls through `gh`, and files issues onto it. It finds the board linked to the repo you're in and that board's Status field, so no CLAUDE.md needs to keep a project's ids. Pass `--repo OWNER/NAME` to work on another repo's board, and `--project NUMBER` when a repo has more than one.
 
@@ -44,7 +44,7 @@ When the first word of the skill's argument is one of these operations, do what 
 | --- | --- |
 | `show` | Run `board.py show`, and say where the project stands: what's in progress, what's next, and anything `show` marks as out of step, with the command that fixes each. Words after `show` say what to report on. |
 | `file DESCRIPTION` | Write an issue from the description by the rules below and file it with `board.py file`, which makes the labels the repo lacks and puts it on the board at Todo, with `--priority` by the rules below. Give its URL. Ask first only when the description doesn't say what's wrong or what to change. |
-| `start ISSUE` | Read the issue with `gh issue view`, move it to In Progress, and start work on it by the user's own rules for branches and plans. If this session already has an issue in progress, finish it or move it back to Todo first. Leave other issues at In Progress as they are, and don't ask about them: other sessions may be working on them. |
+| `start ISSUE` | Read the issue with `gh issue view`, move it to In Progress, and start work on it by the user's own rules for branches and plans. If this session already has an issue in progress, finish it, move it to In Review once its PR is open, or move it back to Todo first. Leave other issues at In Progress as they are, and don't ask about them: other sessions may be working on them. |
 | `move ITEM... STATUS`, `priority ITEM PRIORITY`, `sub PARENT ISSUE...` or `update STATUS [FILE]` | Run that command of `board.py` with the rest of the argument. For `update` with no file, write the body from `show` and the PRs merged since the latest status update, at the time `show` gives for it, such as `2026-12-10T23:34:59Z`: list them with `gh pr list --state merged --search "merged:>TIME" --limit 1000 --json number,title,mergedAt`, with the same `--repo` you gave `board.py`, if any. GitHub's search returns at most 1000, so when the list comes back with 1000, split the range at a time between, as in `merged:>TIME merged:<=MIDDLE` and `merged:>MIDDLE`, and list each part the same way. Run the list again just before you post, and add the PRs merged since you first ran it: the next update starts at the time this one is posted. The first status update on a board, where `show` says `No status update yet (board made TIME)`, covers the PRs merged since the board was made. |
 
 With no argument, or one whose first word isn't an operation, do what the user asked by the rest of this skill.
@@ -53,9 +53,9 @@ With no argument, or one whose first word isn't an operation, do what the user a
 
 These are the user's rules in every repo of theirs. Where a repo's own rules say otherwise, such as its CLAUDE.md or its issue forms, follow the repo.
 
-- Every change you commit gets an issue, except a trivial fix such as a typo or a one-line change. File it with `board.py file`, and move it to In Progress on the board when you start it.
+- Every change you commit gets an issue, except a trivial fix such as a typo or a one-line change. File it with `board.py file`, move it to In Progress on the board when you start it, and move it to In Review when you open its PR. On a board with no In Review status, which `show` says under `Statuses missing:`, leave it at In Progress.
 - When `show` lists the board's `Priorities:`, give each new issue one of them with `board.py file --priority`, or `board.py priority` for an issue already filed. On a board without them, leave priority out unless the user asks for it, since both add the field.
-- Keep to one issue in progress in a session: finish it, or move it back to Todo, before starting another. Other issues at In Progress may be other sessions' work: leave them alone.
+- Keep to one issue in progress in a session: finish it, move it to In Review once its PR is open, or move it back to Todo, before starting another. Other issues at In Progress may be other sessions' work: leave them alone.
 - Work you find along the way gets its own issue instead of growing the current change, unless it's trivial.
 - A PR's body says `Closes #N` for each issue it finishes.
 - Write each issue so someone who wasn't in the conversation can start on it:
@@ -88,11 +88,12 @@ Branches, commits, merges and status updates follow the user's own rules and the
 
 - `(closed)` or `(merged)` after an item that isn't at Done, and `(open)` after an open item at Done. Fix each with `move`.
 - `done` after an open milestone's count, as in `v1 (4 of 4 closed, done)`: it has issues or PRs and they're all closed. The user may plan more work in it, so ask before you close it, and once they agree, close it with `board.py close-milestone "v1"`.
-- `(PR #41 merged)` after an open issue at In Progress whose linked PR merged after it was last opened. GitHub closes an issue when its linked PR merges into the default branch, so this PR merged into another branch, was linked after it merged, or merged in a repo that doesn't close issues that way. Check where the PR merged with `gh pr view 41 --json baseRefName`, and once the work is on the default branch, close the issue with `gh issue close N`, then `move` it to Done if the Item closed workflow is off. A PR that only mentions the issue doesn't count.
+- `(PR #41 merged)` after an open issue at In Progress or In Review whose linked PR merged after it was last opened. GitHub closes an issue when its linked PR merges into the default branch, so this PR merged into another branch, was linked after it merged, or merged in a repo that doesn't close issues that way. Check where the PR merged with `gh pr view 41 --json baseRefName`, and once the work is on the default branch, close the issue with `gh issue close N`, then `move` it to Done if the Item closed workflow is off. A PR that only mentions the issue doesn't count.
 - `Not on the board:` the repo's open issues that aren't on the board, such as ones filed on GitHub's site or by a bot. Put them all on it at Todo with one `move`, as in `board.py move 31 40 Todo`.
 - `Workflows off:` the board's workflows that are switched off.
 - `Views missing:` the board's views of open work, milestones and recently done issues that it lacks. `/github-tracking:init` adds them, and only them.
-- `Views to update:` the board's views of open work, milestones and recently done issues that `/github-tracking:init` would make again, such as those made before they showed each issue's priority, or remove an old copy of. A view made again gets a new URL.
+- `Views to update:` the board's views of open work, milestones and recently done issues that `/github-tracking:init` would make again, such as those made before they showed each issue's priority, or an Open work made before its Done column showed the issues closed in the last two weeks but for those closed as not planned, or remove an old copy of. A view made again gets a new URL.
+- `Statuses missing: In Review`: the board's Status field has no In Review. `/github-tracking:init` adds it between In Progress and Done, and every item keeps its status.
 
 ## Errors
 

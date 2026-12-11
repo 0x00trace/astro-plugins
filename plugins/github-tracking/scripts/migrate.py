@@ -699,10 +699,12 @@ def plan_board(p: Plan) -> None:
         )
         missing = [v["name"] for v in gb.VIEWS if v["name"] not in state["views"]]
         update = state["views_to_update"]
-        if missing or update:
+        status = not gb.pick(p.board["field"]["options"], gb.IN_REVIEW[0])
+        if missing or update or status:
             what = " and ".join(
                 part
                 for part in (
+                    status and f"add the status {gb.IN_REVIEW[0]} to the board",
                     missing and f"add the board's missing views: {', '.join(missing)}",
                     update and f"update its views: {', '.join(update)}",
                 )
@@ -774,7 +776,9 @@ def plan_board(p: Plan) -> None:
     p.do(
         "give the board a Priority field with "
         + ", ".join(p[0] for p in gb.PRIORITIES)
-        + " if it has none, and any of its views it lacks: "
+        + " if it has none, the status "
+        + gb.IN_REVIEW[0]
+        + " if it lacks it, and any of its views it lacks: "
         + ", ".join(v["name"] for v in gb.VIEWS),
         lambda: add_views(gh),
     )

@@ -18,7 +18,33 @@ STATUS = {
     "options": [
         {"id": "T", "name": "Todo"},
         {"id": "P", "name": "In Progress"},
+        {"id": "R", "name": "In Review"},
         {"id": "D", "name": "Done"},
+    ],
+}
+# The Status field GitHub gives a new board, with no In Review, as on a board views hasn't run on
+# since it gave boards one.
+OLD_STATUS = {
+    "id": "FIELD",
+    "options": [
+        {
+            "id": "T",
+            "name": "Todo",
+            "color": "GREEN",
+            "description": "This item hasn't been started",
+        },
+        {
+            "id": "P",
+            "name": "In Progress",
+            "color": "YELLOW",
+            "description": "This is actively being worked on",
+        },
+        {
+            "id": "D",
+            "name": "Done",
+            "color": "PURPLE",
+            "description": "This has been completed",
+        },
     ],
 }
 
@@ -245,7 +271,21 @@ class FakeGh:
         self.cant_label = cant_label
         self.made_labels, self.filed = [], []
         self.parents = {}
-        self.boards = [project()] if boards is None else list(boards)
+        # Each board with its own Status field, which updateProjectV2Field changes.
+        self.boards = [
+            b
+            if not b["field"]
+            else {
+                **b,
+                "field": {
+                    **b["field"],
+                    "options": [dict(o) for o in b["field"]["options"]],
+                },
+            }
+            for b in ([project()] if boards is None else boards)
+        ]
+        # The variables of each updateProjectV2Field call.
+        self.option_updates = []
         self.views = [made(v) for v in board.VIEWS] if views is None else list(views)
         self.fields = dict(fields)
         if priority is not None:
@@ -335,6 +375,26 @@ class FakeGh:
                     "labels": [{"name": n} for n in labels],
                 }
             )
+        if args[:2] == ("api", "graphql") and "--input" in args:
+            body = json.loads(input)
+            assert "updateProjectV2Field" in body["query"], body["query"]
+            v = body["variables"]
+            if "updateProjectV2Field" in self.lost:
+                raise board.Fail(self.gateway_error)
+            self.option_updates.append(v)
+            field = next(
+                b["field"]
+                for b in self.boards
+                if b["field"] and b["field"]["id"] == v["f"]
+            )
+            # An option given with its id keeps it; one without is new.
+            field["options"] = [
+                {**o, "id": o.get("id") or f"NEW-{o['name']}"} for o in v["o"]
+            ]
+            self.after_change("updateProjectV2Field")
+            return json.dumps(
+                {"data": {"updateProjectV2Field": {"projectV2Field": {"id": v["f"]}}}}
+            )
         if "--input" in args:
             body = json.loads(input)
             if body["name"] in self.refuse:
@@ -377,7 +437,21 @@ class FakeGh:
             return json.dumps(self.milestones[start : start + size])
         query = args[3].removeprefix("query=")
         vars = dict(a.split("=", 1) for a in args[5::2])
-        if "viewerPermission" in query:
+        if "color description" in query:
+            field = next(
+                b["field"]
+                for b in self.boards
+                if b["field"] and b["field"]["id"] == vars["f"]
+            )
+            data = {
+                "node": {
+                    "options": [
+                        {"color": "GRAY", "description": "", **o}
+                        for o in field["options"]
+                    ]
+                }
+            }
+        elif "viewerPermission" in query:
             permission = self.permission
             if isinstance(permission, dict):
                 permission = permission.get(f"{vars['owner']}/{vars['name']}", "ADMIN")
@@ -669,7 +743,7 @@ class Move(BoardTest):
     def test_an_unknown_status_names_the_board_s_and_changes_nothing(self):
         fake = self.use(FakeGh())
         with self.assertRaisesRegex(
-            board.Fail, "no status 'Doing'; it has Todo, In Progress, Done"
+            board.Fail, "no status 'Doing'; it has Todo, In Progress, In Review, Done"
         ):
             board.move("o/r", None, ["7"], "Doing")
         self.assertEqual(fake.mutations("addProjectV2ItemById"), [])
@@ -1327,6 +1401,47 @@ class Show(BoardTest):
             "  #41 shipped (PR #51 merged)", board.show("o/r", None).splitlines()
         )
 
+    def test_marks_an_issue_in_review_whose_pr_merged(self):
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item(
+                            "In Review",
+                            41,
+                            "shipped",
+                            linked=[(51, "2026-12-01T10:00:00Z")],
+                        ),
+                        item("In Review", 42, "waiting", linked=[(52, None)]),
+                    ]
+                ],
+            )
+        )
+        self.assertEqual(
+            board.show("o/r", None).splitlines()[1:],
+            [
+                "Open milestones: none",
+                "In Review:",
+                "  #41 shipped (PR #51 merged)",
+                "  #42 waiting",
+                NO_UPDATE,
+            ],
+        )
+
+    def test_says_when_the_board_s_status_field_lacks_in_review(self):
+        self.use(FakeGh(boards=[project(field=OLD_STATUS)]))
+        self.assertEqual(
+            board.show("o/r", None).splitlines()[1:3],
+            ["Statuses missing: In Review", "Open milestones: none"],
+        )
+        # In any case, as move matches it.
+        spelled = {
+            "id": "FIELD",
+            "options": [{"id": "T", "name": "Todo"}, {"id": "R", "name": "in review"}],
+        }
+        self.use(FakeGh(boards=[project(field=spelled)]))
+        self.assertNotIn("Statuses missing", board.show("o/r", None))
+
     def test_reads_a_status_spelled_done_in_any_case_as_done(self):
         # move matches a status in any case, so a board's "done" is Done.
         status = {
@@ -1334,6 +1449,7 @@ class Show(BoardTest):
             "options": [
                 {"id": "T", "name": "Todo"},
                 {"id": "P", "name": "In Progress"},
+                {"id": "R", "name": "In Review"},
                 {"id": "D", "name": "done"},
             ],
         }
@@ -1682,7 +1798,7 @@ class File(BoardTest):
         for argv, problem in (
             (
                 ("t", "-", "--status", "Doing"),
-                "no status 'Doing'; it has Todo, In Progress, Done",
+                "no status 'Doing'; it has Todo, In Progress, In Review, Done",
             ),
             (("t", "-", "--priority", "P5"), "no priority 'P5'; it has P0, P1, P2"),
             (
@@ -1845,6 +1961,7 @@ class NotYours(BoardTest):
         self.assertNotIn("Workflows off", out)
         self.assertNotIn("Views missing", out)
         self.assertNotIn("Views to update", out)
+        self.assertNotIn("Statuses missing", out)
 
     def test_a_fork_is_not_yours_even_as_its_admin(self):
         # Work in a fork goes to its parent, so the fork's own board isn't where it's tracked.
@@ -1980,7 +2097,9 @@ class Views(BoardTest):
                     {
                         "name": "Open work",
                         "layout": "board",
-                        "filter": "is:issue is:open",
+                        # Its Done column shows the issues closed in the last two weeks, but for those
+                        # closed as not planned.
+                        "filter": 'is:issue -closed:<=@today-14d -reason:"not planned"',
                         "visible_fields": [1, 20, 4, 6, 5, 10],
                         "vertical_group_by": [3],
                         "sort_by": [[20, "asc"]],
@@ -2038,6 +2157,198 @@ class Views(BoardTest):
             ["Printborn already has Open work, Milestones, Recently done"],
         )
         self.assertEqual((fake.posted, fake.mutations("deleteProjectV2View")), ([], []))
+
+    def test_gives_a_board_with_no_in_review_one_between_in_progress_and_done(self):
+        fake = self.use(FakeGh(boards=[project(field=OLD_STATUS)], priority=PRIORITIES))
+        code, out, err = self.run_main("views")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out,
+            "Added the status In Review to Printborn, between In Progress and Done\n",
+        )
+        todo, progress, done = OLD_STATUS["options"]
+        # Each option goes back with its id, so no item loses its status.
+        self.assertEqual(
+            fake.option_updates,
+            [
+                {
+                    "f": "FIELD",
+                    "o": [
+                        todo,
+                        progress,
+                        {
+                            "name": "In Review",
+                            "color": "BLUE",
+                            "description": "Its pull request is open and waiting for review",
+                        },
+                        done,
+                    ],
+                }
+            ],
+        )
+        # A second run changes nothing.
+        code, out, err = self.run_main("views")
+        self.assertEqual(
+            (code, out),
+            (0, "Printborn already has Open work, Milestones, Recently done\n"),
+        )
+        self.assertEqual(len(fake.option_updates), 1)
+
+    def test_in_review_made_before_a_gateway_error_isn_t_made_again(self):
+        fake = FakeGh(
+            boards=[project(field=OLD_STATUS)],
+            priority=PRIORITIES,
+            gateway=("updateProjectV2Field",),
+        )
+        self.through_gh(fake)
+        code, out, err = self.run_main("views")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out,
+            "Added the status In Review to Printborn, between In Progress and Done\n",
+        )
+        self.assertEqual(len(fake.option_updates), 1)
+
+    def test_in_review_lost_to_a_gateway_error_says_to_run_views_again(self):
+        fake = FakeGh(
+            boards=[project(field=OLD_STATUS)],
+            priority=PRIORITIES,
+            lost=("updateProjectV2Field",),
+        )
+        self.through_gh(fake)
+        code, out, err = self.run_main("views")
+        self.assertEqual((code, out, fake.option_updates), (1, "", []))
+        self.assertIn("Run board.py views again", err)
+
+    def test_in_review_lost_and_unread_still_says_to_run_views_again(self):
+        fake = FakeGh(
+            boards=[project(field=OLD_STATUS)],
+            priority=PRIORITIES,
+            lost=("updateProjectV2Field",),
+        )
+
+        def gh(*args, input=None, once=False):
+            # The read-back after the gateway error fails too.
+            if (
+                fake.calls
+                and "--input" in fake.calls[-1]
+                and "color description" in str(args)
+            ):
+                raise board.Fail(
+                    "gh: HTTP 502: Bad Gateway (https://api.github.com/graphql)"
+                )
+            return fake(*args, input=input, once=once)
+
+        self.through_gh(gh)
+        code, out, err = self.run_main("views")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("so it wasn't asked again", err)
+        self.assertIn("Run board.py views again", err)
+
+    def test_in_review_lost_and_its_field_gone_still_says_to_run_views_again(self):
+        fake = FakeGh(
+            boards=[project(field=OLD_STATUS)],
+            priority=PRIORITIES,
+            lost=("updateProjectV2Field",),
+        )
+
+        def gh(*args, input=None, once=False):
+            # The field is gone when it's read back, as GitHub gives a node it can't find.
+            if (
+                fake.calls
+                and "--input" in fake.calls[-1]
+                and "color description" in str(args)
+            ):
+                return json.dumps({"data": {"node": None}})
+            return fake(*args, input=input, once=once)
+
+        self.through_gh(gh)
+        code, out, err = self.run_main("views")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("Run board.py views again", err)
+
+    def test_puts_in_review_before_done_or_last_on_a_board_with_other_statuses(self):
+        for names, said, at in (
+            (["Backlog", "Done"], "between Backlog and Done", 1),
+            (["Backlog", "done", "Won't do"], "between Backlog and done", 1),
+            (["in progress", "Shipped"], "between in progress and Shipped", 1),
+            (["Ready", "Shipped"], "after Shipped", 2),
+        ):
+            with self.subTest(names=names):
+                status = {
+                    "id": "FIELD",
+                    "options": [
+                        {"id": f"S{i}", "name": n} for i, n in enumerate(names)
+                    ],
+                }
+                fake = self.use(
+                    FakeGh(boards=[project(field=status)], priority=PRIORITIES)
+                )
+                self.assertEqual(
+                    board.views("o/r", None),
+                    [f"Added the status In Review to Printborn, {said}"],
+                )
+                given = fake.option_updates[0]["o"]
+                self.assertEqual(
+                    [o["name"] for o in given],
+                    names[:at] + ["In Review"] + names[at:],
+                )
+                self.assertEqual(
+                    [o.get("id") for o in given if o["name"] != "In Review"],
+                    [f"S{n}" for n in range(len(names))],
+                )
+
+    def test_a_board_with_in_review_in_any_case_keeps_its_statuses(self):
+        status = {
+            "id": "FIELD",
+            "options": [{"id": "T", "name": "Todo"}, {"id": "R", "name": "IN REVIEW"}],
+        }
+        fake = self.use(FakeGh(boards=[project(field=status)], priority=PRIORITIES))
+        board.views("o/r", None)
+        self.assertEqual(fake.option_updates, [])
+
+    def test_makes_again_an_open_work_made_before_its_done_column_showed_done_issues(
+        self,
+    ):
+        url = "https://github.com/users/o/projects/20/views"
+        old = made(board.VIEWS[0]) | {"filter": "is:issue is:open", "id": "V-old"}
+        fake, out = self.made_again(
+            [old, *(made(v) for v in board.VIEWS[1:])], priority=PRIORITIES
+        )
+        self.assertEqual(
+            out,
+            [
+                (
+                    "Added Open work again, with the issues closed in the last two weeks,"
+                    " but for those closed as not planned, in its Done column:"
+                    f" {url}/2"
+                ),
+                f"Added Milestones again, to keep it after Open work: {url}/3",
+                f"Added Recently done again, to keep it after Milestones: {url}/4",
+                "Removed the old Open work",
+                "Removed the old Milestones",
+                "Removed the old Recently done",
+            ],
+        )
+        self.assert_views_now(fake)
+        # show lists it as one to update.
+        self.use(FakeGh(views=[old, *(made(v) for v in board.VIEWS[1:])]))
+        self.assertIn(
+            "Views to update: Open work, Milestones, Recently done",
+            board.show("o/r", None).splitlines(),
+        )
+
+    def test_says_both_what_an_open_work_made_before_priority_lacks(self):
+        old = made(board.VIEWS[0], before=True) | {"filter": "is:issue is:open"}
+        _, out = self.made_again(
+            [old, *(made(v) for v in board.VIEWS[1:])], priority=PRIORITIES
+        )
+        self.assertEqual(
+            out[0],
+            "Added Open work again, with each issue's priority, P0 first and the issues"
+            " closed in the last two weeks, but for those closed as not planned, in its Done"
+            " column: https://github.com/users/o/projects/20/views/2",
+        )
 
     def test_a_field_the_board_lacks_is_left_out(self):
         fake = self.use(
