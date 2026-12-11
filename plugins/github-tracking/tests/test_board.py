@@ -177,6 +177,8 @@ def made(spec, before=False):
 
 
 PRIORITIES = ("P0", "P1", "P2")
+# What show says on a board with no status update, which FakeGh made on this day.
+NO_UPDATE = "No status update yet (board made 2026-10-01T00:00:00Z)"
 
 
 GATEWAY = "gh: HTTP 502: Bad Gateway (https://api.github.com/graphql)"
@@ -212,6 +214,7 @@ class FakeGh:
         labels=("bug", "feat", "fix"),
         label_race=(),
         cant_label=False,
+        created="2026-10-01T00:00:00Z",
     ):
         """priority is the board's Priority field: None for none, its option names for a
         single select, or ("text", name) for a text field with that name."""
@@ -261,6 +264,8 @@ class FakeGh:
         self.workflows = list(workflows)
         self.updates = list(updates)
         self.milestones = list(milestones)
+        # When the board was made.
+        self.created = created
         # The numbers of the milestones closed, by PATCH.
         self.closed_milestones = []
         self.calls = []
@@ -452,6 +457,7 @@ class FakeGh:
             index = 0 if "after" not in vars else int(vars["after"])
             data = {
                 "node": {
+                    "createdAt": self.created,
                     "workflows": {"nodes": self.workflows},
                     "views": {"nodes": self.views},
                     "fields": {"nodes": self.board_fields()[: self.first(query)]},
@@ -1003,7 +1009,7 @@ class Show(BoardTest):
                 "  #29 reopened (open)",
                 "No status:",
                 "  #28 loose",
-                "Latest status update (2026-11-02, on-track):",
+                "Latest status update (2026-11-02T00:59:22Z, on-track):",
                 "  **Slices 2 and 3 are done.**",
             ],
         )
@@ -1035,11 +1041,38 @@ class Show(BoardTest):
             r"statusUpdates\(first:1,orderBy:\{field:CREATED_AT,direction:DESC\}\)",
         )
 
+    def test_gives_the_latest_status_update_s_time_to_the_second(self):
+        # The PRs merged since the update are those merged after its time, not on its day.
+        self.use(
+            FakeGh(
+                updates=[
+                    {
+                        "createdAt": "2026-12-10T23:34:59Z",
+                        "status": "AT_RISK",
+                        "body": "Slipping.",
+                    }
+                ]
+            )
+        )
+        self.assertEqual(
+            board.show("o/r", None).splitlines()[-2:],
+            ["Latest status update (2026-12-10T23:34:59Z, at-risk):", "  Slipping."],
+        )
+
+    def test_with_no_status_update_says_when_the_board_was_made(self):
+        # The first status update covers the PRs merged since then.
+        fake = self.use(FakeGh(created="2026-11-03T22:35:59Z"))
+        self.assertEqual(
+            board.show("o/r", None).splitlines()[-1],
+            "No status update yet (board made 2026-11-03T22:35:59Z)",
+        )
+        self.assertRegex(fake.query("items("), r"\.\.\. on ProjectV2\{\s*createdAt\s")
+
     def test_a_board_with_nothing_open_and_no_update(self):
         self.use(FakeGh())
         self.assertEqual(
             board.show("o/r", None).splitlines()[1:],
-            ["Open milestones: none", "No status update yet"],
+            ["Open milestones: none", NO_UPDATE],
         )
 
     def test_a_draft_at_done_is_done(self):
@@ -1047,14 +1080,14 @@ class Show(BoardTest):
         self.use(FakeGh(pages=[[item("Done", title="an idea", kind="DraftIssue")]]))
         self.assertEqual(
             board.show("o/r", None).splitlines()[1:],
-            ["Open milestones: none", "No status update yet"],
+            ["Open milestones: none", NO_UPDATE],
         )
 
     def test_lists_the_board_s_priorities_when_it_has_them(self):
         self.use(FakeGh(priority=("P0", "P1", "P2")))
         self.assertEqual(
             board.show("o/r", None).splitlines()[1:],
-            ["Open milestones: none", "Priorities: P0, P1, P2", "No status update yet"],
+            ["Open milestones: none", "Priorities: P0, P1, P2", NO_UPDATE],
         )
         self.use(FakeGh(priority=("text", "Priority")))
         self.assertNotIn("Priorities", board.show("o/r", None))
@@ -1097,7 +1130,7 @@ class Show(BoardTest):
                 "  #32 [P2] travel",
                 "Done:",
                 "  #29 [P1] reopened (open)",
-                "No status update yet",
+                NO_UPDATE,
             ],
         )
 
@@ -1127,7 +1160,7 @@ class Show(BoardTest):
         fake.board_fields = lambda: renamed
         self.assertEqual(
             board.show("o/r", None).splitlines()[3:],
-            ["Todo:", "  #1 [P0] sooner", "  #2 [P1] later", "No status update yet"],
+            ["Todo:", "  #1 [P0] sooner", "  #2 [P1] later", NO_UPDATE],
         )
 
     def test_lists_the_views_views_would_make_again(self):
@@ -1171,7 +1204,7 @@ class Show(BoardTest):
                 "Not on the board:",
                 "  #3 loose",
                 "  #9 elsewhere",
-                "No status update yet",
+                NO_UPDATE,
             ],
         )
         self.assertIn(
@@ -1261,7 +1294,7 @@ class Show(BoardTest):
                         "  #42 twice (PRs #52, #53 merged)",
                         "  #43 elsewhere (PR o/other#5 merged)",
                         "  #44 again (PR #54 merged)",
-                        "No status update yet",
+                        NO_UPDATE,
                     ],
                 )
 
@@ -1322,7 +1355,7 @@ class Show(BoardTest):
                 "Open milestones: none",
                 "done:",
                 "  #29 reopened (open)",
-                "No status update yet",
+                NO_UPDATE,
             ],
         )
 
@@ -1370,7 +1403,7 @@ class Show(BoardTest):
                 "  #42 dropped",
                 "  #43 redo",
                 "  #55 a PR",
-                "No status update yet",
+                NO_UPDATE,
             ],
         )
 
@@ -1410,7 +1443,7 @@ class Show(BoardTest):
                 "  o/other#45 shipped there (PR o/other#5 merged)",
                 "Done:",
                 "  o/other#44 open there (open)",
-                "No status update yet",
+                NO_UPDATE,
             ],
         )
 
