@@ -32,7 +32,9 @@ The first word after `/github-tracking:track` picks the operation:
 | `start ISSUE` | Reads the issue, moves it to In Progress and starts work on it. If the session already has an issue in progress, Claude finishes it, moves it to In Review once its PR is open, or moves it back to Todo first. Other issues at In Progress are left as they are, since other sessions may be working on them. |
 | `move ITEM... STATUS`, `priority ITEM PRIORITY`, `sub PARENT ISSUE...` or `update STATUS [FILE]` | Runs that `board.py` command. `update` posts with the status you give, even when nothing changed. With a FILE, Claude reads it and passes its text. With no file, Claude writes the status update from the board and what changed since the last one, to the second, or since the board was made for its first: the PRs merged with the issues they closed, the PRs opened, and the issues filed or closed. |
 
-The operation is your request, so Claude doesn't ask again before it changes GitHub. The track skill pre-approves `board.py`, with its path written out or quoted as Code Mode's REPL quotes it, so filing an issue, moving it and the other `board.py` commands run without a permission prompt. In a repo that isn't yours, `board.py` refuses to change anything unless it's given `--not-mine`, as [below](#repos-that-arent-yours) says. It also pre-approves the `gh` commands that only read issues and PRs (`gh issue view`, `gh issue list`, `gh pr view` and `gh pr list`), so `start` reads its issue without a prompt too. Other `gh` commands, such as `gh issue close`, change GitHub without `board.py`'s check, so the skill doesn't pre-approve them: your permission mode and settings decide whether they ask. With no argument, or words that don't start with an operation, Claude does what you asked.
+The operation is your request, so Claude doesn't ask again before it changes GitHub. The track skill pre-approves `board.py`, with its path written out or quoted as Code Mode's REPL quotes it, so filing an issue, moving it and the other `board.py` commands run without a permission prompt. In a repo that isn't yours, `board.py` refuses to change anything unless it's given `--not-mine`, as [below](#repos-that-arent-yours) says. It also pre-approves the `gh` commands that only read issues and PRs (`gh issue view`, `gh issue list`, `gh pr view` and `gh pr list`), so `start` reads its issue without a prompt too. Other `gh` commands, such as `gh issue close`, change GitHub without `board.py`'s check, so the skill doesn't pre-approve them: your permission mode and settings decide whether they ask.
+
+A skill's pre-approvals last only for the turn it was invoked in, so once a session has loaded the track skill, the plugin's PreToolUse hook (`hooks/approve.py`) approves the same commands in its later turns, with no setting from you. It approves a command only when it starts with one of the track skill's `allowed-tools` and the rest can run nothing else: plain words and quoted text with nothing expanded in it, which is how the skill passes a body, in single quotes. It leaves out a `gh` read that names another host than github.com or opens a browser, with `-R HOST/OWNER/NAME`, a URL or `--web`, or that runs `--jq` or `--template`, which can read the environment. The skill's `allowed-tools` still approve those in the turn it was invoked in, which [#259](https://github.com/0x00trace/astro-plugins/issues/259) tracks. A command with `&&`, `;`, a pipe, a redirect, a heredoc or `$(…)` gets no answer from it, so Claude Code asks as it would without the hook. Your deny and ask rules still apply, and in plan mode the hook leaves every command alone. Without `python3` it does nothing. With no argument, or words that don't start with an operation, Claude does what you asked.
 
 ## Migrate a repo
 
@@ -103,14 +105,14 @@ Both need `gh` signed in with the `project` scope (`gh auth refresh -s project`)
 
 ```
 board.py show                                        # where the board stands
-board.py file "TITLE" --body "BODY" --label fix --priority P1 # file an issue with that body, onto the board at Todo
-board.py move 12 "In Progress"                       # an issue or PR by number, OWNER/NAME#N or URL, added to the board if it isn't there
+board.py file 'TITLE' --body 'BODY' --label fix --priority P1 # file an issue with that body, onto the board at Todo
+board.py move 12 'In Progress'                       # an issue or PR by number, OWNER/NAME#N or URL, added to the board if it isn't there
 board.py move 31 40 Todo                             # several at once
 board.py priority 12 P1                              # its priority
 board.py sub 10 11 12                                # 11 and 12 become sub-issues of 10
-board.py update on-track --body "BODY"                # a status update with that body
+board.py update on-track --body 'BODY'                # a status update with that body
 board.py views                                       # the board's In Review status, and its views of its open work, milestones and recently done issues
-board.py close-milestone "v1"                        # close an open milestone by its title, once its issues and PRs are all closed
+board.py close-milestone 'v1'                        # close an open milestone by its title, once its issues and PRs are all closed
 ```
 
 | Command | What it does |

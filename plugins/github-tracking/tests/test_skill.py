@@ -266,9 +266,23 @@ class TrackTest(unittest.TestCase):
             )
         self.assertIn("closingIssuesReferences", lists[0])
 
+    def test_its_examples_give_the_body_in_single_quotes(self):
+        # Claude copies the examples, and the hook approves no double-quoted text with $, a
+        # backtick or ! in it, so they show the form it does approve, for every argument.
+        readme = (PLUGIN / "README.md").read_text()
+        for text in (self.body, readme):
+            self.assertNotIn('--body "', text)
+            for line in re.findall(
+                r"^(?:python3 \S+/)?board\.py .*", text, re.MULTILINE
+            ):
+                with self.subTest(line=line):
+                    self.assertNotIn('"', line.split("#")[0])
+        self.assertIn("--body 'BODY'", self.body)
+        self.assertIn("--body 'BODY'", readme)
+
     def test_it_passes_each_body_as_text_with_body(self):
-        # board.py reads no file for a body, so the skill gives it as text, in the two forms that
-        # run with no permission prompt.
+        # board.py reads no file for a body, so the skill gives it as text, in single quotes,
+        # the one form the plugin's hook approves in every turn (tests/test_approve.py).
         flat = self.body.replace("\n", " ")
         runs = re.findall(
             r"^python3 \S+/board\.py (?:file|update) .*", self.body, re.MULTILINE
@@ -277,20 +291,19 @@ class TrackTest(unittest.TestCase):
         for run in runs:
             self.assertIn("--body", run)
         self.assertIn("`board.py` reads no file for it", flat)
-        self.assertIn("write that heredoc in the `$` template itself", flat)
-        self.assertIn("Don't splice the body in from a variable", flat)
-        # A line of the body that reads as the delimiter would end the heredoc there.
-        self.assertIn("--body \"$(cat <<'END_OF_BODY'", flat)
-        self.assertIn(
-            "If a line of the body reads `END_OF_BODY`, pick another word", flat
-        )
+        self.assertIn("Give it in single quotes", flat)
+        self.assertIn("each `'` in it written as `'\\''`", flat)
+        self.assertIn("keep the body in a variable and splice it in", flat)
+        self.assertIn("Don't give it in double quotes, a heredoc or `$(…)`", flat)
+        self.assertNotIn("END_OF_BODY", flat)
         self.assertNotIn("temp folder", flat)
         for command in ("file", "update"):
             _, out = help_text(board.main, [command, "--help"])
             self.assertIn("--body BODY", out)
-        self.assertIn("with a space after `--body`, not `=`", flat)
         # argparse reads such a body as an option, and the README and help say to use = for it.
-        self.assertIn("A body that starts with `-` and has no space", flat)
+        self.assertIn(
+            "A body that starts with `-` and has no space goes as `--body='…'`", flat
+        )
         _, out = help_text(board.main, ["file", "--help"])
         self.assertIn("goes as --body=TEXT", " ".join(out.split()))
 
