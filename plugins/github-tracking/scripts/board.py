@@ -1319,9 +1319,9 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument(
         "--body",
         required=True,
-        help="its body, as Markdown text, given as --body=TEXT so a body that starts with - is "
-        "taken. board.py reads no file for it: the skills pre-approve board.py, so a file read "
-        "here could be posted without a prompt",
+        help="its body, as Markdown text. One that starts with - and has no space goes as "
+        "--body=TEXT, or it's read as an option. board.py reads no file for it: the skills "
+        "pre-approve board.py, so a file read here could be posted without a prompt",
     )
     f.add_argument(
         "--label",
@@ -1377,7 +1377,7 @@ def main(argv: list[str] | None = None) -> int:
     u.add_argument(
         "--body",
         required=True,
-        help="its body, as Markdown text, given as --body=TEXT as for file",
+        help="its body, as Markdown text, as for file",
     )
     cm = commands.add_parser(
         "close-milestone",
