@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -1051,6 +1052,59 @@ class Update(BoardTest):
         self.assertIn("board.py:", err)
 
 
+class BodyFile(BoardTest):
+    """file and update post a body file's text, and the skills pre-approve them, so they take a
+    file only from the temp folder, where Claude writes one."""
+
+    def outside(self):
+        """A file outside the temp folder, as a key in ~/.ssh would be."""
+        here = Path(__file__).resolve()
+        self.assertFalse(str(here).startswith(os.path.realpath(tempfile.gettempdir())))
+        return str(here)
+
+    def posted(self, fake):
+        return (fake.filed, fake.mutations("createProjectV2StatusUpdate"))
+
+    def test_refuses_a_file_outside_the_temp_folder(self):
+        secret = self.outside()
+        for argv in (["file", "t", secret], ["update", "on-track", secret]):
+            with self.subTest(argv[0]):
+                fake = self.use(FakeGh())
+                code, out, err = self.run_main(*argv)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(f"{secret} isn't in the temp folder", err)
+                self.assertEqual(self.posted(fake), ([], []))
+
+    def test_refuses_a_link_or_a_path_out_of_the_temp_folder(self):
+        secret = self.outside()
+        with tempfile.TemporaryDirectory() as folder:
+            link = Path(folder) / "body.md"
+            link.symlink_to(secret)
+            climb = str(Path(folder) / ".." / ".." / secret.lstrip("/"))
+            for path in (str(link), climb):
+                with self.subTest(path=path):
+                    fake = self.use(FakeGh())
+                    code, _, err = self.run_main("update", "on-track", path)
+                    self.assertEqual(code, 1)
+                    self.assertIn("isn't in the temp folder", err)
+                    self.assertEqual(self.posted(fake), ([], []))
+
+    def test_takes_a_file_mktemp_makes_and_stdin(self):
+        fake = self.use(FakeGh())
+        made, path = tempfile.mkstemp(suffix=".md")
+        self.addCleanup(Path(path).unlink)
+        with open(made, "w") as f:
+            f.write("On track.\n")
+        self.assertEqual(self.run_main("update", "on-track", path)[0], 0)
+        self.assertEqual(
+            self.run_main("update", "on-track", "-", stdin="Still.\n")[0], 0
+        )
+        self.assertEqual(
+            [m["b"] for m in fake.mutations("createProjectV2StatusUpdate")],
+            ["On track.", "Still."],
+        )
+
+
 class Show(BoardTest):
     def test_groups_what_isn_t_done_by_the_board_s_order_and_flags_items_out_of_step(
         self,
@@ -1823,7 +1877,11 @@ class File(BoardTest):
                 "the one board.py gives a board has P0, P1, P2, not 'High'",
             ),
             ((" ", "-"), "an issue needs a title"),
-            (("t", "/nonexistent/body.md"), "No such file"),
+            (
+                ("t", os.path.join(tempfile.gettempdir(), "no-such-body.md")),
+                "No such file",
+            ),
+            (("t", "/nonexistent/body.md"), "isn't in the temp folder"),
         ):
             with self.subTest(problem=problem):
                 fake = self.use(FakeGh(priority=None if "High" in argv else PRIORITIES))
@@ -1895,7 +1953,6 @@ class File(BoardTest):
         # Run from another repo's checkout, a bare move would find that repo's #50 and board.
         fake = FakeGh(
             boards=[project(20, "A"), project(21, "B")],
-            permission="TRIAGE",
             priority=PRIORITIES,
         )
         self.use(failing(fake, "addProjectV2ItemById"))
@@ -1953,9 +2010,23 @@ class NotYours(BoardTest):
         ["priority", "7", "P1"],
         ["update", "on-track", "-"],
         ["views"],
-        ["file", "t", "-", "--label", "new"],
         ["close-milestone", "v1"],
     )
+
+    def test_file_refuses_it_even_with_not_mine(self):
+        # A pre-approved file posts a body file's text as an issue, and anyone can open one in
+        # a public repo that isn't the user's, so it files only in the user's own.
+        for argv in (["file", "t", "-"], ["file", "t", "-", "--not-mine"]):
+            with self.subTest(argv=argv):
+                fake = self.use(FakeGh(permission="READ"))
+                code, _, err = self.run_main(*argv, stdin="a secret")
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    "o/r belongs to o, and your permission on it is read", err
+                )
+                self.assertIn("doesn't file issues there, even with --not-mine", err)
+                self.assertIn("gh issue create", err)
+                self.assertEqual((fake.filed, fake.made_labels), ([], []))
 
     def test_show_says_whose_it_is_and_leaves_its_settings_to_its_owner(self):
         self.use(

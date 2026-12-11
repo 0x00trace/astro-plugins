@@ -15,12 +15,12 @@ A repo's work on GitHub is its issues, its milestones, and a Projects board link
 
 ```
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show                    # where the board stands
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py file "TITLE" FILE --label fix --priority P1   # file an issue, its body from FILE or - for stdin, onto the board at Todo
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py file "TITLE" FILE --label fix --priority P1   # file an issue, its body from FILE in the temp folder or - for stdin, onto the board at Todo
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 12 "In Progress"   # an issue or PR, by number, OWNER/NAME#N or URL
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 31 40 Todo         # several at once
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py priority 12 P1         # its priority; a board with no Priority field gets one with P0, P1 and P2
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13         # 11, 12 and 13 become sub-issues of 10
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track FILE    # a status update, its body from FILE or - for stdin
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track FILE    # a status update, its body from FILE in the temp folder or - for stdin
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py close-milestone "v1"    # close an open milestone by its title, once its issues and PRs are all closed
 ```
 
@@ -34,7 +34,7 @@ Run `show` first in a repo, before you act on the rules below: its first line sa
 
 - Follow the repo's own process for issues, labels, PRs and its board: its CONTRIBUTING, CLAUDE.md, issue forms and the way its maintainers use the board. The rules for issues below are the user's, for their own repos.
 - Change nothing on GitHub that the user didn't ask for: file no issue, make no label, move nothing on the board, and don't offer `/github-tracking:init`. How the board is set up, such as workflows that are off, is its maintainers' choice.
-- When the user asks for a change there, make only that change, by the repo's process. `/github-tracking:track file` files the issue by the repo's issue forms with `gh issue create`, and leaves putting it on the board to the maintainers, unless the user asks for that too. Add `--not-mine` to a `board.py` command the user asked for: without it, `file`, `move`, `priority`, `sub`, `update`, `views` and `close-milestone` refuse a repo that isn't the user's.
+- When the user asks for a change there, make only that change, by the repo's process. `/github-tracking:track file` files the issue by the repo's issue forms with `gh issue create`, and leaves putting it on the board to the maintainers, unless the user asks for that too. Add `--not-mine` to a `board.py` command the user asked for: without it, `move`, `priority`, `sub`, `update`, `views` and `close-milestone` refuse a repo that isn't the user's. `file` refuses one even with it, as the issue goes by `gh issue create`.
 
 ## Run it with an argument
 
@@ -60,7 +60,7 @@ These are the user's rules in every repo of theirs. Where a repo's own rules say
 - A PR's body says `Closes #N` for each issue it finishes.
 - Write each issue so someone who wasn't in the conversation can start on it:
   - Title: the commit scope and what to change, in lowercase, such as `docs-site: add a switcher on each hub site`. The commit type goes in a label (`feat`, `fix`, `docs`, `test`, `chore` or `refactor`), not the title. Give it with `--label`, which makes it if the repo lacks it, and add the repo's other labels where they fit.
-  - Body, under these headings in this order, the same ones the user's GitHub issue forms use. Write it to a file and pass the file, or `-` to read it from stdin:
+  - Body, under these headings in this order, the same ones the user's GitHub issue forms use. Write it to a file in the system's temp folder, such as your scratchpad there or one `mktemp` makes, and pass the file, or `-` to read it from stdin. `board.py` refuses a body file from anywhere else:
     1. `### Problem`: what's wrong or missing, and the evidence: where it was found (link the issue or PR), the command and its output, or the numbers.
     2. `### Goal`: what to change, in a sentence or two, as the result the user gets. Leave how to build it to the plan unless the cause is already known.
     3. `### Acceptance criteria`: a checklist (`- [ ]`). Each item is one result that will be true when the issue is done, that someone can check as pass or fail, and that says how to check it: a named test, a command and the output it prints, or a screenshot. Give numbers for speed, size or counts. Include what must stay as it is when the change could break it. Describe the result, not how it's built.
@@ -100,7 +100,7 @@ In a repo that isn't the user's, post one only when the user asks. When the user
 - The board's Item closed and Pull request merged workflows move an item to Done when it closes or merges. A new board has them on, and `show` lists any that are off. The API can't turn one on: the user switches it on in the board's Workflows settings.
 - The board's Auto-add sub-issues workflow puts the sub-issues `sub` makes on the board. Only an issue can be a parent or a sub-issue, not a PR.
 - A milestone stays open after its last issue or PR closes. `show` marks it, and once the user agrees, `board.py close-milestone TITLE` closes it.
-- A status update is a short post on the board, with one of `on-track`, `at-risk`, `off-track`, `complete` or `inactive`. The newest one shows at the top of the board. Write its body to a file and pass the file, or `-` to read it from stdin.
+- A status update is a short post on the board, with one of `on-track`, `at-risk`, `off-track`, `complete` or `inactive`. The newest one shows at the top of the board. Write its body to a file in the system's temp folder and pass the file, or `-` to read it from stdin, as for an issue.
 
 ## Saying where things stand
 

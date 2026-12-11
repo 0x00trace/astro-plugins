@@ -5,6 +5,7 @@ import contextlib
 import io
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -265,6 +266,24 @@ class TrackTest(unittest.TestCase):
                 command, r'--search "(merged|created|closed):>TIME" --limit 1000'
             )
         self.assertIn("closingIssuesReferences", lists[0])
+
+    def test_it_writes_a_body_file_where_board_py_takes_one(self):
+        # board.py takes a body file only from the temp folder, which mktemp makes them in.
+        flat = self.body.replace("\n", " ")
+        self.assertIn("Write it to a file in the system's temp folder", flat)
+        self.assertIn("`mktemp`", flat)
+        made, path = tempfile.mkstemp(suffix=".md")
+        self.addCleanup(Path(path).unlink)
+        with open(made, "w") as f:
+            f.write("### Problem\n")
+        self.assertEqual(board.read_body(path), "### Problem\n")
+
+    def test_it_files_no_issue_with_board_py_in_a_repo_that_isn_t_the_user_s(self):
+        # board.py file refuses one even with --not-mine, so the skill doesn't send it there.
+        at = self.body.index("Add `--not-mine`")
+        refusing = self.body[at : self.body.index("\n", at)]
+        self.assertNotIn("`file`, `move`", refusing)
+        self.assertIn("`file` refuses one even with it", refusing)
 
     def test_every_update_status_it_names_is_one_board_py_takes(self):
         named = set(

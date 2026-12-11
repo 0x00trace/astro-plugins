@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from collections import defaultdict
 
@@ -1271,11 +1273,24 @@ def close_milestone(repo: str, title: str) -> str:
     )
 
 
+def body_folder() -> str:
+    """The folder a body file has to be in: the system's temp folder, where Claude writes one."""
+    return os.path.realpath(tempfile.gettempdir())
+
+
 def read_body(path: str) -> str:
-    """A Markdown file's text, or stdin's for -."""
+    """A Markdown file's text, or stdin's for -. The skills pre-approve the commands that post it,
+    so the file has to be in body_folder(), with its path resolved through links and .., and
+    those commands can't post a file from anywhere else, such as a key in ~/.ssh."""
     if path == "-":
         return sys.stdin.read()
-    with open(path) as file:
+    folder, real = body_folder(), os.path.realpath(path)
+    if os.path.commonpath([folder, real]) != folder:
+        raise Fail(
+            f"{path} isn't in the temp folder {folder}, where a body file has to be. Write "
+            "the body to a file there, such as one mktemp makes"
+        )
+    with open(real) as file:
         return file.read()
 
 
@@ -1402,6 +1417,14 @@ def main(argv: list[str] | None = None) -> int:
                 {repo_of(repo, ref) for ref in (args.parent, *args.children)}
             )
         theirs = next(filter(None, map(not_mine, changed)), None)
+        # file posts a body as an issue, which anyone can open in a public repo, so it files
+        # only in the user's own repos, given --not-mine or not.
+        if theirs and args.command == "file":
+            raise Fail(
+                f"{theirs}, so board.py doesn't file issues there, even with --not-mine. "
+                "File one by the repo's own process with gh issue create, which the skills "
+                "don't pre-approve, so the user sees it first"
+            )
         if theirs and args.command != "show" and not args.not_mine:
             raise Fail(
                 f"{theirs}, so its issues and board follow its own process. Change them only "
