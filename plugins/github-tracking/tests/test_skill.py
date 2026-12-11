@@ -79,11 +79,14 @@ class BoardSkillsTest(unittest.TestCase):
 
     def test_every_command_they_name_is_one_board_py_has(self):
         named = {
-            name: set(re.findall(r"board\.py (?:--\S+ \S+ )*([a-z]+)", skill(name)[1]))
+            name: set(
+                re.findall(r"board\.py (?:--\S+ \S+ )*([a-z][a-z-]*)", skill(name)[1])
+            )
             for name in BOARD_SKILLS
         }
         self.assertEqual(
-            named["track"], {"show", "file", "move", "priority", "sub", "update"}
+            named["track"],
+            {"show", "file", "move", "priority", "sub", "update", "close-milestone"},
         )
         self.assertEqual(named["init"], {"show", "views", "move"})
         for command in named["track"] | named["init"]:
@@ -143,7 +146,7 @@ class TrackTest(unittest.TestCase):
             ["show", "file", "start", "move", "priority", "sub", "update"],
         )
         _, out = help_text(board.main, ["--help"])
-        commands = set(re.search(r"\{([a-z,]+)\}", out).group(1).split(","))
+        commands = set(re.search(r"\{([a-z,-]+)\}", out).group(1).split(","))
         self.assertLessEqual(set(self.operations()) - {"start"}, commands)
 
     def test_every_update_status_it_names_is_one_board_py_takes(self):
