@@ -10,6 +10,7 @@ Each folder in `plugins/` is a Claude Code plugin: skills, hooks, and the Python
 - A script that writes the user's files (memories and their `MEMORY.md` index, settings) or their GitHub issues and boards loses or overwrites what was there, or writes outside what it owns.
 - A Python script imports a package outside the standard library, or uses a feature newer than Python 3.11.
 - A plugin's `.claude-plugin/plugin.json` and `.antigravity-plugin/plugin.json` disagree on its version, or `.claude-plugin/marketplace.json` gets a version.
+- A pull request that changes a plugin's version without being a release. Versions change only in a release pull request, which changes nothing else.
 - Two parts of a plugin contradict each other: a skill and its README, a skill and a hook, or two skills that claim the same trigger.
 
 ## Always check
@@ -18,7 +19,6 @@ Each folder in `plugins/` is a Claude Code plugin: skills, hooks, and the Python
 ## Skip
 - `plugins/*/evals/fixtures/`: their bugs and failing tests are planted on purpose.
 - The `graders/` symlinks in plain-english's eval cases. Review their targets in `evals/style-graders/`.
-- A missing version bump. The release is a separate last commit and can come after the review.
 
 ## Don't flag
 - Style, formatting, naming, or cleanup. ruff and /simplify handle those.

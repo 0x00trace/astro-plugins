@@ -17,5 +17,5 @@
 
 ## Releasing
 
-- Installs get a change only after the plugin's version goes up. Finish the work with a commit that changes only `"version"` in `plugins/<name>/.claude-plugin/plugin.json` (and `plugins/<name>/.antigravity-plugin/plugin.json` when present), with the subject `chore(<name>): release X.Y.Z so installs get <what changed>`. Raise the patch number for a fix or a wording change, and the minor number for new behavior.
+- Pull requests don't change a plugin's version. Installs from GitHub get a change only when `"version"` in `plugins/<name>/.claude-plugin/plugin.json` goes up, so it goes up only in a release pull request that changes nothing else, when the user asks for one. A release also changes `plugins/<name>/.antigravity-plugin/plugin.json` when present, and is tagged `<name>--v<version>` with `claude plugin tag`.
 - `.claude-plugin/marketplace.json` has no versions. Change it only to add or remove a plugin.
