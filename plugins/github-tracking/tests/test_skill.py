@@ -176,7 +176,10 @@ class TrackTest(unittest.TestCase):
         # gh pr list stops at 30 unless given --limit, and GitHub's search at 1000 whatever the
         # limit, so a busy stretch would drop PRs from the update without a word.
         listed = [
-            c for c in re.findall(r"`(gh pr list [^`]*)`", self.body) if "merged:>" in c
+            c
+            for c in re.findall(r"`(gh pr list [^`]*)`", self.body)
+            + re.findall(r"^(gh pr list .*)$", self.body, re.MULTILINE)
+            if "merged:>" in c
         ]
         self.assertTrue(listed)
         for command in listed:
@@ -188,7 +191,7 @@ class TrackTest(unittest.TestCase):
         self.assertNotRegex(self.body, r"merged:[^\s`\"]*\.\.")
         self.assertIn("`merged:>TIME merged:<=MIDDLE` and `merged:>MIDDLE`", self.body)
         # The next update starts at the time this one is posted, after its list.
-        self.assertRegex(self.body, r"Run the list again just before you post")
+        self.assertRegex(self.body, r"Run the four lists again just before you post")
 
     def test_it_says_what_the_first_status_update_covers(self):
         self.assertRegex(
@@ -222,8 +225,13 @@ class TrackTest(unittest.TestCase):
             "before you end a stretch of work that opened or merged PRs",
             # What changed, by the lists it names, and none posted when they're empty.
             "Post nothing when all four come back empty",
-            # Items the workflows haven't moved yet go to Done first.
+            # Items the workflows haven't moved yet go to Done first, but not an open issue.
             "`(closed)` or `(merged)`",
+            "Leave an open issue it marks `(PR #41 merged)`",
+            "run `show` again",
+            # Every list is run again before posting, as the next update starts then.
+            "Run the four lists again just before you post",
+            "when a list comes back with 1000, split the range",
             # How it picks the status.
             "`on-track` unless",
             "`at-risk`",
@@ -234,6 +242,8 @@ class TrackTest(unittest.TestCase):
         ):
             self.assertIn(said, flat)
         self.assertNotIn("status updates follow the user's own rules", body)
+        # The update operation writes its body by this section, so the two can't differ.
+        self.assertIn("write the body as [Keep the status update current]", body)
         # The description loads the skill at those times.
         self.assertIn(
             "after PRs merge, before you end a stretch of work", fields["description"]
