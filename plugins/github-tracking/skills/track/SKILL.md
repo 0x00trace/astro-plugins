@@ -1,6 +1,6 @@
 ---
 name: track
-description: Use in a repo with a GitHub remote before you start a change, before you open, start, file or finish an issue or PR, and before you say where a project stands. Says which work gets an issue and how to write one, how the repo's issues, milestones and GitHub Projects board work, and how its script files issues onto the board, moves items, sets their priority, makes sub-issues and posts status updates, so the board stays true as you work. When the repo has no board, it offers /github-tracking:init.
+description: Use in a repo with a GitHub remote before you start a change, before you open, start, file or finish an issue or PR, after PRs merge, before you end a stretch of work, and before you say where a project stands. Says which work gets an issue and how to write one, how the repo's issues, milestones and GitHub Projects board work, and how its script files issues onto the board, moves items, sets their priority, makes sub-issues and posts status updates, so the board stays true as you work. When the repo has no board, it offers /github-tracking:init.
 argument-hint: "[show | file DESCRIPTION | start ISSUE | move ITEM... STATUS | priority ITEM PRIORITY | sub PARENT ISSUE... | update STATUS [FILE]]"
 allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *), Bash(gh issue view *), Bash(gh issue list *), Bash(gh pr view *), Bash(gh pr list *)
 ---
@@ -45,7 +45,7 @@ When the first word of the skill's argument is one of these operations, do what 
 | `show` | Run `board.py show`, and say where the project stands: what's in progress, what's next, and anything `show` marks as out of step, with the command that fixes each. Words after `show` say what to report on. |
 | `file DESCRIPTION` | Write an issue from the description by the rules below and file it with `board.py file`, which makes the labels the repo lacks and puts it on the board at Todo, with `--priority` by the rules below. Give its URL. Ask first only when the description doesn't say what's wrong or what to change. |
 | `start ISSUE` | Read the issue with `gh issue view`, move it to In Progress, and start work on it by the user's own rules for branches and plans. If this session already has an issue in progress, finish it, move it to In Review once its PR is open, or move it back to Todo first. Leave other issues at In Progress as they are, and don't ask about them: other sessions may be working on them. |
-| `move ITEM... STATUS`, `priority ITEM PRIORITY`, `sub PARENT ISSUE...` or `update STATUS [FILE]` | Run that command of `board.py` with the rest of the argument. For `update` with no file, write the body from `show` and the PRs merged since the latest status update, at the time `show` gives for it, such as `2026-12-10T23:34:59Z`: list them with `gh pr list --state merged --search "merged:>TIME" --limit 1000 --json number,title,mergedAt`, with the same `--repo` you gave `board.py`, if any. GitHub's search returns at most 1000, so when the list comes back with 1000, split the range at a time between, as in `merged:>TIME merged:<=MIDDLE` and `merged:>MIDDLE`, and list each part the same way. Run the list again just before you post, and add the PRs merged since you first ran it: the next update starts at the time this one is posted. The first status update on a board, where `show` says `No status update yet (board made TIME)`, covers the PRs merged since the board was made. |
+| `move ITEM... STATUS`, `priority ITEM PRIORITY`, `sub PARENT ISSUE...` or `update STATUS [FILE]` | Run that command of `board.py` with the rest of the argument. For `update` with no file, write the body from `show` and the PRs merged since the latest status update, at the time `show` gives for it, such as `2026-12-10T23:34:59Z`: list them with `gh pr list --state merged --search "merged:>TIME" --limit 1000 --json number,title,mergedAt,closingIssuesReferences`, with the same `--repo` you gave `board.py`, if any. GitHub's search returns at most 1000, so when the list comes back with 1000, split the range at a time between, as in `merged:>TIME merged:<=MIDDLE` and `merged:>MIDDLE`, and list each part the same way. Run the list again just before you post, and add the PRs merged since you first ran it: the next update starts at the time this one is posted. The first status update on a board, where `show` says `No status update yet (board made TIME)`, covers the PRs merged since the board was made. |
 
 With no argument, or one whose first word isn't an operation, do what the user asked by the rest of this skill.
 
@@ -75,10 +75,19 @@ Branches, commits and merges follow the user's own rules and the repo's.
 
 The board's newest status update is where the user reads what changed, so keep it current without being asked. In the user's own repos, post one with `board.py update`:
 
-- after PRs merge, such as once you've merged them when the user says to merge;
+- after PRs merge, such as when the user says to merge: once, after the last merge they asked for;
 - before you end a stretch of work that opened or merged PRs since the latest update, such as before your report on a set of issues you worked through.
 
-Write it as the `update` row above says: the PRs merged since the latest update with the issues they closed, then what's in review, in progress and next, and the issues filed, from `show`. Pick its status from `show` and the work: `on-track` unless something puts what's next at risk, such as failing CI, a blocked issue or review findings still open, which is `at-risk`, or stops it, which is `off-track`. Say why in the body. Post nothing when nothing changed since the latest update: no PR opened or merged and no issue filed, closed or moved.
+First list what changed since the latest update, at the time `show` gives for it, with the same `--repo` you gave `board.py`, if any. The first is the `update` row's list of merged PRs:
+
+```
+gh pr list --state merged --search "merged:>TIME" --limit 1000 --json number,title,mergedAt,closingIssuesReferences
+gh pr list --state all --search "created:>TIME" --limit 1000 --json number,title,state
+gh issue list --state all --search "created:>TIME" --limit 1000 --json number,title,state
+gh issue list --state closed --search "closed:>TIME" --limit 1000 --json number,title,stateReason
+```
+
+Post nothing when all four come back empty, as another session may have posted since. After a merge, run `show` and `move` to Done what it marks `(closed)` or `(merged)`, as the board's workflows can take a moment to move them. Then write the update as the `update` row says: the PRs merged with the issues they closed, the PRs opened and the issues filed or closed otherwise, then what's in review, in progress and next, from `show`. Pick its status from `show` and the work: `on-track` unless something puts what's next at risk, such as failing CI, a blocked issue or review findings still open, which is `at-risk`, or stops it, which is `off-track`. Say why in the body.
 
 In a repo that isn't the user's, post one only when the user asks. When the user's CLAUDE.md or the repo's says not to post status updates unless asked, follow it.
 

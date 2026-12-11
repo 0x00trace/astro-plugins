@@ -210,26 +210,43 @@ class TrackTest(unittest.TestCase):
             self.assertIn(f"an {board.IN_REVIEW[0]} status", text)
 
     def test_it_posts_a_status_update_without_being_asked(self):
-        _, body = skill("track")
+        fields, body = skill("track")
         at = body.index("## Keep the status update current")
-        section = body[at : body.index("\n## ", at + 1)].replace("\n", " ")
+        section = body[at : body.index("\n## ", at + 1)]
+        flat = section.replace("\n", " ")
         for said in (
             "without being asked",
-            # When: after merging, and before ending a stretch of work with PRs.
+            # When: once after the merges asked for, and before ending a stretch of work.
             "after PRs merge",
-            "when the user says to merge",
+            "when the user says to merge: once, after the last merge they asked for",
             "before you end a stretch of work that opened or merged PRs",
-            # How it picks the status, and when it posts none.
+            # What changed, by the lists it names, and none posted when they're empty.
+            "Post nothing when all four come back empty",
+            # Items the workflows haven't moved yet go to Done first.
+            "`(closed)` or `(merged)`",
+            # How it picks the status.
             "`on-track` unless",
             "`at-risk`",
             "`off-track`",
-            "Post nothing when nothing changed since the latest update",
             # Only in the user's own repos, and not when told not to.
             "In a repo that isn't the user's, post one only when the user asks",
             "CLAUDE.md",
         ):
-            self.assertIn(said, section)
+            self.assertIn(said, flat)
         self.assertNotIn("status updates follow the user's own rules", body)
+        # The description loads the skill at those times.
+        self.assertIn(
+            "after PRs merge, before you end a stretch of work", fields["description"]
+        )
+        # Each list it runs is a gh read the skill pre-approves, from the latest update's time.
+        lists = re.findall(r"^gh .*$", section, re.MULTILINE)
+        self.assertEqual(len(lists), 4)
+        for command in lists:
+            self.assertIn(" ".join(command.split()[:3]), GH_READS["track"], command)
+            self.assertRegex(
+                command, r'--search "(merged|created|closed):>TIME" --limit 1000'
+            )
+        self.assertIn("closingIssuesReferences", lists[0])
 
     def test_every_update_status_it_names_is_one_board_py_takes(self):
         named = set(
