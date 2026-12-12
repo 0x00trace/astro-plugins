@@ -362,6 +362,10 @@ class HoldsBackIssueCommands(unittest.TestCase):
             "GH_REPO=o/r gh issue list",
             'echo "$(gh issue view 3)"',
             "echo `gh issue view 3`",
+            'echo "`gh issue view 3`"',
+            "cat <<'EOF'\nx\nEOF\ngh issue list",
+            "git commit -m \"$(cat <<'EOF'\nx\nEOF\n)\"; gh issue list",
+            'git commit -m "x" && gh issue list',
         ):
             for mode in ("default", "plan", "bypassPermissions"):
                 with self.subTest(command=command, mode=mode):
@@ -398,6 +402,14 @@ class HoldsBackIssueCommands(unittest.TestCase):
             'rg -n "gh issue" plugins',
             "git commit -m 'docs: say when to run gh issue list; gh issue view 3'",
             "git status",
+            # Text in double quotes or a heredoc, such as a commit message or a PR's body, that
+            # has a line or a ; before gh issue.
+            'git commit -m "fix: x\ngh issue list now works"',
+            'git commit -m "fix: x; gh issue list now works"',
+            "git commit -m \"$(cat <<'EOF'\nfix: x\n\ngh issue list now works\nEOF\n)\"",
+            "gh pr create --title t --body \"$(cat <<'EOF'\n## Testing\ngh issue view 3 printed the body\nEOF\n)\"",
+            "cat <<EOF > notes.md\ngh issue list\nEOF",
+            "cat <<-EOF\n\tgh issue list\n\tEOF",
         ):
             with self.subTest(command=command):
                 self.assertEqual(run(self.event(command, [])), (0, "", ""))

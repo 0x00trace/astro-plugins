@@ -130,8 +130,8 @@ def approves(command: str, prefixes: list[str]) -> bool:
 
 
 # A gh issue command where a command starts: at the start, or after ;, &, |, (, a backtick or a
-# line break, past any VAR=value words. Text in single quotes is taken out first, as nothing in it
-# runs, such as a commit message that names the command.
+# line break, past any VAR=value words. It's matched in code(command), with the text that runs
+# nothing taken out, such as a commit message that names the command.
 ISSUE = re.compile(
     r"(?:^|[;&|(`\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+issue(?![^\s;&|)`])"
 )
@@ -142,8 +142,53 @@ HOLD = (
 )
 
 
+# A heredoc's body, up to the line that starts with its word, with any tabs before it.
+HEREDOC = re.compile(
+    r"(?<!<)<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1([^\n]*)\n.*?(?:\n[ \t]*\2(?![A-Za-z0-9_])|\Z)",
+    re.DOTALL,
+)
+
+
+def code(command: str) -> str:
+    """The command with the text that runs nothing taken out: heredoc bodies, text in single
+    quotes, and text in double quotes but for the $(...) and backtick substitutions in it."""
+    command = HEREDOC.sub(lambda m: f"<<{m[2]}{m[3]}\n{m[2]}", command)
+    out, i, quoted = [], 0, False
+    while i < len(command):
+        c = command[i]
+        if c == "\\":
+            out.append("" if quoted else command[i : i + 2])
+            i += 2
+        elif c == '"':
+            quoted = not quoted
+            out.append(c)
+            i += 1
+        elif c == "'" and not quoted:
+            end = command.find("'", i + 1)
+            i = len(command) if end < 0 else end + 1
+            out.append("''")
+        elif quoted and command.startswith("$(", i):
+            depth, j = 0, i + 1
+            while j < len(command):
+                depth += {"(": 1, ")": -1}.get(command[j], 0)
+                if depth == 0:
+                    break
+                j += 1
+            out.append(command[i : j + 1])
+            i = j + 1
+        elif quoted and c == "`":
+            end = command.find("`", i + 1)
+            end = len(command) if end < 0 else end + 1
+            out.append(command[i:end])
+            i = end
+        else:
+            out.append("" if quoted else c)
+            i += 1
+    return "".join(out)
+
+
 def holds_back(command: str) -> bool:
-    return ISSUE.search(re.sub(r"'[^']*'", "''", command)) is not None
+    return ISSUE.search(code(command)) is not None
 
 
 def loaded(transcript: str, root: str) -> bool:
