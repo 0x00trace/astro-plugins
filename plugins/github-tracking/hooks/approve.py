@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Approve, in later turns, the Bash commands the track skill's allowed-tools approve.
+"""Approve, in later turns, the Bash commands the track skill's allowed-tools approve, and hold
+back gh issue commands until the session has loaded the skill.
 
 A skill's allowed-tools approve its commands only in the turn the skill was invoked in, so a later
 turn's board.py show or update stopped for a permission prompt. This PreToolUse hook approves a
@@ -8,6 +9,10 @@ skill, when the rest of the command can run nothing else: plain words and quoted
 expanded in it, quoted the same way in every shell. Anything else, such as &&, ;, a pipe, a
 redirect, a substitution or a heredoc, gets no answer, and Claude Code asks as it would without
 the hook. The user's deny and ask rules still apply. Stdlib only, as it runs on every Bash call.
+
+Given "start #12", Claude read the issue with gh issue view and loaded the skill after, so the
+skill's rules came after the commands they're for. So the hook denies a gh issue command in the
+main session until the skill is loaded, with a reason that tells Claude to load it first.
 """
 
 from __future__ import annotations
@@ -124,6 +129,28 @@ def approves(command: str, prefixes: list[str]) -> bool:
     return False
 
 
+# A gh issue command where a command starts: at the start, or after ;, &, |, (, a backtick or a
+# line break, past any VAR=value words. The hook looks for it only in a command's head, up to its
+# first quote or heredoc, with any backslash-newline joined, as working out which text after those
+# runs takes a shell. So gh issue in a commit message or a PR's body isn't held back, and nor is a
+# rarer one after them, such as git commit -m "x" && gh issue list: the hold is a nudge, and a
+# command it misses runs as it would without it.
+ISSUE = re.compile(
+    r"(?:^|[;&|(`\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+issue(?![^\s;&|)`])"
+)
+HEAD_END = re.compile(r"['\"]|<<")
+HOLD = (
+    "Load the github-tracking:track skill before you run a gh issue command: it says how this "
+    "repo's issues and board work. Call the Skill tool for it on its own, then run this command "
+    "again in a later call, as the skill counts as loaded once that call has returned."
+)
+
+
+def holds_back(command: str) -> bool:
+    head = HEAD_END.split(command, maxsplit=1)[0].replace("\\\n", " ")
+    return ISSUE.search(head) is not None
+
+
 def loaded(transcript: str, root: str) -> bool:
     """Whether the session has loaded the track skill: the text block Claude Code adds to the
     conversation when it does, which starts with the skill's folder. Text Claude reads, such as an
@@ -149,28 +176,43 @@ def loaded(transcript: str, root: str) -> bool:
     return False
 
 
+def decide(event: dict) -> tuple[str, str] | None:
+    """The hook's answer to a tool call, or None to leave it to Claude Code's own check."""
+    command = event.get("tool_input", {}).get("command")
+    if event.get("tool_name") != "Bash" or not isinstance(command, str):
+        return None
+    root = os.environ.get("CLAUDE_PLUGIN_ROOT") or str(
+        Path(__file__).resolve().parent.parent
+    )
+    # A subagent, such as a code reviewer reading a linked issue, isn't starting work.
+    if (
+        "agent_id" not in event
+        and holds_back(command)
+        and not loaded(event["transcript_path"], root)
+    ):
+        return "deny", HOLD
+    if event.get("permission_mode") == "plan":
+        return None
+    prefixes = rules((Path(root) / SKILL).read_text(encoding="utf-8"), root)
+    if approves(command, prefixes) and loaded(event["transcript_path"], root):
+        return "allow", "the github-tracking track skill's allowed-tools"
+    return None
+
+
 def main() -> int:
     try:
-        event = json.load(sys.stdin)
-        if event.get("tool_name") != "Bash" or event.get("permission_mode") == "plan":
-            return 0
-        command = event.get("tool_input", {}).get("command")
-        root = os.environ.get("CLAUDE_PLUGIN_ROOT") or str(
-            Path(__file__).resolve().parent.parent
-        )
-        prefixes = rules((Path(root) / SKILL).read_text(encoding="utf-8"), root)
-        if not isinstance(command, str) or not approves(command, prefixes):
-            return 0
-        if not loaded(event["transcript_path"], root):
-            return 0
+        answer = decide(json.load(sys.stdin))
     except Exception:  # noqa: BLE001 - any failure leaves the call to Claude Code's own check
         return 0
+    if answer is None:
+        return 0
+    decision, reason = answer
     json.dump(
         {
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "permissionDecisionReason": "the github-tracking track skill's allowed-tools",
+                "permissionDecision": decision,
+                "permissionDecisionReason": reason,
             }
         },
         sys.stdout,
