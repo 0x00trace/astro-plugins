@@ -43,16 +43,19 @@ IN_REVIEW = ("In Review", "BLUE", "Its pull request is open and waiting for revi
 # lately: a filter's qualifiers all
 # have to match, and an open issue has no close date to be on or before the day two weeks ago, nor
 # a close reason. A closed issue the board hasn't moved to Done shows in its own column, which show
-# marks (closed).
+# marks (closed). GitHub's filter bar takes a close reason as it offers it, as not-planned: it
+# flags reason:"not planned", as GitHub's docs write it, as an invalid value.
 # was: the filters an earlier views gave the view, each with what the view lacked then.
 VIEWS = (
     {
         "name": "Open work",
         "layout": "board",
-        "filter": 'is:issue -closed:<=@today-14d -reason:"not planned"',
+        "filter": "is:issue -closed:<=@today-14d -reason:not-planned",
         "was": {
             "is:issue is:open": "the issues closed in the last two weeks, but for those closed as"
-            " not planned, in its Done column"
+            " not planned, in its Done column",
+            'is:issue -closed:<=@today-14d -reason:"not planned"': "a filter GitHub's filter bar"
+            " accepts",
         },
         "vertical_group_by": "Status",
         "fields": (
