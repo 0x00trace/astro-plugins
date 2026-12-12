@@ -2,7 +2,7 @@
 name: track
 description: Use in a repo with a GitHub remote, or a folder of such repos, before you start a change, before you open, start, file or finish an issue or PR, after PRs merge, before you end a stretch of work, and before you say where a project stands. Load it on its own before your first gh command for any of these, such as when asked to start an issue by its number, since the plugin's hook denies gh issue commands until it is loaded. Says which work gets an issue and how to write one, how the repo's issues, milestones and GitHub Projects board work, and how its script files issues onto the board, moves items, sets their priority, makes sub-issues and posts status updates, so the board stays true as you work. When the repo has no board, it offers /github-tracking:init.
 argument-hint: "[show | file DESCRIPTION | start ISSUE | move ITEM... STATUS | priority ITEM PRIORITY | sub PARENT ISSUE... | update STATUS [FILE]]"
-allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *), Bash(gh issue view *), Bash(gh issue list *), Bash(gh pr view *), Bash(gh pr list *)
+allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *)
 ---
 
 # Track work on GitHub
@@ -26,7 +26,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py close-milestone 'v1'    # close a
 
 Pass an issue's or a status update's body as text with `--body`: `board.py` reads no file for it. Give it in single quotes, as in `--body '### Problem…'`, with its lines as they are and each `'` in it written as `'\''`. In Code Mode's REPL, keep the body in a variable and splice it in, as in ``$`python3 ${board} file ${title} --body ${body}` ``, which quotes it that way. Don't give it in double quotes, a heredoc or `$(…)`: the plugin's hook approves a `board.py` command only when nothing in it can expand or run, so those ask the user first, as reading a file into `--body` does. A body that starts with `-` and has no space goes as `--body='…'`, as `board.py` would read it as an option.
 
-Read issues and PRs with `gh issue view`, `gh issue list`, `gh pr view` and `gh pr list`, which run without a permission prompt. The skill pre-approves no other `gh` command, so the user's permission mode and settings decide whether one asks first.
+Read issues and PRs with `gh issue view`, `gh issue list`, `gh pr view` and `gh pr list`, which run without a permission prompt when they stay on github.com and in the terminal. Take fields with `--json` alone: a read with `--jq`, `--template` or `--web`, or that names another host than github.com with `-R` or a URL, asks first, as gh's jq and templates can read the environment, such as `GH_TOKEN`. The skill pre-approves no other `gh` command, so the user's permission mode and settings decide whether one asks first.
 
 Run `show` first in a repo, before you act on the rules below: its first line says whether the repo is the user's.
 

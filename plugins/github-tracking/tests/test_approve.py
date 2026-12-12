@@ -17,7 +17,8 @@ import approve
 ROOT = "/plug"
 BOARD = f"python3 {ROOT}/scripts/board.py"
 QUOTED = f"python3 '{ROOT}/scripts/board.py'"
-PREFIXES = approve.rules((PLUGIN / "skills" / "track" / "SKILL.md").read_text(), ROOT)
+RULES = approve.rules((PLUGIN / "skills" / "track" / "SKILL.md").read_text(), ROOT)
+PREFIXES = RULES + approve.READS
 # A body as the skill gives it, and as Code Mode's $ quotes a spliced one: in single quotes, its
 # lines as they are, a ' written as '\''.
 BODY = "'### Problem\n\nIt'\\''s `x`, \"quoted\", $HOME and $(id).\n\n### Goal\n\n- [ ] done'"
@@ -56,29 +57,21 @@ def run(event, root=str(PLUGIN)):
 
 
 class Rules(unittest.TestCase):
-    def test_it_approves_no_more_than_the_skill_s_allowed_tools(self):
+    def test_it_approves_no_more_than_the_skill_s_allowed_tools_and_its_gh_reads(self):
         # Each of the skill's rules is Bash(PREFIX *), and the hook's prefixes are those, in order.
         skill = (PLUGIN / "skills" / "track" / "SKILL.md").read_text()
         line = re.search(r"^allowed-tools: (.*)$", skill, re.MULTILINE)[1]
         written = re.findall(r"Bash\([^)]*\)", line)
         self.assertEqual(", ".join(written), line.strip())
         self.assertEqual(
-            [
-                f"Bash({p.replace(ROOT, '$' + '{CLAUDE_PLUGIN_ROOT}')} *)"
-                for p in PREFIXES
-            ],
+            [f"Bash({p.replace(ROOT, '$' + '{CLAUDE_PLUGIN_ROOT}')} *)" for p in RULES],
             written,
         )
+        self.assertEqual(RULES, [BOARD, QUOTED])
+        # The gh reads it checks the arguments of, which the skill's allowed-tools leave out.
         self.assertEqual(
-            PREFIXES,
-            [
-                BOARD,
-                QUOTED,
-                "gh issue view",
-                "gh issue list",
-                "gh pr view",
-                "gh pr list",
-            ],
+            approve.READS,
+            ["gh issue view", "gh issue list", "gh pr view", "gh pr list"],
         )
 
     def test_a_skill_with_no_allowed_tools_approves_nothing(self):
@@ -285,7 +278,7 @@ class Hook(unittest.TestCase):
             {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "allow",
-                "permissionDecisionReason": "the github-tracking track skill's allowed-tools",
+                "permissionDecisionReason": "the github-tracking track skill's commands",
             },
         )
 
@@ -304,6 +297,61 @@ class Hook(unittest.TestCase):
         ):
             with self.subTest(event=event):
                 self.assertEqual(run(event), (0, "", ""))
+
+    def test_it_allows_the_skill_s_gh_reads_once_it_is_loaded_in_plan_mode_too(self):
+        # The skill's allowed-tools leave them out (#259), so the hook approves them in the
+        # skill's own turn too, and plan mode, which runs no board.py command, still reads.
+        for mode in ("default", "plan"):
+            for command in (
+                "gh issue view 1 --json title,body",
+                "gh pr view 41 --json baseRefName",
+                (
+                    'gh pr list --state merged --search "merged:>2026-12-10T23:34:59Z" '
+                    "--limit 1000 --json number,title,mergedAt,closingIssuesReferences"
+                ),
+                (
+                    'gh pr list --state all --search "created:>2026-12-10T23:34:59Z" '
+                    "--limit 1000 --json number,title,state"
+                ),
+                (
+                    'gh issue list --state all --search "created:>2026-12-10T23:34:59Z" '
+                    "--limit 1000 --json number,title,state"
+                ),
+                (
+                    'gh issue list --state closed --search "closed:>2026-12-10T23:34:59Z" '
+                    "--limit 1000 --json number,title,stateReason"
+                ),
+            ):
+                with self.subTest(mode=mode, command=command):
+                    code, out, err = run(self.event(command, permission_mode=mode))
+                    self.assertEqual((code, err), (0, ""))
+                    self.assertEqual(
+                        json.loads(out)["hookSpecificOutput"]["permissionDecision"],
+                        "allow",
+                    )
+                    # Not before the skill is loaded: then a gh issue command is held back,
+                    # and a gh pr read is left to Claude Code's own check.
+                    if command.startswith("gh pr"):
+                        self.assertEqual(
+                            run(self.event(command, entries=[], permission_mode=mode)),
+                            (0, "", ""),
+                        )
+
+    def test_it_says_nothing_to_a_gh_read_that_leaves_github_com_or_reads_the_environment(
+        self,
+    ):
+        # Nothing else approves one, so Claude Code asks, in the skill's own turn too (#259).
+        for mode in ("default", "plan"):
+            for command in (
+                "gh issue list -R example.invalid/o/r",
+                "gh pr list --web",
+                "gh pr list --json number --jq env",
+                "gh issue view 1 --json title --template '{{.title}}'",
+            ):
+                with self.subTest(mode=mode, command=command):
+                    self.assertEqual(
+                        run(self.event(command, permission_mode=mode)), (0, "", "")
+                    )
 
     def test_it_says_nothing_when_the_skill_can_t_be_read(self):
         self.assertEqual(
@@ -455,6 +503,8 @@ class Readme(unittest.TestCase):
             text,
         )
         self.assertIn("Your deny and ask rules still apply", text)
+        self.assertIn("in plan mode the hook approves only the `gh` reads", text)
+        self.assertNotIn("in plan mode the hook approves nothing", text)
 
 
 if __name__ == "__main__":

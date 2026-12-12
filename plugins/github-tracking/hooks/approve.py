@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Approve, in later turns, the Bash commands the track skill's allowed-tools approve, and hold
-back gh issue commands until the session has loaded the skill.
+"""Approve the track skill's commands once the session has loaded the skill, and hold back gh
+issue commands until it has.
 
 A skill's allowed-tools approve its commands only in the turn the skill was invoked in, so a later
 turn's board.py show or update stopped for a permission prompt. This PreToolUse hook approves a
-command that starts with one of the track skill's allowed-tools, once the session has loaded the
-skill, when the rest of the command can run nothing else: plain words and quoted text with nothing
-expanded in it, quoted the same way in every shell. Anything else, such as &&, ;, a pipe, a
+command that starts with one of the track skill's allowed-tools, or with one of the gh reads it
+reads issues and PRs with, once the session has loaded the skill, when the rest of the command can
+run nothing else: plain words and quoted text with nothing expanded in it, quoted the same way in
+every shell. The gh reads aren't in the skill's allowed-tools, which would approve them with any
+arguments in the skill's own turn, so the hook approves them in every turn, once it has checked
+that they stay on github.com and in the terminal. Anything else, such as &&, ;, a pipe, a
 redirect, a substitution or a heredoc, gets no answer, and Claude Code asks as it would without
 the hook. The user's deny and ask rules still apply. Stdlib only, as it runs on every Bash call.
 
@@ -81,6 +84,11 @@ def inert(text: str) -> bool:
         return False
     return True
 
+
+# The gh reads the track skill reads issues and PRs with. They aren't in its allowed-tools, which
+# would approve them in the turn it was invoked in with any arguments, such as -R HOST/OWNER/NAME,
+# --web or --jq (#259), so the hook approves them, in every turn, once on_github has checked them.
+READS = ["gh issue view", "gh issue list", "gh pr view", "gh pr list"]
 
 # A repo as gh takes it with -R: OWNER/NAME. HOST/OWNER/NAME would send the call to another host.
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -191,11 +199,14 @@ def decide(event: dict) -> tuple[str, str] | None:
         and not loaded(event["transcript_path"], root)
     ):
         return "deny", HOLD
+    # Plan mode runs no board.py command, as one can change the board, but reads still run.
     if event.get("permission_mode") == "plan":
-        return None
-    prefixes = rules((Path(root) / SKILL).read_text(encoding="utf-8"), root)
+        prefixes = READS
+    else:
+        skill = (Path(root) / SKILL).read_text(encoding="utf-8")
+        prefixes = rules(skill, root) + READS
     if approves(command, prefixes) and loaded(event["transcript_path"], root):
-        return "allow", "the github-tracking track skill's allowed-tools"
+        return "allow", "the github-tracking track skill's commands"
     return None
 
 
