@@ -358,14 +358,11 @@ class HoldsBackIssueCommands(unittest.TestCase):
             "gh  issue\tview 3",
             "cd /x && gh issue list",
             "git fetch; gh issue view 3",
-            "git status\ngh issue view 3",
             "GH_REPO=o/r gh issue list",
-            'echo "$(gh issue view 3)"',
-            "echo `gh issue view 3`",
-            'echo "`gh issue view 3`"',
-            "cat <<'EOF'\nx\nEOF\ngh issue list",
-            "git commit -m \"$(cat <<'EOF'\nx\nEOF\n)\"; gh issue list",
-            'git commit -m "x" && gh issue list',
+            "gh issue view 3 --json title -q '.title'",
+            "gh issue create --title 'scope: t' --body \"b\"",
+            "(gh issue list)",
+            "git fetch && gh issue view 3\ngit status",
         ):
             for mode in ("default", "plan", "bypassPermissions"):
                 with self.subTest(command=command, mode=mode):
@@ -410,6 +407,27 @@ class HoldsBackIssueCommands(unittest.TestCase):
             "gh pr create --title t --body \"$(cat <<'EOF'\n## Testing\ngh issue view 3 printed the body\nEOF\n)\"",
             "cat <<EOF > notes.md\ngh issue list\nEOF",
             "cat <<-EOF\n\tgh issue list\n\tEOF",
+            "cat <<\\EOF\ngh issue list\nEOF",
+            "cat <<'EOF-1'\ngh issue list\nEOF-1",
+            "cat <<A <<B\na\nA\ngh issue list\nB",
+            "cat <<EOF\nx\n  EOF\ngh issue list\nEOF",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(run(self.event(command, [])), (0, "", ""))
+
+    def test_it_reads_a_command_only_up_to_its_first_quote_substitution_heredoc_or_line_break(
+        self,
+    ):
+        # Which text after those runs takes a shell to work out, and the hold is a nudge: a
+        # command it misses runs as it would without the hook.
+        for command in (
+            "git status\ngh issue view 3",
+            'echo "$(gh issue view 3)"',
+            "echo $(gh issue view 3)",
+            "echo `gh issue view 3`",
+            'git commit -m "x" && gh issue list',
+            "x=1 # it's\ngh issue list",
+            "cat <<'EOF'\nx\nEOF\ngh issue list",
         ):
             with self.subTest(command=command):
                 self.assertEqual(run(self.event(command, [])), (0, "", ""))
