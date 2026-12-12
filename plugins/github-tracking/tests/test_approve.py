@@ -363,6 +363,11 @@ class HoldsBackIssueCommands(unittest.TestCase):
             "gh issue create --title 'scope: t' --body \"b\"",
             "(gh issue list)",
             "git fetch && gh issue view 3\ngit status",
+            "git status\ngh issue view 3",
+            "echo $(gh issue view 3)",
+            "x=$(gh issue view 3 --json body)",
+            "echo `gh issue view 3`",
+            "cd repo && \\\ngh issue view 3",
         ):
             for mode in ("default", "plan", "bypassPermissions"):
                 with self.subTest(command=command, mode=mode):
@@ -415,16 +420,11 @@ class HoldsBackIssueCommands(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(run(self.event(command, [])), (0, "", ""))
 
-    def test_it_reads_a_command_only_up_to_its_first_quote_substitution_heredoc_or_line_break(
-        self,
-    ):
+    def test_it_reads_a_command_only_up_to_its_first_quote_or_heredoc(self):
         # Which text after those runs takes a shell to work out, and the hold is a nudge: a
         # command it misses runs as it would without the hook.
         for command in (
-            "git status\ngh issue view 3",
             'echo "$(gh issue view 3)"',
-            "echo $(gh issue view 3)",
-            "echo `gh issue view 3`",
             'git commit -m "x" && gh issue list',
             "x=1 # it's\ngh issue list",
             "cat <<'EOF'\nx\nEOF\ngh issue list",

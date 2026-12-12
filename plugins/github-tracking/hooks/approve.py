@@ -129,16 +129,16 @@ def approves(command: str, prefixes: list[str]) -> bool:
     return False
 
 
-# A gh issue command where a command starts: at the start, or after ;, &, | or (, past any
-# VAR=value words. The hook looks for it only in a command's head, up to its first quote, $(,
-# backtick, heredoc or line break, as working out which text after those runs takes a shell. So
-# gh issue in a commit message or a PR's body isn't held back, and nor is a rarer one after them,
-# such as git commit -m "x" && gh issue list: the hold is a nudge, and a command it misses runs as
-# it would without it.
+# A gh issue command where a command starts: at the start, or after ;, &, |, (, a backtick or a
+# line break, past any VAR=value words. The hook looks for it only in a command's head, up to its
+# first quote or heredoc, with any backslash-newline joined, as working out which text after those
+# runs takes a shell. So gh issue in a commit message or a PR's body isn't held back, and nor is a
+# rarer one after them, such as git commit -m "x" && gh issue list: the hold is a nudge, and a
+# command it misses runs as it would without it.
 ISSUE = re.compile(
-    r"(?:^|[;&|(])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+issue(?![^\s;&|)])"
+    r"(?:^|[;&|(`\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+issue(?![^\s;&|)`])"
 )
-HEAD_END = re.compile(r"['\"`\n]|\$\(|<<")
+HEAD_END = re.compile(r"['\"]|<<")
 HOLD = (
     "Load the github-tracking:track skill before you run a gh issue command: it says how this "
     "repo's issues and board work. Call the Skill tool for it on its own, then run this command "
@@ -147,7 +147,8 @@ HOLD = (
 
 
 def holds_back(command: str) -> bool:
-    return ISSUE.search(HEAD_END.split(command, maxsplit=1)[0]) is not None
+    head = HEAD_END.split(command, maxsplit=1)[0].replace("\\\n", " ")
+    return ISSUE.search(head) is not None
 
 
 def loaded(transcript: str, root: str) -> bool:
