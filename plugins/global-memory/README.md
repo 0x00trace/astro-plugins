@@ -35,7 +35,7 @@ Editing a memory stays with Claude: ask it to change one, and it rewrites the me
 At the prompt of a terminal session:
 
 ```
-/plugin install global-memory --marketplace astrosteveo/astro-plugins
+/plugin install global-memory --marketplace 0x00trace/astro-plugins
 ```
 
 ## Test

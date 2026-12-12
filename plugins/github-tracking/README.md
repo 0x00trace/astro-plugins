@@ -3,7 +3,7 @@
 Keeps a repo's GitHub issues, milestones and Projects board true while Claude works, so you can see on GitHub where a project stands instead of asking. Three skills: `/github-tracking:init` sets up a repo's board, `/github-tracking:migrate` moves a repo's corkboard items onto it, and `track` says which work gets an issue and how the board works. Claude loads track in a repo with a GitHub remote before it starts a change, whenever it opens, starts, files or finishes an issue or PR, and when you ask where a project stands, and the plugin's hook holds back `gh issue` commands until it has. You can also run it as `/github-tracking:track`, with an operation such as `show` or `file`. All three use [`scripts/board.py`](#boardpy), which makes the board's API calls.
 
 ```
-/plugin install github-tracking --marketplace astrosteveo/astro-plugins
+/plugin install github-tracking --marketplace 0x00trace/astro-plugins
 ```
 
 ## Set up a repo

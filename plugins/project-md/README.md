@@ -3,7 +3,7 @@
 project-md adds a `PROJECT.md` file to your project. The file is committed with your code and describes the project's purpose, goals, and scope. Use `/project-md:init` to create the file and `/project-md:review` to update it as the project changes. You can run a review at any time. If nothing has changed since the last review, the review makes no changes. Claude also runs these skills when you ask it to create or review PROJECT.md.
 
 ```
-/plugin install project-md --marketplace astrosteveo/astro-plugins
+/plugin install project-md --marketplace 0x00trace/astro-plugins
 ```
 
 `CLAUDE.md` contains instructions for working in a repository. `PROJECT.md` describes the project itself. With it, Claude can judge whether a feature fits the project, make small tradeoffs the way you would, and avoid suggesting ideas you have already rejected.
