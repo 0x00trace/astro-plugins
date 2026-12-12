@@ -3,7 +3,7 @@
 Finds bugs and reproduces each one before calling it a bug. One skill, `/bug-hunt:hunt`, works on a change you just made, a part of the codebase, or a whole codebase nobody has reviewed. A large codebase is split into components, and each is hunted on its own.
 
 ```
-/plugin install bug-hunt --marketplace astrosteveo/astro-plugins
+/plugin install bug-hunt --marketplace 0x00trace/astro-plugins
 ```
 
 ## Use

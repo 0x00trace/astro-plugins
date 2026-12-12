@@ -7,7 +7,7 @@ Starts a Claude Code or Antigravity session that works toward one goal for hours
 **Claude Code:**
 
 ```
-/plugin install long-run --marketplace astrosteveo/astro-plugins
+/plugin install long-run --marketplace 0x00trace/astro-plugins
 ```
 
 **Antigravity:**

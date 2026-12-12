@@ -10,7 +10,7 @@
 Like Claude Code's `/init`, it can also add skills, hooks and permission rules. It shows every change first and writes only what you approve.
 
 ```
-/plugin install memory --marketplace astrosteveo/astro-plugins
+/plugin install memory --marketplace 0x00trace/astro-plugins
 ```
 
 ## Use
