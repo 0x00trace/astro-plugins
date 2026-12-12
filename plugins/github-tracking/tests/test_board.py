@@ -2266,7 +2266,7 @@ class Views(BoardTest):
                         "layout": "board",
                         # Its Done column shows the issues closed in the last two weeks, but for those
                         # closed as not planned.
-                        "filter": 'is:issue -closed:<=@today-14d -reason:"not planned"',
+                        "filter": "is:issue -closed:<=@today-14d -reason:not-planned",
                         "visible_fields": [1, 20, 4, 6, 5, 10],
                         "vertical_group_by": [3],
                         "sort_by": [[20, "asc"]],
@@ -2505,6 +2505,34 @@ class Views(BoardTest):
             board.show("o/r", None).splitlines(),
         )
 
+    def test_makes_again_an_open_work_whose_filter_github_s_filter_bar_flags(self):
+        url = "https://github.com/users/o/projects/20/views"
+        old = made(board.VIEWS[0]) | {
+            "filter": 'is:issue -closed:<=@today-14d -reason:"not planned"',
+            "id": "V-old",
+        }
+        fake, out = self.made_again(
+            [old, *(made(v) for v in board.VIEWS[1:])], priority=PRIORITIES
+        )
+        self.assertEqual(
+            out,
+            [
+                f"Added Open work again, with a filter GitHub's filter bar accepts: {url}/2",
+                f"Added Milestones again, to keep it after Open work: {url}/3",
+                f"Added Recently done again, to keep it after Milestones: {url}/4",
+                "Removed the old Open work",
+                "Removed the old Milestones",
+                "Removed the old Recently done",
+            ],
+        )
+        self.assert_views_now(fake)
+        # show lists it as one to update.
+        self.use(FakeGh(views=[old, *(made(v) for v in board.VIEWS[1:])]))
+        self.assertIn(
+            "Views to update: Open work, Milestones, Recently done",
+            board.show("o/r", None).splitlines(),
+        )
+
     def test_says_both_what_an_open_work_made_before_priority_lacks(self):
         old = made(board.VIEWS[0], before=True) | {"filter": "is:issue is:open"}
         _, out = self.made_again(
@@ -2516,6 +2544,20 @@ class Views(BoardTest):
             " closed in the last two weeks, but for those closed as not planned, in its Done"
             " column: https://github.com/users/o/projects/20/views/2",
         )
+
+    def test_its_filters_give_close_reasons_as_github_s_filter_bar_offers_them(self):
+        # GitHub's project filter bar offers these close reasons, and flags any other value on the
+        # view ("Invalid value \"not planned\" for -reason"), though its docs write
+        # reason:"not planned" (#266).
+        offered = {"completed", "not-planned", "duplicate", "reopened"}
+        given = [
+            (spec["name"], value)
+            for spec in board.VIEWS
+            for value in re.findall(r'(?:^|\s)-?reason:("[^"]*"|\S+)', spec["filter"])
+        ]
+        self.assertIn("Open work", [name for name, _ in given])
+        for name, value in given:
+            self.assertIn(value, offered, name)
 
     def test_a_field_the_board_lacks_is_left_out(self):
         fake = self.use(
