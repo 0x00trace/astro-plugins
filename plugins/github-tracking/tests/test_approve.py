@@ -334,6 +334,89 @@ class Hook(unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
 
 
+class HoldsBackIssueCommands(unittest.TestCase):
+    # Given "start #N", Claude ran gh issue view before loading the track skill in 5 of 6
+    # sessions (#261), so the skill's rules came after the commands they're for.
+    def event(self, command, entries, **more):
+        path = transcript(*entries)
+        self.addCleanup(os.unlink, path)
+        return {
+            "tool_name": "Bash",
+            "permission_mode": "default",
+            "transcript_path": path,
+            "tool_input": {"command": command},
+            **more,
+        }
+
+    def test_it_denies_a_gh_issue_command_until_the_skill_is_loaded(self):
+        for command in (
+            "gh issue view 94",
+            "gh issue view 94 -R 0x00trace/gdh --comments",
+            "gh issue list --state open",
+            "gh issue create --title t --body b",
+            "gh issue",
+            "gh  issue\tview 3",
+            "cd /x && gh issue list",
+            "git fetch; gh issue view 3",
+            "git status\ngh issue view 3",
+            "GH_REPO=o/r gh issue list",
+            'echo "$(gh issue view 3)"',
+            "echo `gh issue view 3`",
+        ):
+            for mode in ("default", "plan", "bypassPermissions"):
+                with self.subTest(command=command, mode=mode):
+                    code, out, err = run(self.event(command, [], permission_mode=mode))
+                    self.assertEqual((code, err), (0, ""))
+                    decision = json.loads(out)["hookSpecificOutput"]
+                    self.assertEqual(decision["permissionDecision"], "deny")
+                    self.assertIn(
+                        "github-tracking:track", decision["permissionDecisionReason"]
+                    )
+
+    def test_it_lets_them_run_once_the_skill_is_loaded(self):
+        loaded = [skill_loaded(PLUGIN)]
+        _, out, _ = run(self.event("gh issue view 94", loaded))
+        self.assertEqual(
+            json.loads(out)["hookSpecificOutput"]["permissionDecision"], "allow"
+        )
+        # One the skill doesn't approve is left to Claude Code's own check, as before.
+        self.assertEqual(
+            run(self.event("gh issue create --title t --body b", loaded)),
+            (0, "", ""),
+        )
+
+    def test_it_leaves_other_commands_alone_before_the_skill_is_loaded(self):
+        for command in (
+            "gh pr view 3",
+            "gh pr list --state open",
+            "gh search issues x",
+            "gh api repos/o/r/issues/1",
+            "gh issues",
+            "gh issue-x",
+            "ghx issue list",
+            "echo gh issue list",
+            'rg -n "gh issue" plugins',
+            "git commit -m 'docs: say when to run gh issue list; gh issue view 3'",
+            "git status",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(run(self.event(command, [])), (0, "", ""))
+
+    def test_it_leaves_a_subagent_alone(self):
+        # A subagent, such as a code reviewer reading a linked issue, isn't starting work.
+        event = self.event("gh issue view 3", [], agent_id="a1", agent_type="Explore")
+        self.assertEqual(run(event), (0, "", ""))
+
+    def test_it_lets_the_command_run_when_it_can_t_read_the_transcript(self):
+        event = self.event("gh issue view 3", [])
+        for broken in (
+            {**event, "transcript_path": "/nonexistent.jsonl"},
+            {k: v for k, v in event.items() if k != "transcript_path"},
+        ):
+            with self.subTest(event=broken):
+                self.assertEqual(run(broken), (0, "", ""))
+
+
 class Readme(unittest.TestCase):
     def test_it_says_how_commands_are_approved_after_the_skill_s_turn(self):
         text = " ".join((PLUGIN / "README.md").read_text().split())
