@@ -9,7 +9,8 @@ reads issues and PRs with, once the session has loaded the skill, when the rest 
 run nothing else: plain words and quoted text with nothing expanded in it, quoted the same way in
 every shell. The gh reads aren't in the skill's allowed-tools, which would approve them with any
 arguments in the skill's own turn, so the hook approves them in every turn, once it has checked
-that they stay on github.com and in the terminal. Anything else, such as &&, ;, a pipe, a
+that they stay on github.com and in the terminal. In plan mode it approves nothing: Claude Code
+asks there before a gh read a hook approves, and before board.py. Anything else, such as &&, ;, a pipe, a
 redirect, a substitution or a heredoc, gets no answer, and Claude Code asks as it would without
 the hook. The user's deny and ask rules still apply. Stdlib only, as it runs on every Bash call.
 
@@ -199,12 +200,10 @@ def decide(event: dict) -> tuple[str, str] | None:
         and not loaded(event["transcript_path"], root)
     ):
         return "deny", HOLD
-    # Plan mode runs no board.py command, as one can change the board, but reads still run.
     if event.get("permission_mode") == "plan":
-        prefixes = READS
-    else:
-        skill = (Path(root) / SKILL).read_text(encoding="utf-8")
-        prefixes = rules(skill, root) + READS
+        return None
+    skill = (Path(root) / SKILL).read_text(encoding="utf-8")
+    prefixes = rules(skill, root) + READS
     if approves(command, prefixes) and loaded(event["transcript_path"], root):
         return "allow", "the github-tracking track skill's commands"
     return None
