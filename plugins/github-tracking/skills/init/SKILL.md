@@ -58,12 +58,27 @@ Also ask the user to set the board's Pull request linked to issue workflow to mo
 
 ## 6. Offer to set up merging
 
-Skip this in a repo that isn't the user's. Run `board.py merging`. It says how the repo merges and, under `To change:`, what each change would do:
+Skip this in a repo that isn't the user's. Run `board.py merging`. It says how the repo merges, whether CI's gate job, `CI passed`, reported on the latest merged pull request, and, under `To change:`, what each change would do:
 
-- `auto-merge` turns on auto-merge, and requires the checks CI ran on each of the repo's last 5 merged pull requests on its default branch, with a ruleset named CI must pass that repo admins can bypass in an emergency. `gh pr merge --auto` then merges a pull request once CI passes, even after the session that asked has ended. Without required checks it merges at once, before CI has run. It leaves out a workflow that skips some pull requests. When the repo already requires checks by a ruleset or branch protection of its own, it adds no ruleset and leaves those as they are.
+- `auto-merge` turns on auto-merge, and has the default branch require only `CI passed`, with a ruleset named CI must pass that repo admins can bypass in an emergency. `gh pr merge --auto` then merges a pull request once CI passes, even after the session that asked has ended. Without required checks it merges at once, before CI has run. Checks the repo already requires by a ruleset or branch protection of its own stay as they are.
 - `squash` allows only squash merges, with the pull request's title and description as the commit message.
 
-If it says `Nothing to change.`, go on to the report. Otherwise ask the user with a question dialog that lets them pick several, one option for each change it lists, saying in a sentence what each does. Run `merging.py` with the ones they picked, such as `merging.py auto-merge squash`, and nothing if they picked none. These are an admin's settings, so `merging.py` isn't pre-approved as `board.py` is: Claude Code asks the user before it runs, in a permission mode that asks. When it says the default branch requires no checks yet, as in a repo whose CI is newer than its last 5 merged pull requests, say to run `/github-tracking:init` again once CI has run on 5 of them. When it lists checks required but not on the latest merged pull request, say that every pull request waits for them: `merging.py auto-merge` replaces those its own ruleset requires, and the user changes those the repo's own rules require in its settings.
+When the repo has CI that runs on pull requests and `merging` finds no `CI passed`, offer to add the gate job by a pull request, by the user's rules for branches and pull requests. It's one job in the workflow that runs on every pull request, that needs every other job in it and fails when one failed or was cancelled, so renaming or adding a job never changes the check the default branch requires:
+
+```yaml
+  ci-passed:
+    name: CI passed
+    if: always()
+    needs: [lint, test]   # every other job in the workflow
+    runs-on: ubuntu-latest
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
+```
+
+A job skipped by its own `if` counts as passed. When that workflow skips pull requests by path (`paths` or `paths-ignore` under `pull_request`), move the filter into its jobs, such as a first job that lists the files changed and an `if` on the others, so `CI passed` reports on every pull request. When CI runs in several workflows on pull requests, ask the user how to gate them. Once the gate's pull request has merged, `board.py merging` offers `auto-merge`: until then, offer only `squash`, and say to run `/github-tracking:init` again after the merge.
+
+If it says `Nothing to change.`, go on to the report. Otherwise ask the user with a question dialog that lets them pick several, one option for each change it lists, saying in a sentence what each does. Run `merging.py` with the ones they picked, such as `merging.py auto-merge squash`, and nothing if they picked none. These are an admin's settings, so `merging.py` isn't pre-approved as `board.py` is: Claude Code asks the user before it runs, in a permission mode that asks. When it lists checks required but not on the latest merged pull request, say that every pull request waits for them: `merging.py auto-merge` has CI must pass require only `CI passed` instead, and the user changes those the repo's own rules require in its settings.
 
 ## 7. Report
 

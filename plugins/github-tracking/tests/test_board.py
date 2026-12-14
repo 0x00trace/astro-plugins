@@ -3676,7 +3676,7 @@ class MergeGh:
     def __init__(
         self,
         prs=5,
-        checks=(("ruff", "success"), ("pytest (a)", "success")),
+        checks=(("ruff", "success"), ("CI passed", "success")),
         workflows=None,
         settings=None,
         rulesets=(),
@@ -3899,54 +3899,55 @@ class MergingTest(BoardTest):
         return code, out.getvalue(), err.getvalue()
 
 
+UPGRADE = "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)"
+BYPASS = [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]
+
+
 class Merging(MergingTest):
-    def test_requires_the_checks_ci_runs_on_every_pull_request(self):
-        # As in gda: a job only for pushes is skipped on pull requests, and tests run as shards.
-        self.use(
-            MergeGh(
-                checks=[
-                    ("ruff", "success"),
-                    ("already tested", "skipped"),
-                    ("pytest (models)", "success"),
-                    ("pytest (rest)", None),
-                ],
-                some=[("new job", "success")],
-            )
-        )
+    def test_says_how_the_repo_merges_and_what_each_change_would_do(self):
+        self.use(MergeGh())
         code, out, err = self.run_main("merging")
         self.assertEqual(code, 0, err)
-        self.assertIn(
-            "CI checks on each of the last merged pull requests (#10, #9, #8, #7, #6): "
-            "pytest (models), pytest (rest), ruff\n",
+        self.assertEqual(
             out,
+            "Merging in o/r, whose default branch is main:\n"
+            "  Squash merges only, with the pull request's title and description as the commit "
+            "message: no\n"
+            "  Auto-merge: off\n"
+            "  main requires no checks, so gh pr merge --auto merges at once\n"
+            "  Gate: CI passed, from .github/workflows/ci.yml, on #10\n"
+            "To change:\n"
+            "  merging.py auto-merge: turn on auto-merge, and require CI passed on main with a "
+            "ruleset named CI must pass that repo admins can bypass\n"
+            "  merging.py squash: allow only squash merges, with the pull request's title and "
+            "description as the commit message\n",
         )
-        self.assertIn("Not on each of them: new job\n", out)
-        self.assertIn(
-            "main requires no checks, so gh pr merge --auto merges at once", out
-        )
-        self.assertIn(
-            "merging.py auto-merge: turn on auto-merge, and require pytest (models), "
-            "pytest (rest), ruff on main with a ruleset named CI must pass that repo admins can "
-            "bypass",
-            out,
-        )
-        self.assertIn("merging.py squash: allow only squash merges", out)
         self.assertEqual(self.fake.changes, [])
 
-    def test_leaves_out_a_workflow_that_skips_some_pull_requests(self):
-        # As in waterline, whose CI doesn't run on a pull request that changes only docs.
-        self.use(MergeGh(workflows={".github/workflows/ci.yml": DOCS_SKIPPED}))
-        code, out, _ = self.run_main("merging")
-        self.assertIn("pull requests (#10, #9, #8, #7, #6): none\n", out)
+    def test_without_the_gate_auto_merge_changes_nothing_and_says_to_add_it(self):
+        self.use(MergeGh(checks=[("ruff", "success"), ("pytest", "success")]))
+        _, out, _ = self.run_main("merging")
         self.assertIn(
-            "Left out: pytest (a), as .github/workflows/ci.yml skips pull requests that change "
-            "only some paths",
+            "No CI passed check on #10, the latest merged pull request: add CI's gate job",
             out,
         )
+        self.assertNotIn("merging.py auto-merge", out)
         code, out, err = self.run_merging("auto-merge")
         self.assertEqual(code, 0, err)
-        self.assertEqual(self.fake.rulesets_made(), [])
-        self.assertIn("so it requires none, and gh pr merge --auto merges at once", out)
+        self.assertIn("Add CI's gate job, CI passed, by a pull request", out)
+        self.assertEqual(self.fake.changes, [])
+
+    def test_a_gate_whose_workflow_skips_some_pull_requests_can_t_be_required(self):
+        # As in waterline, whose CI doesn't run on a pull request that changes only docs.
+        self.use(MergeGh(workflows={".github/workflows/ci.yml": DOCS_SKIPPED}))
+        _, out, _ = self.run_main("merging")
+        self.assertIn(
+            "CI passed can't be required, as .github/workflows/ci.yml skips pull requests that "
+            "change only some paths",
+            out,
+        )
+        self.run_merging("auto-merge")
+        self.assertEqual(self.fake.changes, [])
 
     def test_reads_only_the_pull_request_trigger_s_paths(self):
         cases = {
@@ -3957,44 +3958,38 @@ class Merging(MergingTest):
             "on:\n  push:\n    paths: [src/**]\n  pull_request:\n    branches: [main]\n": False,
             "'on':\n  pull_request_target:\n    paths:\n      - src/**\n": True,
             "on:\n  pull_request:  # every one\n    types: [opened]\njobs:\n  a:\n    paths: x\n": False,
+            "on:\n  pull_request: {paths: ['src/**']}\n": True,
+            "on: {pull_request: {paths-ignore: [docs/**]}, push: {}}\n": True,
         }
         for text, filtered in cases.items():
             with self.subTest(text=text):
                 self.assertEqual(board.path_filtered(text), filtered)
 
-    def test_auto_merge_requires_them_with_a_ruleset_admins_can_bypass(self):
+    def test_auto_merge_requires_only_the_gate_with_a_ruleset_admins_can_bypass(self):
         self.use(MergeGh())
         code, out, err = self.run_merging("auto-merge")
         self.assertEqual(code, 0, err)
         self.assertEqual(
             out,
-            "Turned on auto-merge in o/r\nmain requires pytest (a), ruff now, by the ruleset "
-            "CI must pass, which repo admins can bypass\n",
+            "Turned on auto-merge in o/r\nmain requires CI passed now, by the ruleset CI must "
+            "pass, which repo admins can bypass\n",
         )
         (made,) = self.fake.rulesets_made()
         self.assertEqual(made["conditions"]["ref_name"]["include"], ["~DEFAULT_BRANCH"])
-        self.assertEqual(
-            made["bypass_actors"],
-            [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}],
-        )
+        self.assertEqual(made["bypass_actors"], BYPASS)
         self.assertEqual(
             made["rules"][0]["parameters"]["required_status_checks"],
-            [
-                {"context": "pytest (a)", "integration_id": 15368},
-                {"context": "ruff", "integration_id": 15368},
-            ],
+            [{"context": "CI passed", "integration_id": 15368}],
         )
         # A second run changes nothing.
         before = len(self.fake.changes)
-        code, out, _ = self.run_main("merging")
+        _, out, _ = self.run_main("merging")
         self.assertNotIn("merging.py auto-merge", out)
-        self.assertIn(
-            "main requires pytest (a), ruff, by the ruleset CI must pass", out
-        )
+        self.assertIn("main requires CI passed, by the ruleset CI must pass", out)
         self.run_merging("auto-merge")
         self.assertEqual(len(self.fake.changes), before)
 
-    def test_names_a_required_check_ci_no_longer_runs_and_auto_merge_replaces_it(self):
+    def test_has_a_ruleset_that_required_job_names_require_the_gate_instead(self):
         self.use(
             MergeGh(
                 settings={"allow_auto_merge": True},
@@ -4003,24 +3998,45 @@ class Merging(MergingTest):
         )
         _, out, _ = self.run_main("merging")
         self.assertIn(
-            "Required by CI must pass but not on #10, the latest merged pull request: "
-            "pytest (old). Every pull request waits for them until merging.py auto-merge "
-            "replaces them",
+            "Required but not on #10, the latest merged pull request: pytest (old). Every pull "
+            "request waits for them",
+            out,
+        )
+        self.assertIn(
+            "merging.py auto-merge: have the ruleset CI must pass require CI passed instead of "
+            "pytest (old), ruff",
             out,
         )
         code, out, err = self.run_merging("auto-merge")
         self.assertEqual(code, 0, err)
-        self.assertIn("main requires pytest (a), ruff now", out)
+        self.assertIn("main requires CI passed now", out)
         ((method, path, body),) = self.fake.changes
         self.assertEqual((method, path), ("PUT", "repos/o/r/rulesets/900"))
         # It keeps the ruleset's other rules and its bypass.
         self.assertEqual(body["rules"][0], {"type": "deletion"})
-        self.assertEqual(
-            board.required_of(self.fake.rulesets[0]), ["pytest (a)", "ruff"]
-        )
-        self.assertEqual(len(self.fake.rulesets[0]["bypass_actors"]), 1)
+        self.assertEqual(board.required_of(self.fake.rulesets[0]), ["CI passed"])
+        self.assertEqual(self.fake.rulesets[0]["bypass_actors"], BYPASS)
 
-    def test_leaves_checks_someone_else_requires_as_they_are(self):
+    def test_a_ruleset_that_isn_t_enforced_requires_nothing_and_auto_merge_turns_it_on(
+        self,
+    ):
+        self.use(
+            MergeGh(
+                settings={"allow_auto_merge": True},
+                rulesets=[ours(["CI passed"]) | {"enforcement": "disabled"}],
+            )
+        )
+        _, out, _ = self.run_main("merging")
+        self.assertIn(
+            "The ruleset CI must pass is disabled, so it requires nothing", out
+        )
+        self.assertIn("main requires no checks", out)
+        self.assertIn("merging.py auto-merge: turn the ruleset CI must pass on", out)
+        code, _, err = self.run_merging("auto-merge")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.fake.rulesets[0]["enforcement"], "active")
+
+    def test_leaves_checks_the_repo_s_own_rules_require_and_adds_the_gate(self):
         for kind in ("ruleset", "protection"):
             with self.subTest(kind=kind):
                 theirs = {
@@ -4036,27 +4052,31 @@ class Merging(MergingTest):
                 )
                 _, out, _ = self.run_main("merging")
                 self.assertIn(
-                    "main requires build, by the repo's own branch protection or ruleset, which board.py leaves as they are",
+                    "main requires build, by the repo's own branch protection or ruleset, which "
+                    "board.py leaves as they are",
                     out,
                 )
-                self.assertIn("merging.py auto-merge: turn on auto-merge\n", out)
-                code, out, err = self.run_merging("auto-merge")
-                self.assertEqual(code, 0, err)
-                self.assertEqual(self.fake.rulesets_made(), [])
                 self.assertIn(
-                    "main already requires build by the repo's own branch protection or ruleset",
+                    "Required but not on #10, the latest merged pull request: build",
                     out,
+                )
+                code, _, err = self.run_merging("auto-merge")
+                self.assertEqual(code, 0, err)
+                (made,) = self.fake.rulesets_made()
+                self.assertEqual(board.required_of(made), ["CI passed"])
+                self.assertNotIn(
+                    ("PUT", "repos/o/r/rulesets/7"), [c[:2] for c in self.fake.changes]
                 )
 
-    def test_with_no_merged_pull_requests_requires_nothing_yet(self):
+    def test_with_no_merged_pull_requests_there_s_no_gate_yet(self):
         self.use(MergeGh(prs=0))
         _, out, _ = self.run_main("merging")
         self.assertIn(
-            "No merged pull requests into main, so no CI checks to require yet", out
+            "No merged pull requests into main yet, so no CI passed check to require",
+            out,
         )
         self.run_merging("auto-merge")
-        self.assertEqual(self.fake.rulesets_made(), [])
-        self.assertTrue(self.fake.settings["allow_auto_merge"])
+        self.assertEqual(self.fake.changes, [])
 
     def test_squash_allows_only_squash_merges_with_the_title_and_description(self):
         self.use(MergeGh())
@@ -4071,7 +4091,8 @@ class Merging(MergingTest):
         self.assertIn("as the commit message: yes", out)
         self.assertNotIn("merging.py squash", out)
 
-    def test_changes_nothing_in_a_repo_that_isn_t_the_user_s(self):
+    def test_reads_and_changes_nothing_in_a_repo_that_isn_t_the_user_s(self):
+        # GitHub shows a repo's merge settings only to its admins, so a read would show them off.
         self.use(MergeGh(permission="WRITE"))
         code, out, err = self.run_main("merging")
         self.assertEqual((code, out), (1, ""))
@@ -4096,105 +4117,12 @@ class Merging(MergingTest):
         self.assertIn("Turned on auto-merge in o/r", out)
         self.assertIn("Run merging.py auto-merge again", err)
 
-
-UPGRADE = "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)"
-
-
-class MergingReviewFindings(MergingTest):
-    """What the review of board.py merging found, each shown failing before its fix."""
-
-    def test_a_ruleset_left_requiring_checks_ci_no_longer_runs_on_every_pr_is_changed(
-        self,
-    ):
-        # CI must pass requires checks whose workflow now skips some pull requests.
-        self.use(
-            MergeGh(
-                settings={"allow_auto_merge": True},
-                rulesets=[ours(["pytest (a)", "ruff"])],
-                workflows={".github/workflows/ci.yml": DOCS_SKIPPED},
-            )
-        )
-        _, out, _ = self.run_main("merging")
-        self.assertNotIn("Nothing to change.", out)
-        self.assertIn("require nothing", out)
-
-    def test_the_skills_pre_approve_no_command_that_changes_merge_settings(self):
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        import test_skill
-
-        for name in test_skill.BOARD_SKILLS:
-            front, body = test_skill.skill(name)
-            for command in re.findall(
-                r"(python3 \S+\.py (?:merging )?(?:auto-merge|squash)[^\n`#]*?)\s*(?:#|\n|`)",
-                body,
-            ):
-                with self.subTest(skill=name, command=command):
-                    self.assertFalse(
-                        test_skill.claude_code_approves(
-                            front["allowed-tools"], command.strip()
-                        )
-                    )
-
     def test_a_private_repo_on_a_free_plan_says_rules_need_a_paid_plan(self):
         self.use(MergeGh(upgrade=True))
         code, out, err = self.run_main("merging")
         self.assertEqual(code, 0, err)
         self.assertIn("GitHub Pro", out)
-        self.assertNotIn("auto-merge:", out)
-
-    def test_a_stale_check_the_repo_s_own_rules_require_is_left_to_them(self):
-        self.use(MergeGh(protection=["build"]))
-        _, out, _ = self.run_main("merging")
-        self.assertIn("build", out)
-        self.assertIn("in the repo's own branch protection or ruleset", out)
-
-    def test_flow_style_paths_filters(self):
-        for text in (
-            "on:\n  pull_request: {paths: ['src/**']}\n",
-            "on: {pull_request: {paths-ignore: [docs/**]}, push: {}}\n",
-        ):
-            with self.subTest(text=text):
-                self.assertTrue(board.path_filtered(text))
-
-    def test_reads_every_page_of_check_runs_and_rules(self):
-        checks = [(f"shard {n:03}", "success") for n in range(130)]
-        theirs = {
-            "id": 7,
-            "name": "Big",
-            "rules": [{"type": f"other {n}"} for n in range(31)]
-            + [board.required_rule(["shard 129"])],
-        }
-        self.use(MergeGh(checks=checks, rulesets=[theirs]))
-        _, out, _ = self.run_main("merging")
-        self.assertIn("shard 129", out.split("CI checks on each")[1])
-        self.assertIn("main requires shard 129", out)
-
-    def test_a_repo_that_isn_t_the_user_s_isn_t_read_as_if_its_settings_were_off(self):
-        # GitHub leaves out allow_auto_merge and the merge settings for someone who isn't an admin.
-        fake = MergeGh(permission="WRITE", settings={"allow_auto_merge": True})
-        for key in ("allow_auto_merge", *board.SQUASH_ONLY):
-            fake.settings.pop(key, None)
-        self.use(fake)
-        code, out, err = self.run_main("merging")
-        self.assertNotIn("Auto-merge: off", out)
-        self.assertEqual(code, 1)
-        self.assertIn("only in your own repos", err)
-
-
-class MergingSecondReview(MergingTest):
-    """What the second review of board.py merging found, each shown failing before its fix."""
-
-    def test_a_pull_request_merged_with_no_ci_doesn_t_empty_the_ruleset(self):
-        # The latest merged pull request went in by an admin's bypass before CI ran.
-        self.use(
-            MergeGh(
-                settings={"allow_auto_merge": True},
-                rulesets=[ours(["pytest (a)", "ruff"])],
-                bare=["S0"],
-            )
-        )
-        _, out, _ = self.run_main("merging")
-        self.assertNotIn("require nothing", out)
+        self.assertNotIn("merging.py auto-merge", out)
         self.run_merging("auto-merge")
         self.assertEqual(self.fake.changes, [])
 
@@ -4209,25 +4137,6 @@ class MergingSecondReview(MergingTest):
         self.assertEqual(code, 1)
         self.assertIn("Resource not accessible by personal access token", err)
 
-    def test_a_ruleset_that_isn_t_enforced_requires_nothing_and_auto_merge_turns_it_on(
-        self,
-    ):
-        self.use(
-            MergeGh(
-                settings={"allow_auto_merge": True},
-                rulesets=[ours(["pytest (a)", "ruff"]) | {"enforcement": "disabled"}],
-            )
-        )
-        _, out, _ = self.run_main("merging")
-        self.assertNotIn(
-            "main requires pytest (a), ruff, by the ruleset CI must pass", out
-        )
-        self.assertIn("disabled", out)
-        self.assertIn("merging.py auto-merge:", out)
-        code, _, err = self.run_merging("auto-merge")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.fake.rulesets[0]["enforcement"], "active")
-
     def test_an_organization_ruleset_of_the_same_name_isn_t_taken_for_the_repo_s(self):
         self.use(
             MergeGh(org_rulesets=[{"id": 55, "name": "CI must pass", "rules": []}])
@@ -4235,6 +4144,42 @@ class MergingSecondReview(MergingTest):
         code, out, err = self.run_main("merging")
         self.assertEqual(code, 0, err)
         self.assertIn("with a ruleset named CI must pass", out)
+
+    def test_reads_every_page_of_check_runs_and_rules(self):
+        checks = [(f"shard {n:03}", "success") for n in range(130)] + [
+            ("CI passed", "success")
+        ]
+        theirs = {
+            "id": 7,
+            "name": "Big",
+            "rules": [{"type": f"other {n}"} for n in range(31)]
+            + [board.required_rule(["shard 129"])],
+        }
+        self.use(MergeGh(checks=checks, rulesets=[theirs]))
+        _, out, _ = self.run_main("merging")
+        self.assertIn("Gate: CI passed", out)
+        self.assertIn("main requires shard 129", out)
+        self.assertNotIn("Required but not on", out)
+
+    def test_the_skills_pre_approve_no_command_that_changes_merge_settings(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import test_skill
+
+        for name in test_skill.BOARD_SKILLS:
+            front, body = test_skill.skill(name)
+            commands = re.findall(
+                r"(python3 \S+\.py (?:merging )?(?:auto-merge|squash)[^\n`#]*?)\s*(?:#|\n|`)",
+                body,
+            )
+            if name == "init":
+                self.assertTrue(commands)
+            for command in commands:
+                with self.subTest(skill=name, command=command):
+                    self.assertFalse(
+                        test_skill.claude_code_approves(
+                            front["allowed-tools"], command.strip()
+                        )
+                    )
 
 
 if __name__ == "__main__":

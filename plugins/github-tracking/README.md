@@ -136,7 +136,7 @@ board.py merging                                     # how the repo merges, and 
 | `milestones` | Lists the repo's open milestones and then the ten it closed last, each with how many of its issues and PRs are closed, its due date when it has one, and its description, so a new milestone can be made the way they are. It only reads, so it runs in a repo that isn't yours too, where it gives each milestone's title, as `show` does, and leaves the descriptions out: `board.py` makes no milestone there to write like them, so they'd only hand Claude long text its maintainers wrote, with no prompt. |
 | `milestone ITEM... TITLE` | Puts each issue or PR, by number, `OWNER/NAME#N` or URL, in the repo's open milestone with that title, matched in any case. It finds every item before it changes any. It says the milestone an item left, as in `#13 is in the milestone v1.2.0, moved from v1.1.0`, leaves an item that's already in it, and says when GitHub left an item out because you can't set milestones in the repo. It makes no milestone: with no open milestone of that title it changes nothing and lists the open ones, and a title that only a closed milestone has gets that milestone's URL, to reopen on GitHub. A milestone holds only its own repo's issues and PRs. |
 | `new-milestone TITLE --description TEXT` | Makes a milestone with that description, taken as text as for `file`, and with `--due YYYY-MM-DD` a due date. It refuses an empty description, a date that isn't a day, and a title that an open or closed milestone already has in any case, which it names. It makes one only in your own repos, even with `--not-mine`. |
-| `merging` | Prints how the repo merges: whether it allows only squash merges and auto-merge, the checks its default branch requires and by what, and the checks CI ran on each of its last 5 merged pull requests, then what `merging.py auto-merge` and `merging.py squash` would change, as [Merging](#merging) says. It only reads, and only in your own repos, as GitHub shows a repo's merge settings only to its admins. |
+| `merging` | Prints how the repo merges: whether it allows only squash merges and auto-merge, the checks its default branch requires and by what, and whether CI's gate job, `CI passed`, reported on the latest merged pull request, then what `merging.py auto-merge` and `merging.py squash` would change, as [Merging](#merging) says. It only reads, and only in your own repos, as GitHub shows a repo's merge settings only to its admins. |
 | `close-milestone TITLE` | Closes the repo's open milestone with that title, matched in any case, once it's done: it has issues or PRs and none of them is open. It refuses one with open issues or PRs, and an empty one. |
 
 `--repo OWNER/NAME` works on another repo's board, and `--project NUMBER` picks one when a repo has several. Both go before or after the command. `--not-mine` lets `move`, `priority`, `sub`, `milestone`, `views` and `close-milestone` change a repo that isn't yours (`file`, `update` and `new-milestone` never post there, and `merging` and `merging.py` work only in your own repos), and has `show` list what's out of step on its board as on your own.
@@ -148,7 +148,7 @@ board.py merging                                     # how the repo merges, and 
 `scripts/merging.py` makes the changes `board.py merging` lists, as [Merging](#merging) says. They're an admin's settings, so the skills don't pre-approve it as they do `board.py`: Claude Code asks you before it runs, in a permission mode that asks.
 
 ```
-merging.py auto-merge squash   # auto-merge that waits for CI, and squash-only merges
+merging.py auto-merge squash   # auto-merge that waits for CI's gate, and squash-only merges
 merging.py auto-merge          # only auto-merge
 ```
 
@@ -180,13 +180,27 @@ It adds the ones the board lacks, by name, and removes View 1 if no one has chan
 
 ## Merging
 
-`gh pr merge --auto` merges a pull request once the checks its default branch requires pass, so when you say to merge once CI is green, the merge happens even if the session ends first. With no checks required, it merges at once, before CI has run. `merging.py auto-merge` sets that up, and `board.py merging` says what it would change:
+`gh pr merge --auto` merges a pull request once the checks its default branch requires pass, so when you say to merge once CI is green, the merge happens even if the session ends first. With no checks required, it merges at once, before CI has run. `/github-tracking:init` sets that up in two steps:
 
-- It turns on auto-merge, and requires on the default branch the GitHub Actions checks that ran on each of the repo's last 5 merged pull requests, with a ruleset named CI must pass. Repo admins can bypass it, to push something through in an emergency with `gh pr merge --admin` or a push.
-- It leaves out a check skipped on every one of them, such as a job only for pushes, and the checks of a workflow whose `pull_request` trigger has `paths` or `paths-ignore`, as that workflow doesn't run on every pull request and one it skips would wait forever.
-- When the repo already requires checks by a ruleset or branch protection of its own, it adds no ruleset and leaves those as they are.
-- A required check that CI no longer runs, such as after a job is renamed, leaves every pull request waiting. `board.py merging` names it. `merging.py auto-merge` replaces one CI must pass requires with the checks CI runs now, and you change one the repo's own rules require in its settings.
-- A repo with no merged pull requests yet, or whose CI is newer than its last 5, gets no required checks. Run `/github-tracking:init` again once CI has run on 5 merged pull requests.
+1. A pull request adds a gate job, `CI passed`, to the CI workflow that runs on every pull request. It needs every other job in the workflow and fails when one failed or was cancelled, so the default branch requires one check whose name doesn't change when a job is renamed, added or split. A job skipped by its own `if` counts as passed:
+
+```yaml
+  ci-passed:
+    name: CI passed
+    if: always()
+    needs: [lint, test]   # every other job in the workflow
+    runs-on: ubuntu-latest
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
+```
+
+   A workflow that skips pull requests by path moves the filter into its jobs, so `CI passed` reports on every pull request.
+2. Once that has merged, `merging.py auto-merge` turns on auto-merge and has the default branch require only `CI passed`, from GitHub Actions, with a ruleset named CI must pass. Repo admins can bypass it, to push something through in an emergency with `gh pr merge --admin` or a push. `board.py merging` says what it would change first.
+
+- It finds the gate on the latest merged pull request, and refuses to require it when its workflow skips pull requests by path, as those would wait forever.
+- A CI must pass that requires other checks, such as one an earlier version made, it changes to require only `CI passed`, and one that's disabled it turns on.
+- Checks the repo already requires by a ruleset or branch protection of its own stay as they are. `board.py merging` names a required check the latest merged pull request didn't report, as every pull request waits for it.
 - A private repo on GitHub Free has no branch rules, so its default branch can't require checks, and `merging.py auto-merge` changes nothing there.
 
 ## Workflows

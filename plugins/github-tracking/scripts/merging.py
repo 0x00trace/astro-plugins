@@ -24,10 +24,9 @@ def main(argv: list[str] | None = None) -> int:
         "changes",
         nargs="+",
         metavar="change",
-        help="auto-merge: turn on auto-merge and require the checks CI runs on every pull "
-        "request on the default branch, with a ruleset repo admins can bypass. squash: allow "
-        "only squash merges, with the pull request's title and description as the commit "
-        "message",
+        help="auto-merge: turn on auto-merge and require CI's gate job, CI passed, on the "
+        "default branch, with a ruleset repo admins can bypass; squash: allow only squash "
+        "merges, with the pull request's title and description as the commit message",
     )
     args = parser.parse_args(argv)
     for name in args.changes:

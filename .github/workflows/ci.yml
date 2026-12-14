@@ -141,6 +141,21 @@ jobs:
             exit 1
           fi
 
+  ci-passed:
+    name: CI passed
+    # main requires only this check, so renaming, adding or splitting a job never leaves pull
+    # requests waiting on a check that no longer runs. Add every new job to needs.
+    if: ${{ always() }}
+    needs: [python, plugins, ruff]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check that every job passed
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          echo "::error::A job failed or was cancelled."
+          exit 1
+
   ruff:
     name: Ruff
     # Every Python file but the eval fixtures, which ruff.toml leaves out. The PostToolUse hook in
