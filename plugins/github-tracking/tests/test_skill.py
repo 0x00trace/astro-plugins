@@ -168,7 +168,18 @@ class BoardSkillsTest(unittest.TestCase):
         }
         self.assertEqual(
             named["track"],
-            {"show", "file", "move", "priority", "sub", "update", "close-milestone"},
+            {
+                "show",
+                "file",
+                "move",
+                "priority",
+                "sub",
+                "update",
+                "milestones",
+                "milestone",
+                "new-milestone",
+                "close-milestone",
+            },
         )
         self.assertEqual(named["init"], {"show", "views", "move"})
         for command in named["track"] | named["init"]:
@@ -380,7 +391,55 @@ class TrackTest(unittest.TestCase):
         refusing = self.body[at : self.body.index("\n", at)]
         self.assertNotIn("`file`, `move`", refusing)
         self.assertNotIn("`sub`, `update`", refusing)
-        self.assertIn("`file` and `update` refuse one even with it", refusing)
+        self.assertIn(
+            "`file`, `update` and `new-milestone` refuse one even with it", refusing
+        )
+
+    def test_a_command_the_not_mine_rule_names_takes_the_flag_or_is_said_to_take_none(
+        self,
+    ):
+        # The rule says to add --not-mine to a board.py command the user asked for, so a command
+        # it names that takes no such flag would be run with it, and argparse would refuse it.
+        at = self.body.index("## A repo that isn't the user's")
+        section = self.body[at : self.body.index("\n## ", at + 1)]
+        rule = next(line for line in section.splitlines() if "Add `--not-mine`" in line)
+        commands = re.search(r"\{([\w,-]+)\}", help_text(board.main, ["--help"])[1])
+        named = set(re.findall(r"`([a-z-]+)`", rule)) & set(commands[1].split(","))
+        self.assertIn("milestones", named)
+        for command in sorted(named):
+            with self.subTest(command):
+                if "--not-mine" not in help_text(board.main, [command, "--help"])[1]:
+                    self.assertIn(f"`{command}` takes no `--not-mine`", rule)
+
+    def test_it_says_how_to_make_a_milestone_with_the_options_board_py_has(self):
+        at = self.body.index("## Milestones")
+        section = self.body[at : self.body.index("\n## ", at + 1)].replace("\n", " ")
+        for said in (
+            # What a milestone names, and what it isn't.
+            "a release by its version with a `v`, as in `v1.2.0`",
+            "`Sprint 12`",
+            "`Beta`",
+            "Don't make one for a category",
+            # The repo's other milestones, closed ones too, come from a board.py read, as a gh api
+            # call for them asks first.
+            "name it the way they're named: `board.py milestones` lists them",
+            "each with its due date and description",
+            "An issue that fits no milestone gets none",
+            # file and milestone make none, so a mistyped title can't.
+            "They make none",
+        ):
+            self.assertIn(said, section)
+        _, out = help_text(board.main, ["new-milestone", "--help"])
+        for option in re.findall(r"`(--[a-z]+)`", section):
+            self.assertIn(option, out + help_text(board.main, ["file", "--help"])[1])
+        self.assertIn("`--description`", section)
+        self.assertIn("`--due`", section)
+        # It gives an issue the open milestone that fits, and makes none for one issue.
+        rules = self.body[:at].replace("\n", " ")
+        self.assertIn(
+            "file the issue in it with `board.py file --milestone`, or `board.py milestone`",
+            rules,
+        )
 
     def test_every_update_status_it_names_is_one_board_py_takes(self):
         named = set(

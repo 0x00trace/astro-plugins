@@ -1,6 +1,6 @@
 ---
 name: track
-description: Use in a repo with a GitHub remote, or a folder of such repos, before you start a change, before you open, start, file or finish an issue or PR, after PRs merge, before you end a stretch of work, and before you say where a project stands. Load it on its own before your first gh command for any of these, such as when asked to start an issue by its number, since the plugin's hook denies gh issue commands until it is loaded. Says which work gets an issue and how to write one, how the repo's issues, milestones and GitHub Projects board work, and how its script files issues onto the board, moves items, sets their priority, makes sub-issues and posts status updates, so the board stays true as you work. When the repo has no board, it offers /github-tracking:init.
+description: Use in a repo with a GitHub remote, or a folder of such repos, before you start a change, before you open, start, file or finish an issue or PR, after PRs merge, before you end a stretch of work, and before you say where a project stands. Load it on its own before your first gh command for any of these, such as when asked to start an issue by its number, since the plugin's hook denies gh issue commands until it is loaded. Says which work gets an issue and how to write one, how the repo's issues, milestones and GitHub Projects board work, and how its script files issues onto the board, moves items, sets their priority and milestone, makes milestones and sub-issues and posts status updates, so the board stays true as you work. When the repo has no board, it offers /github-tracking:init.
 argument-hint: "[show | file DESCRIPTION | start ISSUE | move ITEM... STATUS | priority ITEM PRIORITY | sub PARENT ISSUE... | update STATUS [FILE]]"
 allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *)
 ---
@@ -21,6 +21,9 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 31 40 Todo         # several
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py priority 12 P1         # its priority; a board with no Priority field gets one with P0, P1 and P2
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13         # 11, 12 and 13 become sub-issues of 10
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track --body 'BODY'    # a status update with that body
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py milestones   # the repo's open milestones and the closed ones, last closed first, with their due dates and, in the user's own repos, their descriptions
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py milestone 12 13 'v1.2.0'   # put issues or PRs in an open milestone, by its title; file takes --milestone 'v1.2.0'
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py new-milestone 'v1.2.0' --description 'TEXT' --due 2027-01-31   # make a milestone; leave --due out when no date is set
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py close-milestone 'v1'    # close an open milestone by its title, once its issues and PRs are all closed
 ```
 
@@ -36,7 +39,7 @@ Run `show` first in a repo, before you act on the rules below: its first line sa
 
 - Follow the repo's own process for issues, labels, PRs and its board: its CONTRIBUTING, CLAUDE.md, issue forms and the way its maintainers use the board. The rules for issues below are the user's, for their own repos.
 - Change nothing on GitHub that the user didn't ask for: file no issue, make no label, move nothing on the board, and don't offer `/github-tracking:init`. How the board is set up, such as workflows that are off, is its maintainers' choice.
-- When the user asks for a change there, make only that change, by the repo's process. `/github-tracking:track file` files the issue by the repo's issue forms with `gh issue create`, and leaves putting it on the board to the maintainers, unless the user asks for that too. Add `--not-mine` to a `board.py` command the user asked for: without it, `move`, `priority`, `sub`, `views` and `close-milestone` refuse a repo that isn't the user's. `file` and `update` refuse one even with it, as they post text: the issue goes by `gh issue create`, and the user posts a status update there on the board's page.
+- When the user asks for a change there, make only that change, by the repo's process. `/github-tracking:track file` files the issue by the repo's issue forms with `gh issue create`, and leaves putting it on the board to the maintainers, unless the user asks for that too. Add `--not-mine` to a `board.py` command the user asked for: without it, `move`, `priority`, `sub`, `milestone`, `views` and `close-milestone` refuse a repo that isn't the user's. `file`, `update` and `new-milestone` refuse one even with it, as they post text: the issue goes by `gh issue create`, the user posts a status update there on the board's page, and the repo's maintainers make its milestones. `milestones` takes no `--not-mine`: it only reads, and lists such a repo's milestones by title, as `show` does, without their descriptions, since you make no milestone there to write like them.
 
 ## Run it with an argument
 
@@ -57,6 +60,7 @@ These are the user's rules in every repo of theirs. Where a repo's own rules say
 
 - Every change you commit gets an issue, except a trivial fix such as a typo or a one-line change. File it with `board.py file`, move it to In Progress on the board when you start it, and move it to In Review when you open its PR. On a board with no In Review status, which `show` says under `Statuses missing:`, leave it at In Progress.
 - When `show` lists the board's `Priorities:`, give each new issue one of them with `board.py file --priority`, or `board.py priority` for an issue already filed. On a board without them, leave priority out unless the user asks for it, since both add the field.
+- When `show` lists an open milestone that fits a new issue, file the issue in it with `board.py file --milestone`, or `board.py milestone` for one already filed. An issue that fits none gets none: don't make a milestone for it. Make one only as [Milestones](#milestones) says.
 - Keep to one issue in progress in a session: finish it, move it to In Review once its PR is open, or move it back to Todo, before starting another. Other issues at In Progress may be other sessions' work: leave them alone.
 - Work you find along the way gets its own issue instead of growing the current change, unless it's trivial.
 - A PR's body says `Closes #N` for each issue it finishes.
@@ -72,6 +76,20 @@ These are the user's rules in every repo of theirs. Where a repo's own rules say
   - A trivial issue can cover Problem and Goal in one sentence each, with one criterion.
 
 Branches, commits and merges follow the user's own rules and the repo's.
+
+## Milestones
+
+A milestone is a target that ends, with the issues and PRs that get the repo there. `board.py file --milestone` and `board.py milestone` put an item in an open one, by its title in any case. They make none: given a title that no open milestone has, they change nothing and list the open ones, so a mistyped title can't make a milestone. Given the title of a closed one, they say it's closed and give its URL: the user reopens it on GitHub, or you give an open one. `milestone` says which milestone an item left, as in `#13 is in the milestone v1.2.0, moved from v1.1.0`, so check the item numbers before you run it.
+
+`board.py new-milestone` makes one. When you make a milestone, make it the way projects on GitHub usually do:
+
+- Name it for a target that ends: a release by its version with a `v`, as in `v1.2.0`, or `NAME v1.2.0` in a repo that releases several packages, an iteration, as in `Sprint 12`, or a named deliverable, as in `Beta`. When the repo has other milestones, name it the way they're named: `board.py milestones` lists them, the closed ones too, each with its due date and description.
+- Don't make one for a category. An issue's type, area and priority go in its labels and the board's fields.
+- Say its goal in a sentence or two with `--description`, which `new-milestone` needs. Pass it as text in single quotes, as you pass a body.
+- Give it a due date with `--due`, as `YYYY-MM-DD`, only when the user has set one.
+- A milestone groups the issues that get to its target. An issue that fits no milestone gets none, not a milestone of its own.
+
+`new-milestone` refuses a title that an open or closed milestone already has, in any case. Once a milestone's issues and PRs are all closed, `show` marks it `done`, as [below](#saying-where-things-stand) says.
 
 ## Keep the status update current
 
