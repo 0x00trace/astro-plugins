@@ -180,6 +180,7 @@ class BoardSkillsTest(unittest.TestCase):
                 "move",
                 "priority",
                 "sub",
+                "tick",
                 "update",
                 "milestones",
                 "milestone",
@@ -414,6 +415,22 @@ class TrackTest(unittest.TestCase):
             "file the issue in it with `board.py file --milestone`, or `board.py milestone`",
             rules,
         )
+
+    def test_it_ticks_criteria_with_board_py_tick(self):
+        # Claude wrote the whole body back with gh issue edit to tick a box, which loses an edit
+        # made on GitHub since it read the issue, and asks first outside bypass mode (#269).
+        flat = " ".join(self.body.split())
+        self.assertIn(
+            "Tick each criterion in the issue with `board.py tick` once you've checked it",
+            flat,
+        )
+        self.assertRegex(self.body, r"(?m)^python3 \S+/board\.py tick 12 1 3 +# ")
+        readme = (PLUGIN / "README.md").read_text()
+        self.assertRegex(readme, r"(?m)^\| `tick ISSUE N\.\.\.` \|")
+        self.assertRegex(readme, r"(?m)^board\.py tick 12 1 3 +# ")
+        _, out = help_text(board.main, ["tick", "--help"])
+        self.assertIn("--all", out)
+        self.assertIn("--not-mine", out)
 
     def test_every_update_status_it_names_is_one_board_py_takes(self):
         named = set(
