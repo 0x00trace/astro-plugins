@@ -726,7 +726,7 @@ def source_boxes(body: str) -> list[tuple[int, int, bool, str]]:
 class Shown(HTMLParser):
     """Reads an issue's body as GitHub shows it, its body_html: each box, whether it's ticked and
     whether it's under the first Acceptance criteria heading, up to the next heading of its level
-    or above, and whether a paragraph says only Acceptance criteria, as a bold line does."""
+    or above, and whether a paragraph starts with Acceptance criteria, as a bold line does."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -751,7 +751,8 @@ class Shown(HTMLParser):
             return
         text, self.block = plain("".join(self.text)), None
         if tag == "p":
-            self.named = self.named or text == CRITERIA
+            # GitHub keeps a line and the next in one paragraph, so it's the start that counts.
+            self.named = self.named or re.match(rf"{CRITERIA}\b", text) is not None
         elif self.section is None and text == CRITERIA:
             self.section = int(tag[1])
         elif self.section is not None and int(tag[1]) <= self.section:

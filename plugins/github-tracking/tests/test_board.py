@@ -1380,9 +1380,19 @@ class Tick(BoardTest):
             "**Acceptance criteria**\n- [ ] one\n**Note** see **this**\n- [ ] two\n",
             "**Acceptance criteria:**\n\n**Backend**\n- [ ] a\n\n**Frontend**\n- [ ] b\n",
             "### Goal\nMeet these.\n\nAcceptance criteria:\n- [ ] one\n",
+            "### Problem\n- [ ] a step\n\nAcceptance criteria:\nAll must pass\n- [ ] one\n",
         ):
+            # GitHub keeps a line and the one after it in one paragraph.
+            html = {
+                12: "<h3>Problem</h3>\n"
+                + box(False, "a step")
+                + "<p>Acceptance criteria:<br>\nAll must pass</p>\n"
+                + box(False, "one")
+            }
             with self.subTest(body=body):
-                fake = self.use(FakeGh(bodies={12: body}))
+                fake = self.use(
+                    FakeGh(bodies={12: body}, html=html if "All must" in body else {})
+                )
                 code, out, err = self.run_main("tick", "12", "1")
                 self.assertEqual((code, out), (1, ""))
                 self.assertEqual(
