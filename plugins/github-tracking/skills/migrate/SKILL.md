@@ -45,4 +45,4 @@ Then make the edits the user approved. If `docs/` now has pages and the repo has
 
 ## 4. Report
 
-Say what changed on GitHub, with the board's URL, and which files changed. When the run says which view the board opens on, pass that on with how to move the Open work tab. `git status` shows the file changes, which are left for the user's own rules on branches and commits.
+Say what changed on GitHub, with the board's URL, and which files changed. Name each issue `run` opened by its number and title, as `run` printed it, so the user knows what it is without opening it. When the run says which view the board opens on, pass that on with how to move the Open work tab. `git status` shows the file changes, which are left for the user's own rules on branches and commits.
