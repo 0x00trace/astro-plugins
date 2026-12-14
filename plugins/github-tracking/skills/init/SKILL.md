@@ -54,4 +54,4 @@ Run `show` again. A new board has its workflows on. If it lists Item closed, Pul
 
 ## 6. Report
 
-Say what you added and what was already there, with the board's URL from `show`.
+Say what you added and what was already there, with the board's URL from `show`. Name each issue you put on the board by its number and title, as `show` listed it under `Not on the board:`, so the user knows what it is without opening it.
