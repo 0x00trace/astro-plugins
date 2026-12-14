@@ -1527,25 +1527,14 @@ def rest(path: str, body: dict | None = None, method: str = "GET", once: bool = 
 
 
 def rest_pages(path: str) -> list:
-    """Every page of a REST list: a list's items, or each page's object when the list is a key
-    of it, as check runs are. It asks for each page itself, as gh api --paginate gives pages of
-    objects as one JSON after another, and --slurp needs gh 2.48 or later. A page can hold fewer
-    than per_page with more to come, so it reads on until a page is empty or it has the
-    total_count a page gives."""
-    pages, seen = [], 0
+    """Every page of a REST list whose answer is a list, as a branch's rules are. It asks for each
+    page itself, until one comes back empty, as gh api --paginate --slurp needs gh 2.48 or later."""
+    pages = []
     for number in range(1, 101):
         page = rest(f"{path}{'&' if '?' in path else '?'}page={number}")
-        items = (
-            page
-            if isinstance(page, list)
-            else next((v for v in page.values() if isinstance(v, list)), [])
-        )
-        if not items:
+        if not page:
             break
         pages.append(page)
-        seen += len(items)
-        if isinstance(page, dict) and seen >= page.get("total_count", seen + 1):
-            break
     return pages
 
 
@@ -1595,38 +1584,40 @@ def path_filtered(workflow: str) -> bool:
     return False
 
 
-def pr_checks(
-    repo: str, sha: str
-) -> tuple[dict[str, tuple[str | None, str]], set[str]]:
-    """The checks GitHub Actions made for a pull request on its head commit, each name with its
-    conclusion and its workflow's path, and the names of every check and status on the commit."""
-    runs = [
-        r
-        for page in rest_pages(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100")
-        for r in page["workflow_runs"]
-    ]
-    paths = {
-        r["check_suite_id"]: r["path"]
-        for r in runs
-        if r["event"] in ("pull_request", "pull_request_target")
-    }
-    checks = [
-        c
-        for page in rest_pages(f"repos/{repo}/commits/{sha}/check-runs?per_page=100")
-        for c in page["check_runs"]
-    ]
-    statuses = [
-        s
-        for page in rest_pages(f"repos/{repo}/commits/{sha}/status?per_page=100")
-        for s in page["statuses"]
-    ]
-    ci = {}
-    for check in checks:
-        suite = (check.get("check_suite") or {}).get("id")
-        if (check.get("app") or {}).get("id") == ACTIONS_APP and suite in paths:
-            ci[check["name"]] = (check.get("conclusion"), paths[suite])
-    reported = {c["name"] for c in checks} | {s["context"] for s in statuses}
-    return ci, reported
+def checks_named(repo: str, sha: str, name: str) -> list[dict]:
+    """The check runs named name on a commit. GitHub finds them by name, and there are a few, one
+    for each time a workflow ran the job, so one page holds them: merging never lists every check
+    run, whose pages GitHub can leave short or empty before the end."""
+    return rest(
+        f"repos/{repo}/commits/{sha}/check-runs?check_name="
+        f"{urllib.parse.quote(name, safe='')}&filter=all&per_page=100"
+    )["check_runs"]
+
+
+def gate_workflow(repo: str, sha: str) -> str | None:
+    """The path of the workflow whose job named GATE ran on a pull request whose head was sha."""
+    for run in checks_named(repo, sha, GATE):
+        suite = (run.get("check_suite") or {}).get("id")
+        if (run.get("app") or {}).get("id") != ACTIONS_APP or suite is None:
+            continue
+        for workflow in rest(f"repos/{repo}/actions/runs?check_suite_id={suite}")[
+            "workflow_runs"
+        ]:
+            if workflow["event"] in ("pull_request", "pull_request_target"):
+                return workflow["path"]
+    return None
+
+
+def reported_on(repo: str, sha: str, names: list[str]) -> set[str]:
+    """Which of names reported on a commit, as a check run or as a commit status."""
+    found = {n for n in names if checks_named(repo, sha, n)}
+    if set(names) - found:
+        found |= set(names) & {
+            s["context"]
+            for page in rest_pages(f"repos/{repo}/commits/{sha}/statuses?per_page=100")
+            for s in page
+        }
+    return found
 
 
 def required_rule(checks: list[str]) -> dict:
@@ -1693,26 +1684,24 @@ def plan_merging(repo: str) -> dict:
         "required": {},
         "stale": [],
     }
-    reported = set()
-    if merged:
-        ci, reported = pr_checks(repo, merged[0]["head"]["sha"])
-        if GATE in ci:
-            path = ci[GATE][1]
-            plan["gate"] = path
-            found = unless_missing(
-                lambda: rest(
-                    f"repos/{repo}/contents/{urllib.parse.quote(path)}?ref={where}"
-                )
+    sha = merged[0]["head"]["sha"] if merged else None
+    path = gate_workflow(repo, sha) if sha else None
+    if path:
+        plan["gate"] = path
+        found = unless_missing(
+            lambda: rest(
+                f"repos/{repo}/contents/{urllib.parse.quote(path)}?ref={where}"
             )
-            if found is None:
-                plan["gate_why_not"] = f"{path} is no longer on {branch}"
-            elif path_filtered(
-                base64.b64decode(found["content"]).decode("utf-8", "replace")
-            ):
-                plan["gate_why_not"] = (
-                    f"{path} skips pull requests that change only some paths, so {GATE} "
-                    "wouldn't report on them and they'd wait forever"
-                )
+        )
+        if found is None:
+            plan["gate_why_not"] = f"{path} is no longer on {branch}"
+        elif path_filtered(
+            base64.b64decode(found["content"]).decode("utf-8", "replace")
+        ):
+            plan["gate_why_not"] = (
+                f"{path} skips pull requests that change only some paths, so {GATE} "
+                "wouldn't report on them and they'd wait forever"
+            )
     # Only the repo's own rulesets: an organization's can have the same name.
     rulesets = no_rules(
         lambda: rest(f"repos/{repo}/rulesets?per_page=100&includes_parents=false")
@@ -1753,7 +1742,8 @@ def plan_merging(repo: str) -> dict:
     plan["ours"], plan["required"] = ours, required
     # Checks required that the latest merged pull request didn't report, as after a job is
     # renamed: every pull request waits for them.
-    plan["stale"] = sorted(n for n in required if merged and n not in reported)
+    if sha and required:
+        plan["stale"] = sorted(set(required) - reported_on(repo, sha, sorted(required)))
     return plan
 
 

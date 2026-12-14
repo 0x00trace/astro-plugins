@@ -3689,7 +3689,7 @@ class MergeGh:
         forbidden=None,
         org_rulesets=(),
         old_gh=False,
-        short_pages=False,
+        statuses=("ci/legacy",),
     ):
         # checks: each check's name and conclusion on every pull request, from .github/workflows/ci.yml,
         # or with a third item, the workflow it's from. some: checks on the latest pull request only.
@@ -3734,7 +3734,7 @@ class MergeGh:
         self.forbidden = forbidden
         self.org_rulesets = [dict(r) for r in org_rulesets]
         self.old_gh = old_gh
-        self.short_pages = short_pages
+        self.statuses = list(statuses)
         self.changes = []
 
     def __call__(self, *args, input=None, once=False):
@@ -3768,9 +3768,11 @@ class MergeGh:
                 ruleset = next(r for r in self.rulesets if path.endswith(f"/{r['id']}"))
                 ruleset.update(body)
             return json.dumps({})
-        if self.old_gh and "--slurp" in args:
+        if "--paginate" in args or "--slurp" in args:
             # gh before 2.48, such as Ubuntu 24.04's 2.45, has no --slurp.
-            raise board.Fail("unknown flag: --slurp")
+            raise board.Fail(
+                "unknown flag: --slurp" if self.old_gh else "merging asks for each page"
+            )
         path, _, query = args[-1].partition("?")
         params = dict(urllib.parse.parse_qsl(query))
         if (self.upgrade or self.forbidden) and (
@@ -3787,15 +3789,7 @@ class MergeGh:
             return json.dumps(answer)
         size, number = int(params.get("per_page", 30)), int(params.get("page", 1))
         page = listed[(number - 1) * size : number * size]
-        if self.short_pages and key == "check_runs" and number == 1:
-            # GitHub can give a page with fewer than per_page, as when it leaves out a check
-            # run a newer one replaced, and still have more pages: its Link header says so.
-            page = page[:-1]
-        elif self.short_pages and key == "check_runs" and number == 2:
-            page = listed[size - 1 : 2 * size]
-        return json.dumps(
-            {**answer, key: page, "total_count": len(listed)} if key else page
-        )
+        return json.dumps({**answer, key: page} if key else page)
 
     def read(self, path, query):
         if path == "repos/o/r":
@@ -3803,23 +3797,17 @@ class MergeGh:
         if path == "repos/o/r/pulls":
             return [*self.prs, {"number": 3, "merged_at": None, "head": {"sha": "X"}}]
         if path == "repos/o/r/actions/runs":
-            sha = query.split("head_sha=")[1].split("&")[0]
-            paths = sorted({c[2] for c in self.checks})
+            # The workflow run of a check suite. A run for a push makes checks too, which
+            # merging leaves out.
+            suite = urllib.parse.parse_qs(query)["check_suite_id"][0]
+            where = suite.split("-", 1)[1]
+            push = where == "push"
             return {
                 "workflow_runs": [
                     {
-                        "check_suite_id": f"{sha}-{p}",
-                        "path": p,
-                        "event": "pull_request",
-                    }
-                    for p in paths
-                ]
-                # A run for a push makes checks too, which merging leaves out.
-                + [
-                    {
-                        "check_suite_id": f"{sha}-push",
-                        "path": "push.yml",
-                        "event": "push",
+                        "check_suite_id": suite,
+                        "path": "push.yml" if push else where,
+                        "event": "push" if push else "pull_request",
                     }
                 ]
             }
@@ -3856,9 +3844,14 @@ class MergeGh:
                     "check_suite": {"id": "C"},
                 }
             )
-            return {"check_runs": runs}
-        if path.endswith("/status"):
-            return {"statuses": [{"context": "ci/legacy"}]}
+            # GitHub finds them by name, and gives one page of them.
+            named = urllib.parse.parse_qs(query).get("check_name", [None])[0]
+            runs = [r for r in runs if named is None or r["name"] == named]
+            return {
+                "check_runs": runs[: int(urllib.parse.parse_qs(query)["per_page"][0])]
+            }
+        if path.endswith("/statuses"):
+            return [{"context": c} for c in self.statuses]
         if path.startswith("repos/o/r/contents/"):
             name = urllib.parse.unquote(path.removeprefix("repos/o/r/contents/"))
             if name not in self.workflows:
@@ -4192,13 +4185,21 @@ class Merging(MergingTest):
         self.assertIn("main requires shard 129", out)
         self.assertNotIn("Required but not on", out)
 
-    def test_reads_on_past_a_short_page(self):
-        checks = [(f"shard {n:03}", "success") for n in range(100)] + [
-            ("CI passed", "success")
-        ]
-        self.use(MergeGh(checks=checks, short_pages=True))
+    def test_finds_a_required_status_on_a_later_page(self):
+        statuses = [f"ci/legacy-{n:03}" for n in range(150)]
+        self.use(MergeGh(statuses=statuses, protection=["ci/legacy-149"]))
         _, out, _ = self.run_main("merging")
-        self.assertIn("Gate: CI passed", out)
+        self.assertIn("main requires ci/legacy-149, by the repo's own", out)
+        self.assertNotIn("Required but not on", out)
+
+    def test_names_a_required_check_that_didn_t_report(self):
+        self.use(MergeGh(protection=["pytest (old)", "ruff", "ci/legacy"]))
+        _, out, _ = self.run_main("merging")
+        self.assertIn(
+            "Required but not on #10, the latest merged pull request: pytest (old). Every pull "
+            "request waits for them",
+            out,
+        )
 
     def test_the_skills_pre_approve_no_command_that_changes_merge_settings(self):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
