@@ -20,6 +20,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 12 'In Progress'   # an issu
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 31 40 Todo         # several at once
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py priority 12 P1         # its priority; a board with no Priority field gets one with P0, P1 and P2
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13         # 11, 12 and 13 become sub-issues of 10
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py tick 12 1 3            # tick the first and third items of issue 12's acceptance criteria; --all ticks every item
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track --body 'BODY'    # a status update with that body
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py milestones   # the repo's open milestones and the closed ones, last closed first, with their due dates and, in the user's own repos, their descriptions
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py milestone 12 13 'v1.2.0'   # put issues or PRs in an open milestone, by its title; file takes --milestone 'v1.2.0'
@@ -40,7 +41,7 @@ Run `show` first in a repo, before you act on the rules below: its first line sa
 
 - Follow the repo's own process for issues, labels, PRs and its board: its CONTRIBUTING, CLAUDE.md, issue forms and the way its maintainers use the board. The rules for issues below are the user's, for their own repos.
 - Change nothing on GitHub that the user didn't ask for: file no issue, make no label, move nothing on the board, and don't offer `/github-tracking:init`. How the board is set up, such as workflows that are off, is its maintainers' choice.
-- When the user asks for a change there, make only that change, by the repo's process. `/github-tracking:file` files the issue by the repo's issue forms with `gh issue create`, and leaves putting it on the board to the maintainers, unless the user asks for that too. Add `--not-mine` to a `board.py` command the user asked for: without it, `move`, `priority`, `sub`, `milestone`, `views` and `close-milestone` refuse a repo that isn't the user's. `file`, `update` and `new-milestone` refuse one even with it, as they post text: the issue goes by `gh issue create`, the user posts a status update there on the board's page, and the repo's maintainers make its milestones. `milestones` takes no `--not-mine`: it only reads, and lists such a repo's milestones by title, as `show` does, without their descriptions, since you make no milestone there to write like them.
+- When the user asks for a change there, make only that change, by the repo's process. `/github-tracking:file` files the issue by the repo's issue forms with `gh issue create`, and leaves putting it on the board to the maintainers, unless the user asks for that too. Add `--not-mine` to a `board.py` command the user asked for: without it, `move`, `priority`, `sub`, `tick`, `milestone`, `views` and `close-milestone` refuse a repo that isn't the user's. `file`, `update` and `new-milestone` refuse one even with it, as they post text: the issue goes by `gh issue create`, the user posts a status update there on the board's page, and the repo's maintainers make its milestones. `milestones` takes no `--not-mine`: it only reads, and lists such a repo's milestones by title, as `show` does, without their descriptions, since you make no milestone there to write like them.
 
 ## Run it with an argument
 
@@ -71,7 +72,7 @@ These are the user's rules in every repo of theirs. Where a repo's own rules say
     3. `### Acceptance criteria`: a checklist (`- [ ]`). Each item is one result that will be true when the issue is done, that someone can check as pass or fail, and that says how to check it: a named test, a command and the output it prints, or a screenshot. Give numbers for speed, size or counts. Include what must stay as it is when the change could break it. Describe the result, not how it's built.
   - When a repo's issue form has other sections, such as Steps to reproduce, keep them after Problem.
   - When the work changes what the issue delivers, update its Goal and criteria in the issue.
-  - Tick each criterion in the issue once you've checked it, before the PR that closes the issue merges.
+  - Tick each criterion in the issue with `board.py tick` once you've checked it, before the PR that closes the issue merges: `board.py tick 12 1 3` ticks the first and third. It reads the issue just before it writes and changes only those boxes, so an edit the user made on GitHub stays: don't write the body back with `gh issue edit` to tick them. `show` adds `(2 of 5 ticked)` after an issue at In Review with criteria left.
   - A trivial issue can cover Problem and Goal in one sentence each, with one criterion.
 
 Branches, commits and merges follow the user's own rules and the repo's.
