@@ -1529,18 +1529,22 @@ def rest(path: str, body: dict | None = None, method: str = "GET", once: bool = 
 def rest_pages(path: str) -> list:
     """Every page of a REST list: a list's items, or each page's object when the list is a key
     of it, as check runs are. It asks for each page itself, as gh api --paginate gives pages of
-    objects as one JSON after another, and --slurp needs gh 2.48 or later."""
-    size = int(dict(urllib.parse.parse_qsl(path.partition("?")[2])).get("per_page", 30))
-    pages = []
+    objects as one JSON after another, and --slurp needs gh 2.48 or later. A page can hold fewer
+    than per_page with more to come, so it reads on until a page is empty or it has the
+    total_count a page gives."""
+    pages, seen = [], 0
     for number in range(1, 101):
         page = rest(f"{path}{'&' if '?' in path else '?'}page={number}")
-        pages.append(page)
         items = (
             page
             if isinstance(page, list)
             else next((v for v in page.values() if isinstance(v, list)), [])
         )
-        if len(items) < size:
+        if not items:
+            break
+        pages.append(page)
+        seen += len(items)
+        if isinstance(page, dict) and seen >= page.get("total_count", seen + 1):
             break
     return pages
 

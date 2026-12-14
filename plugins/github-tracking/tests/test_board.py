@@ -3689,6 +3689,7 @@ class MergeGh:
         forbidden=None,
         org_rulesets=(),
         old_gh=False,
+        short_pages=False,
     ):
         # checks: each check's name and conclusion on every pull request, from .github/workflows/ci.yml,
         # or with a third item, the workflow it's from. some: checks on the latest pull request only.
@@ -3733,6 +3734,7 @@ class MergeGh:
         self.forbidden = forbidden
         self.org_rulesets = [dict(r) for r in org_rulesets]
         self.old_gh = old_gh
+        self.short_pages = short_pages
         self.changes = []
 
     def __call__(self, *args, input=None, once=False):
@@ -3778,13 +3780,22 @@ class MergeGh:
         answer = self.read(path, query)
         # GitHub gives a page of a list at a time: per_page items, or 30, from the page asked for.
         listed, key = (answer, None) if isinstance(answer, list) else (None, None)
-        if isinstance(answer, dict) and "check_runs" in answer:
-            listed, key = answer["check_runs"], "check_runs"
+        if isinstance(answer, dict):
+            key = next((k for k, v in answer.items() if isinstance(v, list)), None)
+            listed = answer[key] if key else None
         if listed is None or path.startswith("repos/o/r/rulesets"):
             return json.dumps(answer)
         size, number = int(params.get("per_page", 30)), int(params.get("page", 1))
         page = listed[(number - 1) * size : number * size]
-        return json.dumps({key: page} if key else page)
+        if self.short_pages and key == "check_runs" and number == 1:
+            # GitHub can give a page with fewer than per_page, as when it leaves out a check
+            # run a newer one replaced, and still have more pages: its Link header says so.
+            page = page[:-1]
+        elif self.short_pages and key == "check_runs" and number == 2:
+            page = listed[size - 1 : 2 * size]
+        return json.dumps(
+            {**answer, key: page, "total_count": len(listed)} if key else page
+        )
 
     def read(self, path, query):
         if path == "repos/o/r":
@@ -4180,6 +4191,14 @@ class Merging(MergingTest):
         self.assertIn("Gate: CI passed", out)
         self.assertIn("main requires shard 129", out)
         self.assertNotIn("Required but not on", out)
+
+    def test_reads_on_past_a_short_page(self):
+        checks = [(f"shard {n:03}", "success") for n in range(100)] + [
+            ("CI passed", "success")
+        ]
+        self.use(MergeGh(checks=checks, short_pages=True))
+        _, out, _ = self.run_main("merging")
+        self.assertIn("Gate: CI passed", out)
 
     def test_the_skills_pre_approve_no_command_that_changes_merge_settings(self):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
