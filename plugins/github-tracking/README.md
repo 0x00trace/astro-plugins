@@ -77,7 +77,7 @@ The track skill tells Claude how the board works and how to change it:
 - `board.py file` files an issue onto the board in one command: it makes the labels the repo lacks, files the issue, puts it at Todo and sets its priority.
 - `board.py move` moves issues and PRs to a status, adding them to the board first, because the API can't turn on a board's auto-add workflow.
 - `board.py priority` sets an issue's or PR's priority, and gives a board with no Priority field one with P0, P1 and P2.
-- `board.py file --milestone` files an issue into an open milestone, and `board.py milestone` puts issues and PRs in one, by its title. Neither makes a milestone, so a mistyped title can't make one. `board.py new-milestone` makes one, with a description and, when one is set, a due date.
+- `board.py file --milestone` files an issue into an open milestone, and `board.py milestone` puts issues and PRs in one, by its title. Neither makes a milestone, so a mistyped title can't make one. `board.py new-milestone` makes one, with a description and, when one is set, a due date, and `board.py milestones` lists the repo's milestones, the closed ones too, so a new one is named the way they are.
 - A PR whose body says `Closes #N` closes the issue when it merges, and the board's workflows move both to Done.
 - A milestone stays open after its last issue or PR closes, until something closes it. `show` marks it `done`, and Claude asks you before it closes it with `board.py close-milestone`.
 - `board.py show` says where the board stands, lists each status's items by priority with each one's priority shown, and marks what's out of step: a closed item that isn't Done, an open one that is, an open issue at In Progress or In Review whose linked PR merged, the repo's open issues that aren't on the board, workflows that are off, a Status field with no In Review, and views the board lacks or that `views` would make again.
@@ -116,6 +116,7 @@ board.py priority 12 P1                              # its priority
 board.py sub 10 11 12                                # 11 and 12 become sub-issues of 10
 board.py update on-track --body 'BODY'                # a status update with that body
 board.py views                                       # the board's In Review status, and its views of its open work, milestones and recently done issues
+board.py milestones                                  # the repo's open milestones, and the closed ones, last closed first
 board.py milestone 12 13 'v1.2.0'                    # put issues or PRs in an open milestone, by its title
 board.py new-milestone 'v1.2.0' --description 'TEXT' --due 2027-01-31 # make a milestone, with its goal and, when one is set, a due date
 board.py close-milestone 'v1'                        # close an open milestone by its title, once its issues and PRs are all closed
@@ -130,6 +131,7 @@ board.py close-milestone 'v1'                        # close an open milestone b
 | `sub PARENT ISSUE...` | Makes each issue a sub-issue of the parent. Only issues have sub-issues, not PRs. |
 | `update STATUS --body BODY` | Posts a status update on the board: `on-track`, `at-risk`, `off-track`, `complete` or `inactive`, with that body, taken as text as for `file`. It posts only on your own repos' boards, even with `--not-mine`. |
 | `views` | Gives the board a Priority field if it has none, and its views of open work, milestones and recently done issues, as [Views](#views) says. |
+| `milestones` | Lists the repo's open milestones, each with how many of its issues and PRs are closed and its due date when it has one, and then the ten it closed last, so a new milestone can be named the way they are. It only reads, so it runs in a repo that isn't yours too. |
 | `milestone ITEM... TITLE` | Puts each issue or PR, by number, `OWNER/NAME#N` or URL, in the repo's open milestone with that title, matched in any case. It finds every item before it changes any. It makes no milestone: with no open milestone of that title it changes nothing and lists the open ones. A milestone holds only its own repo's issues and PRs. |
 | `new-milestone TITLE --description TEXT` | Makes a milestone with that description, taken as text as for `file`, and with `--due YYYY-MM-DD` a due date. It refuses an empty description, a date that isn't a day, and a title that an open or closed milestone already has in any case, which it names. It makes one only in your own repos, even with `--not-mine`. |
 | `close-milestone TITLE` | Closes the repo's open milestone with that title, matched in any case, once it's done: it has issues or PRs and none of them is open. It refuses one with open issues or PRs, and an empty one. |

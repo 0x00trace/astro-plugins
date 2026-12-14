@@ -1946,6 +1946,75 @@ class Milestone(BoardTest):
         self.assertEqual(fake.milestoned, [])
 
 
+class Milestones(BoardTest):
+    """milestones lists the repo's milestones, so a new one is named the way they are."""
+
+    def test_lists_the_open_ones_and_then_the_closed_ones_last_closed_first(self):
+        closed = [
+            milestone(n, f"v0.{n}", 0, 2)
+            | {"state": "closed", "closed_at": f"2026-0{n}-01T09:00:00Z"}
+            for n in (1, 2)
+        ]
+        fake = self.use(
+            FakeGh(
+                milestones=(
+                    closed[0],
+                    milestone(3, "v0.3", 1, 1) | {"due_on": "2027-01-31T00:00:00Z"},
+                    milestone(4, "Beta", 0, 0),
+                    closed[1],
+                )
+            )
+        )
+        code, out, err = self.run_main("milestones")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "Open milestones:",
+                "  v0.3 (1 of 2 closed, due 2027-01-31)",
+                "  Beta (0 of 0 closed)",
+                "Closed milestones:",
+                "  v0.2 (2 of 2 closed, closed 2026-02-01)",
+                "  v0.1 (2 of 2 closed, closed 2026-01-01)",
+            ],
+        )
+        self.assertIn(
+            ("api", "repos/o/r/milestones?state=all&per_page=100&page=1"), fake.calls
+        )
+
+    def test_with_none_it_says_so(self):
+        self.use(FakeGh())
+        code, out, err = self.run_main("milestones")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "Open milestones: none\nClosed milestones: none\n")
+
+    def test_it_lists_the_ten_closed_last_and_counts_the_rest(self):
+        closed = [
+            milestone(n, f"v{n}", 0, 1)
+            | {"state": "closed", "closed_at": f"2026-01-{n:02}T09:00:00Z"}
+            for n in range(1, 14)
+        ]
+        self.use(FakeGh(milestones=closed))
+        _, out, _ = self.run_main("milestones")
+        lines = out.splitlines()
+        self.assertEqual(lines[2], "  v13 (1 of 1 closed, closed 2026-01-13)")
+        self.assertEqual(
+            lines[11:],
+            ["  v4 (1 of 1 closed, closed 2026-01-04)", "  and 3 closed before those"],
+        )
+
+    def test_it_reads_a_repo_that_isn_t_the_user_s_and_changes_nothing(self):
+        fake = self.use(FakeGh(permission="READ", milestones=CloseMilestone.MILESTONES))
+        code, out, err = self.run_main("milestones")
+        self.assertEqual(code, 0, err)
+        self.assertIn("  v1 (4 of 4 closed)", out.splitlines())
+        self.assertEqual(
+            (fake.milestoned, fake.made_milestones, fake.closed_milestones),
+            ([], [], []),
+        )
+        self.assertEqual([c for c in fake.calls if "mutation" in " ".join(c)], [])
+
+
 class NewMilestone(BoardTest):
     """new-milestone makes a milestone the way projects usually do: with a description, a due
     date when one is set, and a title no other milestone has."""

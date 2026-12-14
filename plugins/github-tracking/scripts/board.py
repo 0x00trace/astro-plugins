@@ -5,8 +5,8 @@ It finds the board linked to the repo and the board's Status and Priority fields
 repo needs to keep a project's ids in its CLAUDE.md. Commands: show where the board stands, file an
 issue onto the board, move issues and PRs to a status (adding them to the board first), make
 issues sub-issues of another, set an issue's or PR's priority, post a status update, give the
-board its In Review status and its views, put issues and PRs in a milestone, make a milestone,
-and close one whose issues and PRs are closed. Stdlib only, so any python3 runs it.
+board its In Review status and its views, list the repo's milestones, put issues and PRs in one,
+make one, and close one whose issues and PRs are closed. Stdlib only, so any python3 runs it.
 """
 
 from __future__ import annotations
@@ -1306,6 +1306,32 @@ def close_milestone(repo: str, title: str) -> str:
     )
 
 
+# The closed milestones that milestones lists: enough to show how the repo names them.
+CLOSED_LISTED = 10
+
+
+def milestones(repo: str) -> str:
+    """The repo's milestones, the open ones and then the closed ones, last closed first, so a
+    new one can be named the way they are."""
+    found = milestones_of(repo, "all")
+    lines = []
+    for state in ("open", "closed"):
+        listed = [m for m in found if m["state"] == state]
+        if state == "closed":
+            listed.sort(key=lambda m: m.get("closed_at") or "", reverse=True)
+        lines.append(f"{state.capitalize()} milestones:" + ("" if listed else " none"))
+        for m in listed[: CLOSED_LISTED if state == "closed" else None]:
+            about = f"{m['closed_issues']} of {m['open_issues'] + m['closed_issues']} closed"
+            if state == "open" and m.get("due_on"):
+                about += f", due {m['due_on'][:10]}"
+            if state == "closed" and m.get("closed_at"):
+                about += f", closed {m['closed_at'][:10]}"
+            lines.append(f"  {m['title']} ({about})")
+        if state == "closed" and len(listed) > CLOSED_LISTED:
+            lines.append(f"  and {len(listed) - CLOSED_LISTED} closed before those")
+    return "\n".join(lines)
+
+
 def milestone_for(repo: str, title: str) -> dict:
     """The open milestone an item goes in, by its title. file and milestone make none, so a
     mistyped title can't make one: new-milestone does, with a description."""
@@ -1538,6 +1564,12 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="its body, as Markdown text, as for file",
     )
+    commands.add_parser(
+        "milestones",
+        parents=[options],
+        help="the repo's open milestones and the closed ones, last closed first, to name a new "
+        "one the way they're named",
+    )
     ms = commands.add_parser(
         "milestone",
         parents=[options, writes],
@@ -1620,7 +1652,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"{theirs}, so board.py doesn't make milestones there, even with "
                 "--not-mine. Its maintainers make its milestones"
             )
-        if theirs and args.command != "show" and not args.not_mine:
+        # show and milestones only read.
+        if theirs and args.command not in ("show", "milestones") and not args.not_mine:
             raise Fail(
                 f"{theirs}, so its issues and board follow its own process. Change them only "
                 "when the user asks, and then add --not-mine"
@@ -1665,6 +1698,8 @@ def main(argv: list[str] | None = None) -> int:
                 )
             elif args.command == "sub":
                 out = "\n".join(sub(repo, args.parent, args.children, said))
+            elif args.command == "milestones":
+                out = milestones(repo)
             elif args.command == "milestone":
                 out = "\n".join(in_milestone(repo, args.items, args.title, said))
             elif args.command == "new-milestone":
