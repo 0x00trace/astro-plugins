@@ -12,6 +12,7 @@ make one, and close one whose issues and PRs are closed. Stdlib only, so any pyt
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime
 import json
 import re
@@ -19,6 +20,7 @@ import shlex
 import subprocess
 import sys
 import time
+import urllib.parse
 from collections import defaultdict
 
 UPDATE_STATUSES = ("on-track", "at-risk", "off-track", "complete", "inactive")
@@ -1494,6 +1496,361 @@ def new_milestone(repo: str, title: str, description: str, due: str | None) -> s
     )
 
 
+# Merging: the repo settings init offers, so that gh pr merge --auto waits for CI to pass.
+RULESET = "CI must pass"
+# The app that posts GitHub Actions' checks, and the repository role of admins, who can bypass
+# the ruleset to push something through in an emergency.
+ACTIONS_APP = 15368
+ADMIN_ROLE = 5
+# How many of the latest merged pull requests say which checks CI runs on every pull request.
+MERGED_READ = 5
+SQUASH_ONLY = {
+    "allow_squash_merge": True,
+    "allow_merge_commit": False,
+    "allow_rebase_merge": False,
+    "squash_merge_commit_title": "PR_TITLE",
+    "squash_merge_commit_message": "PR_BODY",
+}
+MERGING_CHANGES = ("auto-merge", "squash")
+
+
+def rest(path: str, body: dict | None = None, method: str = "GET", once: bool = False):
+    """A REST call: a read, or with a body a change sent as JSON."""
+    if body is None:
+        return json.loads(gh("api", path) or "null")
+    sent = gh(
+        "api", "-X", method, path, "--input", "-", input=json.dumps(body), once=once
+    )
+    return json.loads(sent or "null")
+
+
+def unless_missing(call):
+    """call's answer, or None when GitHub says what it asked for isn't there (HTTP 404)."""
+    try:
+        return call()
+    except Fail as problem:
+        if "HTTP 404" in str(problem):
+            return None
+        raise
+
+
+def path_filtered(workflow: str) -> bool:
+    """Whether a workflow's pull_request trigger has a paths or paths-ignore filter, so that it
+    skips some pull requests and a check it makes can't be required. Read by indentation, as
+    Python's standard library has no YAML parser."""
+    in_on, pr_indent = False, None
+    for raw in workflow.splitlines():
+        line = re.sub(r"\s#.*", "", raw).rstrip()
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        key = line.strip()
+        if indent == 0:
+            in_on = re.match(r"""["']?(on|true)["']?\s*:""", key) is not None
+            pr_indent = None
+            continue
+        if not in_on:
+            continue
+        if pr_indent is not None and indent <= pr_indent:
+            pr_indent = None
+        if pr_indent is None:
+            if re.match(r"""["']?pull_request(_target)?["']?\s*:""", key):
+                pr_indent = indent
+        elif re.match(r"""["']?paths(-ignore)?["']?\s*:""", key):
+            return True
+    return False
+
+
+def pr_checks(
+    repo: str, sha: str
+) -> tuple[dict[str, tuple[str | None, str]], set[str]]:
+    """The checks GitHub Actions made for a pull request on its head commit, each name with its
+    conclusion and its workflow's path, and the names of every check and status on the commit."""
+    runs = rest(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100")[
+        "workflow_runs"
+    ]
+    paths = {
+        r["check_suite_id"]: r["path"]
+        for r in runs
+        if r["event"] in ("pull_request", "pull_request_target")
+    }
+    checks = rest(f"repos/{repo}/commits/{sha}/check-runs?per_page=100")["check_runs"]
+    statuses = rest(f"repos/{repo}/commits/{sha}/status?per_page=100")["statuses"]
+    ci = {}
+    for check in checks:
+        suite = (check.get("check_suite") or {}).get("id")
+        if (check.get("app") or {}).get("id") == ACTIONS_APP and suite in paths:
+            ci[check["name"]] = (check.get("conclusion"), paths[suite])
+    reported = {c["name"] for c in checks} | {s["context"] for s in statuses}
+    return ci, reported
+
+
+def required_rule(checks: list[str]) -> dict:
+    return {
+        "type": "required_status_checks",
+        "parameters": {
+            "strict_required_status_checks_policy": False,
+            "do_not_enforce_on_create": False,
+            "required_status_checks": [
+                {"context": name, "integration_id": ACTIONS_APP} for name in checks
+            ],
+        },
+    }
+
+
+def required_of(ruleset: dict) -> list[str]:
+    return [
+        c["context"]
+        for r in ruleset.get("rules", [])
+        if r["type"] == "required_status_checks"
+        for c in r["parameters"]["required_status_checks"]
+    ]
+
+
+def plan_merging(repo: str) -> dict:
+    """What merging needs to know: the repo's settings, the checks its default branch requires
+    and by what, and the checks CI ran on each of its latest merged pull requests."""
+    settings = rest(f"repos/{repo}")
+    branch = settings["default_branch"]
+    where = urllib.parse.quote(branch, safe="")
+    pulls = rest(
+        f"repos/{repo}/pulls?state=closed&base={where}&sort=updated&direction=desc&per_page=100"
+    )
+    merged = sorted(
+        (p for p in pulls if p.get("merged_at")),
+        key=lambda p: p["merged_at"],
+        reverse=True,
+    )[:MERGED_READ]
+    seen = [pr_checks(repo, p["head"]["sha"]) for p in merged]
+    # Each workflow that made a check, with why its checks can't be required, if they can't.
+    why_not = {}
+    for path in sorted({path for ci, _ in seen for _, path in ci.values()}):
+        found = unless_missing(
+            lambda path=path: rest(
+                f"repos/{repo}/contents/{urllib.parse.quote(path)}?ref={where}"
+            )
+        )
+        if found is None:
+            why_not[path] = f"it's no longer on {branch}"
+        elif path_filtered(
+            base64.b64decode(found["content"]).decode("utf-8", "replace")
+        ):
+            why_not[path] = "it skips pull requests that change only some paths"
+    latest = seen[0][0] if seen else {}
+    every, some, filtered = [], [], []
+    for name in sorted(latest):
+        if latest[name][1] in why_not:
+            filtered.append((name, latest[name][1]))
+        elif not all(name in ci for ci, _ in seen):
+            some.append(name)
+        # A check skipped on every pull request, such as a job only for pushes, adds nothing.
+        elif not all(ci[name][0] == "skipped" for ci, _ in seen):
+            every.append(name)
+    rulesets = rest(f"repos/{repo}/rulesets?per_page=100")
+    ours = next((r for r in rulesets if r["name"] == RULESET), None)
+    if ours:
+        ours = rest(f"repos/{repo}/rulesets/{ours['id']}")
+    # The checks the default branch requires, by the ruleset or branch protection that does.
+    required = {}
+    for rule in rest(f"repos/{repo}/rules/branches/{where}"):
+        if rule["type"] == "required_status_checks":
+            source = (
+                "ours" if ours and rule.get("ruleset_id") == ours["id"] else "theirs"
+            )
+            for check in rule["parameters"]["required_status_checks"]:
+                required[check["context"]] = source
+    protection = unless_missing(
+        lambda: rest(f"repos/{repo}/branches/{where}/protection/required_status_checks")
+    )
+    for context in (protection or {}).get("contexts", []):
+        required.setdefault(context, "theirs")
+    return {
+        "repo": repo,
+        "branch": branch,
+        "settings": settings,
+        "merged": merged,
+        "every": every,
+        "some": some,
+        "filtered": filtered,
+        "why_not": why_not,
+        "ours": ours,
+        "required": required,
+        # Checks required that the latest merged pull request didn't report, as after a job is
+        # renamed: every pull request waits for them.
+        "stale": sorted(n for n in required if seen and n not in seen[0][1]),
+    }
+
+
+def squash_only(settings: dict) -> bool:
+    return all(settings.get(k) == v for k, v in SQUASH_ONLY.items())
+
+
+def auto_merge_changes(p: dict) -> list[str]:
+    """What auto-merge would change, as lines."""
+    out = []
+    if not p["settings"].get("allow_auto_merge"):
+        out.append("turn on auto-merge")
+    theirs = sorted(n for n, s in p["required"].items() if s == "theirs")
+    if theirs and not p["ours"]:
+        return out
+    if not p["every"]:
+        return out
+    if p["ours"]:
+        if set(required_of(p["ours"])) != set(p["every"]):
+            out.append(
+                f"have the ruleset {RULESET} require "
+                + ", ".join(p["every"])
+                + " instead of "
+                + (", ".join(sorted(required_of(p["ours"]))) or "nothing")
+            )
+    else:
+        out.append(
+            f"require {', '.join(p['every'])} on {p['branch']} with a ruleset named {RULESET} "
+            "that repo admins can bypass"
+        )
+    return out
+
+
+def describe_merging(p: dict) -> str:
+    branch = p["branch"]
+    lines = [f"Merging in {p['repo']}, whose default branch is {branch}:"]
+    lines.append(
+        "  Squash merges only, with the pull request's title and description as the commit "
+        f"message: {'yes' if squash_only(p['settings']) else 'no'}"
+    )
+    lines.append(
+        f"  Auto-merge: {'on' if p['settings'].get('allow_auto_merge') else 'off'}"
+    )
+    by = {
+        "ours": f"by the ruleset {RULESET}",
+        "theirs": "by a ruleset or branch protection board.py leaves as it is",
+    }
+    if p["required"]:
+        for source in ("ours", "theirs"):
+            names = sorted(n for n, s in p["required"].items() if s == source)
+            if names:
+                lines.append(f"  {branch} requires {', '.join(names)}, {by[source]}")
+    else:
+        lines.append(
+            f"  {branch} requires no checks, so gh pr merge --auto merges at once"
+        )
+    if p["merged"]:
+        numbers = ", ".join(f"#{m['number']}" for m in p["merged"])
+        lines.append(
+            f"  CI checks on each of the last merged pull requests ({numbers}): "
+            + (", ".join(p["every"]) or "none")
+        )
+        if p["some"]:
+            lines.append(f"  Not on each of them: {', '.join(p['some'])}")
+        for name, path in p["filtered"]:
+            lines.append(
+                f"  Left out: {name}, as {path} skips pull requests that change only some paths"
+            )
+    else:
+        lines.append(
+            f"  No merged pull requests into {branch}, so no CI checks to require yet"
+        )
+    if p["stale"]:
+        lines.append(
+            f"  Required but not on #{p['merged'][0]['number']}, the latest merged pull request: "
+            + ", ".join(p["stale"])
+            + ". Every pull request waits for them, as after a job is renamed"
+        )
+    changes = []
+    auto = auto_merge_changes(p)
+    if auto:
+        changes.append("  board.py merging auto-merge: " + ", and ".join(auto))
+    if not squash_only(p["settings"]):
+        changes.append(
+            "  board.py merging squash: allow only squash merges, with the pull request's title "
+            "and description as the commit message"
+        )
+    lines += ["To change:", *changes] if changes else ["Nothing to change."]
+    return "\n".join(lines)
+
+
+def merging(repo: str, changes: list[str], said: list[str]) -> str:
+    """With no changes, the repo's merge settings and what auto-merge and squash would change.
+    With them, make those changes."""
+    p = plan_merging(repo)
+    if not changes:
+        return describe_merging(p)
+    if "squash" in changes:
+        if squash_only(p["settings"]):
+            said.append(f"{repo} already allows only squash merges")
+        else:
+            rest(f"repos/{repo}", SQUASH_ONLY, "PATCH")
+            said.append(
+                f"{repo} allows only squash merges now, with the pull request's title and "
+                "description as the commit message"
+            )
+    if "auto-merge" in changes:
+        if p["settings"].get("allow_auto_merge"):
+            said.append(f"Auto-merge was already on in {repo}")
+        else:
+            rest(f"repos/{repo}", {"allow_auto_merge": True}, "PATCH")
+            said.append(f"Turned on auto-merge in {repo}")
+        theirs = sorted(n for n, s in p["required"].items() if s == "theirs")
+        branch = p["branch"]
+        if theirs and not p["ours"]:
+            said.append(
+                f"{branch} already requires {', '.join(theirs)} by a ruleset or branch "
+                "protection someone made, which board.py leaves as it is"
+            )
+        elif not p["every"]:
+            said.append(
+                f"No CI checks ran on each of the last merged pull requests into {branch}, so it "
+                "requires none, and gh pr merge --auto merges at once. Run board.py merging "
+                "auto-merge again once CI runs on pull requests"
+            )
+        elif p["ours"]:
+            if set(required_of(p["ours"])) == set(p["every"]):
+                said.append(f"{branch} already requires {', '.join(p['every'])}")
+            else:
+                rules = [
+                    r
+                    for r in p["ours"]["rules"]
+                    if r["type"] != "required_status_checks"
+                ]
+                rest(
+                    f"repos/{repo}/rulesets/{p['ours']['id']}",
+                    {"rules": [*rules, required_rule(p["every"])]},
+                    "PUT",
+                )
+                said.append(f"{branch} requires {', '.join(p['every'])} now")
+        else:
+            body = {
+                "name": RULESET,
+                "target": "branch",
+                "enforcement": "active",
+                "conditions": {
+                    "ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}
+                },
+                "bypass_actors": [
+                    {
+                        "actor_id": ADMIN_ROLE,
+                        "actor_type": "RepositoryRole",
+                        "bypass_mode": "always",
+                    }
+                ],
+                "rules": [required_rule(p["every"])],
+            }
+            try:
+                rest(f"repos/{repo}/rulesets", body, "POST", once=True)
+            except Unsure as unsure:
+                raise Fail(
+                    f"{str(unsure).rstrip('.')}. Run board.py merging auto-merge again, which "
+                    f"finds the ruleset {RULESET} by its name if GitHub made it"
+                ) from None
+            said.append(
+                f"{branch} requires {', '.join(p['every'])} now, by the ruleset {RULESET}, which "
+                "repo admins can bypass"
+            )
+    out = "\n".join(said)
+    said.clear()
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     # --repo and --project go before or after the command. After it, SUPPRESS keeps the
@@ -1652,6 +2009,20 @@ def main(argv: list[str] | None = None) -> int:
         help="close an open milestone by its title, once its issues and PRs are all closed",
     )
     cm.add_argument("title", help="its title, matched in any case")
+    mg = commands.add_parser(
+        "merging",
+        parents=[options, writes],
+        help="the repo's merge settings and what auto-merge and squash would change; given "
+        "them, make those changes",
+    )
+    mg.add_argument(
+        "changes",
+        nargs="*",
+        metavar="change",
+        help="auto-merge: turn on auto-merge and require the checks CI runs on every pull "
+        "request on the default branch, with a ruleset repo admins can bypass. squash: allow "
+        "only squash merges, with the pull request's title and description as the commit message",
+    )
     commands.add_parser(
         "views",
         parents=[options, writes],
@@ -1659,6 +2030,11 @@ def main(argv: list[str] | None = None) -> int:
         "milestones and recently done issues",
     )
     args = parser.parse_args(argv)
+    for name in getattr(args, "changes", None) or ():
+        if name not in MERGING_CHANGES:
+            parser.error(
+                f"merging: {name} isn't a change; give {' or '.join(MERGING_CHANGES)}"
+            )
     for name in ("body", "description"):
         text = getattr(args, name, "")
         if not isinstance(text, str) or text == "--":
@@ -1695,8 +2071,16 @@ def main(argv: list[str] | None = None) -> int:
                 f"{theirs}, so board.py doesn't make milestones there, even with "
                 "--not-mine. Its maintainers make its milestones"
             )
-        # show and milestones only read.
-        if theirs and args.command not in ("show", "milestones") and not args.not_mine:
+        if theirs and args.command == "merging" and args.changes:
+            raise Fail(
+                f"{theirs}, so board.py doesn't change its merge settings, even with "
+                "--not-mine. Its maintainers set them"
+            )
+        # show, milestones and merging with no changes only read.
+        reads = args.command in ("show", "milestones") or (
+            args.command == "merging" and not args.changes
+        )
+        if theirs and not reads and not args.not_mine:
             raise Fail(
                 f"{theirs}, so its issues and board follow its own process. Change them only "
                 "when the user asks, and then add --not-mine"
@@ -1749,6 +2133,8 @@ def main(argv: list[str] | None = None) -> int:
                 out = new_milestone(repo, args.title, args.description, args.due)
             elif args.command == "close-milestone":
                 out = close_milestone(repo, args.title)
+            elif args.command == "merging":
+                out = merging(repo, args.changes, said)
             elif args.command == "views":
                 try:
                     out = "\n".join(views(repo, args.project, said))
