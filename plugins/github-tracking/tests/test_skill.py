@@ -433,6 +433,10 @@ class UpdateTest(unittest.TestCase):
         self.assertIn("`(PR #41 merged)`", flat)
         self.assertIn("`gh pr view 41 --json baseRefName`", flat)
         self.assertIn("close the issue with `gh issue close N`", flat)
+        # An item from another repo is named by its repo, and each gh command for it takes that
+        # repo, or Claude reads another PR and closes another issue (review of #280).
+        self.assertIn("as in `o/other#7`", flat)
+        self.assertIn("`gh issue close 7 --repo o/other`", flat)
 
     def test_update_lists_every_pr_merged_since_the_latest_update(self):
         # gh pr list stops at 30 unless given --limit, and GitHub's search at 1000 whatever the

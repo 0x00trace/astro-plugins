@@ -9,7 +9,7 @@ allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(pyth
 
 This skill was invoked with: `$ARGUMENTS`
 
-The argument is the user's request, so don't ask before you file it. Ask first only when the description doesn't say what's wrong or what to change.
+When the user ran this skill, its argument is their request, so don't ask before you file it. When you loaded it yourself, file only what the user or the track skill's rules asked for. Ask first only when the description doesn't say what's wrong or what to change.
 
 1. Unless this session has loaded the track skill (`github-tracking:track`), load it first, on its own: its section "Which work gets an issue, and how to write one" says how to write the issue, and the plugin's hook holds back `gh issue` commands until it's loaded.
 2. Run `board.py show`: its first line says whether the repo is the user's, and it lists the board's priorities and open milestones.
