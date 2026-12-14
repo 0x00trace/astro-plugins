@@ -144,13 +144,20 @@ jobs:
   ci-passed:
     name: CI passed
     # main requires only this check, so renaming, adding or splitting a job never leaves pull
-    # requests waiting on a check that no longer runs. Add every new job to needs:
-    # .github/scripts/check_ci_gate.py fails the Python job when one is missing.
+    # requests waiting on a check that no longer runs. Add every new job to needs: this job runs
+    # .github/scripts/check_ci_gate.py, which fails it when one is missing.
     if: ${{ always() }}
     needs: [python, plugins, ruff]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that this job needs every other job
+        run: python3 .github/scripts/check_ci_gate.py
+
       - name: Check that every job passed
         if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
         run: |

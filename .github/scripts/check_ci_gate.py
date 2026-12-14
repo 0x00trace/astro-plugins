@@ -1,8 +1,9 @@
 """Checks that CI's gate job needs every other job in .github/workflows/ci.yml.
 
 main requires only the check CI passed. Its job fails when a job in its needs failed or was
-cancelled, so a job left out of needs can fail while a pull request merges anyway. This fails CI
-when that happens, by the test in test_check_ci_gate.py, which CI runs.
+cancelled, so a job left out of needs can fail while a pull request merges anyway. The CI passed
+job runs this itself, so it fails whichever job is left out, even the one that runs the tests.
+Every key under jobs counts as a job, written on one line or with an anchor too.
 
 Usage: python3 .github/scripts/check_ci_gate.py [WORKFLOW]
 
@@ -47,7 +48,7 @@ def jobs_of(text):
         if indent == 0:
             break
         depth = indent if depth is None else depth
-        key = re.fullmatch(r"([^\s:]+):", line) if indent == depth else None
+        key = re.fullmatch(r"([^\s:]+):(?:\s.*)?", line) if indent == depth else None
         if key:
             current = jobs.setdefault(unquote(key.group(1)), [])
         elif indent > depth:

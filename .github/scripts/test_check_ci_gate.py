@@ -91,6 +91,33 @@ class CheckCiGate(unittest.TestCase):
         )
         self.assertEqual(run(text), (0, ""))
 
+    def test_the_gate_job_runs_this_check_itself(self):
+        # Run only in the Python job, the check's failure counts only while the gate needs that
+        # job, so taking python out of needs would pass CI with failing Python tests.
+        jobs = check_ci_gate.jobs_of(check_ci_gate.WORKFLOW.read_text(encoding="utf-8"))
+        gate = next(
+            body
+            for body in jobs.values()
+            if ("name: CI passed" in [line for _, line in body])
+        )
+        self.assertTrue(any("check_ci_gate.py" in line for _, line in gate))
+
+    def test_names_a_job_written_on_one_line(self):
+        text = (
+            WORKFLOW + "  docs: {runs-on: ubuntu-latest, steps: [{run: make docs}]}\n"
+        )
+        code, out = run(text)
+        self.assertEqual(code, 1)
+        self.assertIn("doesn't need docs.", out)
+
+    def test_names_a_job_with_an_anchor(self):
+        text = (
+            WORKFLOW + "  docs: &base\n    runs-on: ubuntu-latest\n    needs: [ruff]\n"
+        )
+        code, out = run(text)
+        self.assertEqual(code, 1)
+        self.assertIn("doesn't need docs.", out)
+
     def test_fails_when_no_job_is_named_ci_passed(self):
         code, out = run(WORKFLOW.replace("name: CI passed", "name: Gate"))
         self.assertEqual(code, 1)
