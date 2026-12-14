@@ -12,7 +12,7 @@ Keeps a repo's GitHub issues, milestones and Projects board true while Claude wo
 /github-tracking:init
 ```
 
-Run it in a repo with a GitHub remote, or ask Claude to set up a board. It makes a Projects board and links it to the repo, gives it a Priority field, an In Review status and its views, checks the board's workflows, and puts the repo's open issues that aren't on the board on it at Todo, in one `board.py move`. On a repo that already has a board, it adds only what's missing, so running it on an older board gives the board its views. It makes no labels or milestones. It asks you to set the board's Pull request linked to issue workflow to In Review, as the API can't. Then, in your own repos, it offers to set up merging with `board.py merging` and `merging.py`: auto-merge that waits for CI, and squash-only merges, as [below](#merging) says.
+Run it in a repo with a GitHub remote, or ask Claude to set up a board. It makes a Projects board and links it to the repo, gives it a Priority field, an In Review status and its views, checks the board's workflows, and puts the repo's open issues that aren't on the board on it at Todo, in one `board.py move`. On a repo that already has a board, it adds only what's missing, so running it on an older board gives the board its views. It makes no labels or milestones. It sets the board's Pull request linked to issue workflow to In Review, as the API can't: in a browser when Claude has one, such as a Firefox or Chrome MCP server, and otherwise it asks you to. Then, in your own repos, it offers to set up merging with `board.py merging` and `merging.py`: auto-merge that waits for CI, and squash-only merges, as [below](#merging) says.
 
 ## Show the board and file issues
 
@@ -205,7 +205,7 @@ It adds the ones the board lacks, by name, and removes View 1 if no one has chan
 
 ## Workflows
 
-The board's own workflows do part of the job: Item closed and Pull request merged move items to Done, and Auto-add sub-issues puts a step's sub-issues on the board. A new board has them on. Pull request linked to issue moves an issue when a pull request that closes it opens, to In Progress unless you set it otherwise: set it to In Review, or it undoes the track skill's move to In Review. `show` lists any that are off, and the API can't turn one on, so you switch them on in the board's Workflows settings.
+The board's own workflows do part of the job: Item closed and Pull request merged move items to Done, and Auto-add sub-issues puts a step's sub-issues on the board. A new board has them on. Pull request linked to issue moves an issue when a pull request that closes it opens, to In Progress unless you set it otherwise: set it to In Review, or it undoes the track skill's move to In Review. `/github-tracking:init` sets it in a browser when Claude has one, or asks you to. `show` lists any that are off, and the API can't turn one on, so you switch them on in the board's Workflows settings.
 
 ## Tests
 

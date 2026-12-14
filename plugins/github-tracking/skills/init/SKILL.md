@@ -50,7 +50,10 @@ Run `board.py views`, unless the user has said they don't want them. It gives a 
 
 Run `show` again. A new board has its workflows on. If it lists Item closed, Pull request merged or Auto-add sub-issues as off, ask the user to turn them on in the board's Workflows settings, as the API can't turn on a workflow.
 
-Also ask the user to set the board's Pull request linked to issue workflow to move the issue to In Review. By default it moves an issue to In Progress when a pull request that closes it opens, which undoes the track skill's move to In Review a moment later. The API reads only whether a workflow is on, not what it does, so ask even when `show` lists none as off.
+Also set the board's Pull request linked to issue workflow to move the issue to In Review. By default it moves an issue to In Progress when a pull request that closes it opens, which undoes the track skill's move to In Review a moment later. The API reads only whether a workflow is on, not what it does, and can't change it, so do it even when `show` lists none as off:
+
+- When this session has a browser tool, such as a Firefox or Chrome MCP server, set it there. Open the board's URL, which `show` prints, followed by `/workflows`, and pick Pull request linked to issue on the left. If its Set value step says a status other than `Status: In Review`, click Edit, pick In Review from that step's menu, and click Save workflow. Reload the page and check that it says `Status: In Review`. GitHub draws this page with React, so a page snapshot can miss the editor: find its buttons by their text with a script. If the page asks to sign in, ask the user to sign in in that browser window. Never ask for or type their password.
+- Without a browser tool, or when that doesn't work, ask the user to set it: in the board's Workflows settings, Pull request linked to issue, Edit, In Review, Save workflow.
 
 ## 5. Put the open issues on it
 
