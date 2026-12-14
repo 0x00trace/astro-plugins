@@ -12,7 +12,7 @@ Keeps a repo's GitHub issues, milestones and Projects board true while Claude wo
 /github-tracking:init
 ```
 
-Run it in a repo with a GitHub remote, or ask Claude to set up a board. It makes a Projects board and links it to the repo, gives it a Priority field, an In Review status and its views, checks the board's workflows, and puts the repo's open issues that aren't on the board on it at Todo, in one `board.py move`. On a repo that already has a board, it adds only what's missing, so running it on an older board gives the board its views. It makes no labels or milestones.
+Run it in a repo with a GitHub remote, or ask Claude to set up a board. It makes a Projects board and links it to the repo, gives it a Priority field, an In Review status and its views, checks the board's workflows, and puts the repo's open issues that aren't on the board on it at Todo, in one `board.py move`. On a repo that already has a board, it adds only what's missing, so running it on an older board gives the board its views. It makes no labels or milestones. It asks you to set the board's Pull request linked to issue workflow to In Review, as the API can't. Then, in your own repos, it offers to set up merging with `board.py merging`: auto-merge that waits for CI, and squash-only merges, as [below](#merging) says.
 
 ## Show the board and file issues
 
@@ -121,6 +121,8 @@ board.py milestones                                  # the repo's open milestone
 board.py milestone 12 13 'v1.2.0'                    # put issues or PRs in an open milestone, by its title
 board.py new-milestone 'v1.2.0' --description 'TEXT' --due 2027-01-31 # make a milestone, with its goal and, when one is set, a due date
 board.py close-milestone 'v1'                        # close an open milestone by its title, once its issues and PRs are all closed
+board.py merging                                     # how the repo merges, and what auto-merge and squash would change
+board.py merging auto-merge squash                   # auto-merge that waits for CI, and squash-only merges
 ```
 
 | Command | What it does |
@@ -135,9 +137,10 @@ board.py close-milestone 'v1'                        # close an open milestone b
 | `milestones` | Lists the repo's open milestones and then the ten it closed last, each with how many of its issues and PRs are closed, its due date when it has one, and its description, so a new milestone can be made the way they are. It only reads, so it runs in a repo that isn't yours too, where it gives each milestone's title, as `show` does, and leaves the descriptions out: `board.py` makes no milestone there to write like them, so they'd only hand Claude long text its maintainers wrote, with no prompt. |
 | `milestone ITEM... TITLE` | Puts each issue or PR, by number, `OWNER/NAME#N` or URL, in the repo's open milestone with that title, matched in any case. It finds every item before it changes any. It says the milestone an item left, as in `#13 is in the milestone v1.2.0, moved from v1.1.0`, leaves an item that's already in it, and says when GitHub left an item out because you can't set milestones in the repo. It makes no milestone: with no open milestone of that title it changes nothing and lists the open ones, and a title that only a closed milestone has gets that milestone's URL, to reopen on GitHub. A milestone holds only its own repo's issues and PRs. |
 | `new-milestone TITLE --description TEXT` | Makes a milestone with that description, taken as text as for `file`, and with `--due YYYY-MM-DD` a due date. It refuses an empty description, a date that isn't a day, and a title that an open or closed milestone already has in any case, which it names. It makes one only in your own repos, even with `--not-mine`. |
+| `merging [auto-merge] [squash]` | With no change, prints how the repo merges: whether it allows only squash merges and auto-merge, the checks its default branch requires and by what, and the checks CI ran on each of its last 5 merged pull requests, then what each change would do. `auto-merge` turns on auto-merge and requires those checks with a ruleset named CI must pass, as [Merging](#merging) says. `squash` allows only squash merges, with the pull request's title and description as the commit message. It changes nothing in a repo that isn't yours, even with `--not-mine`. |
 | `close-milestone TITLE` | Closes the repo's open milestone with that title, matched in any case, once it's done: it has issues or PRs and none of them is open. It refuses one with open issues or PRs, and an empty one. |
 
-`--repo OWNER/NAME` works on another repo's board, and `--project NUMBER` picks one when a repo has several. Both go before or after the command. `--not-mine` lets `move`, `priority`, `sub`, `milestone`, `views` and `close-milestone` change a repo that isn't yours (`file`, `update` and `new-milestone` never post there), and has `show` list what's out of step on its board as on your own.
+`--repo OWNER/NAME` works on another repo's board, and `--project NUMBER` picks one when a repo has several. Both go before or after the command. `--not-mine` lets `move`, `priority`, `sub`, `milestone`, `views` and `close-milestone` change a repo that isn't yours (`file`, `update` and `new-milestone` never post there, and `merging` changes no settings there), and has `show` list what's out of step on its board as on your own.
 
 `board.py` tries a call again after GitHub's temporary errors. After a gateway error (HTTP 502, 503 or 504) it doesn't repeat a write that GitHub may have made, such as filing an issue or posting a status update, and says to look for it first. When a command stops partway, it prints what it changed before its error, such as the number and URL of an issue it filed.
 
@@ -165,9 +168,19 @@ A new board has one view, "View 1": a table of every issue and PR, done or not. 
 
 It adds the ones the board lacks, by name, and removes View 1 if no one has changed it, so a new board opens on Open work. A view an earlier `views` made before its views showed priority, or an Open work made before its Done column showed closed issues or with a filter GitHub's filter bar flags as invalid, it makes again, and the new view has a new URL. GitHub adds each view after the board's others, and its API can't move one, so once `views` makes a view again, it makes the views after it again too, keeping Open work, Milestones and Recently done in that order. `views` adds a view after the board's others and leaves those as they are, so a board that lacks only Open work, for example after someone deleted it, gets Open work last and still opens on Milestones. When `views` adds Open work or makes it again behind a view the board keeps, it says which view the board opens on, and `migrate.py run` prints that too: drag the Open work tab to the front on GitHub to open the board on it. A view made again loses what the API can't read, such as its column widths. An exact copy of one of its views with the same name, which a run that stopped partway can leave, is removed. It leaves alone a view someone has changed, the board's other views, and the order someone put its views in when it only has views to add. `show` lists the views a board is missing and those `views` would make again, and `/github-tracking:init` adds or makes them. GitHub's API can't show or sort by the Created, Updated or Closed dates, so Recently done keeps to two weeks rather than putting the newest first.
 
+## Merging
+
+`gh pr merge --auto` merges a pull request once the checks its default branch requires pass, so when you say to merge once CI is green, the merge happens even if the session ends first. With no checks required, it merges at once, before CI has run. `board.py merging auto-merge` sets that up:
+
+- It turns on auto-merge, and requires on the default branch the GitHub Actions checks that ran on each of the repo's last 5 merged pull requests, with a ruleset named CI must pass. Repo admins can bypass it, to push something through in an emergency with `gh pr merge --admin` or a push.
+- It leaves out a check skipped on every one of them, such as a job only for pushes, and the checks of a workflow whose `pull_request` trigger has `paths` or `paths-ignore`, as that workflow doesn't run on every pull request and one it skips would wait forever.
+- It leaves alone checks the repo already requires by a ruleset or branch protection of its own.
+- A required check that CI no longer runs, such as after a job is renamed, leaves every pull request waiting. `board.py merging` names it, and `auto-merge` replaces it in its own ruleset with the checks CI runs now.
+- A repo with no merged pull requests yet, or whose CI is newer than its last 5, gets no required checks. Run `/github-tracking:init` again once CI has run on 5 merged pull requests.
+
 ## Workflows
 
-The board's own workflows do part of the job: Item closed and Pull request merged move items to Done, and Auto-add sub-issues puts a step's sub-issues on the board. A new board has them on. `show` lists any that are off, and the API can't turn one on, so you switch them on in the board's Workflows settings.
+The board's own workflows do part of the job: Item closed and Pull request merged move items to Done, and Auto-add sub-issues puts a step's sub-issues on the board. A new board has them on. Pull request linked to issue moves an issue when a pull request that closes it opens, to In Progress unless you set it otherwise: set it to In Review, or it undoes the track skill's move to In Review. `show` lists any that are off, and the API can't turn one on, so you switch them on in the board's Workflows settings.
 
 ## Tests
 

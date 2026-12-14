@@ -25,6 +25,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py milestones   # the repo's open mi
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py milestone 12 13 'v1.2.0'   # put issues or PRs in an open milestone, by its title; file takes --milestone 'v1.2.0'
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py new-milestone 'v1.2.0' --description 'TEXT' --due 2027-01-31   # make a milestone; leave --due out when no date is set
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py close-milestone 'v1'    # close an open milestone by its title, once its issues and PRs are all closed
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py merging    # how the repo merges: whether auto-merge is on and the checks its default branch requires
 ```
 
 Pass an issue's or a status update's body as text with `--body`: `board.py` reads no file for it. Give it in single quotes, as in `--body '### Problem…'`, with its lines as they are and each `'` in it written as `'\''`. In Code Mode's REPL, keep the body in a variable and splice it in, as in ``$`python3 ${board} file ${title} --body ${body}` ``, which quotes it that way. Don't give it in double quotes, a heredoc or `$(…)`: the plugin's hook approves a `board.py` command only when nothing in it can expand or run, so those ask the user first, as reading a file into `--body` does. A body that starts with `-` and has no space goes as `--body='…'`, as `board.py` would read it as an option.
@@ -118,8 +119,10 @@ In a repo that isn't the user's, post none: `board.py update` refuses one there,
 - A new issue or PR isn't on the board until something adds it, and the API can't turn on a board's auto-add workflow. `file` files an issue onto the board, `move` and `priority` add an item that isn't on the board yet, and `show` lists the repo's open issues that aren't on it.
 - A PR whose body says `Closes #N` closes issue N when it merges, and the board shows the PR in the issue's row.
 - The board's Item closed and Pull request merged workflows move an item to Done when it closes or merges. A new board has them on, and `show` lists any that are off. The API can't turn one on: the user switches it on in the board's Workflows settings.
+- The board's Pull request linked to issue workflow moves an issue when a PR that closes it opens: to In Progress, unless the user set it to In Review. Set to In Progress, it can undo your move to In Review a moment later. Move the issue again, and suggest the user set the workflow to In Review, as `/github-tracking:init` asks.
 - The board's Auto-add sub-issues workflow puts the sub-issues `sub` makes on the board. Only an issue can be a parent or a sub-issue, not a PR.
 - A milestone stays open after its last issue or PR closes. `show` marks it, and once the user agrees, `board.py close-milestone TITLE` closes it.
+- `gh pr merge --auto` merges a PR once the checks its default branch requires pass, so a merge the user asked for happens even after this session ends. Where `board.py merging` says the default branch requires no checks, it merges at once, before CI has run, so wait for CI to pass first. A PR that waits on a required check CI no longer runs, as after a job is renamed, merges only by an admin's bypass (`gh pr merge --admin`): tell the user, and once it's merged, `board.py merging auto-merge` requires the checks CI runs now. `/github-tracking:init` offers to set up auto-merge.
 - A status update is a short post on the board, with one of `on-track`, `at-risk`, `off-track`, `complete` or `inactive`. The newest one shows at the top of the board. Pass its body with `--body`, as for an issue.
 
 ## Saying where things stand

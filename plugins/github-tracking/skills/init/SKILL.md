@@ -16,6 +16,8 @@ It makes no labels or milestones. The track skill makes an issue's label when th
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show                    # where the board stands, or that the repo has none
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py views                   # give the board a Priority field, an In Review status and its views
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 31 40 Todo         # issues or PRs, by number, OWNER/NAME#N or URL
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py merging                 # how the repo merges, and what auto-merge and squash would change
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py merging auto-merge squash   # make those changes
 ```
 
 If gh says it lacks the `project` scope, ask the user to run `! gh auth refresh -s project`.
@@ -48,10 +50,21 @@ Run `board.py views`, unless the user has said they don't want them. It gives a 
 
 Run `show` again. A new board has its workflows on. If it lists Item closed, Pull request merged or Auto-add sub-issues as off, ask the user to turn them on in the board's Workflows settings, as the API can't turn on a workflow.
 
+Also ask the user to set the board's Pull request linked to issue workflow to move the issue to In Review. By default it moves an issue to In Progress when a pull request that closes it opens, which undoes the track skill's move to In Review a moment later. The API reads only whether a workflow is on, not what it does, so ask even when `show` lists none as off.
+
 ## 5. Put the open issues on it
 
 `show` lists the repo's open issues that aren't on the board under `Not on the board:`. Put them all on it as Todo with one `move`, such as `board.py move 31 40 41 Todo`. Leave the issues already on the board where they are.
 
-## 6. Report
+## 6. Offer to set up merging
+
+Skip this in a repo that isn't the user's. Run `board.py merging`. It says how the repo merges and, under `To change:`, what each change would do:
+
+- `auto-merge` turns on auto-merge, and requires the checks CI ran on each of the repo's last 5 merged pull requests on its default branch, with a ruleset named CI must pass that repo admins can bypass in an emergency. `gh pr merge --auto` then merges a pull request once CI passes, even after the session that asked has ended. Without required checks it merges at once, before CI has run. It leaves out a workflow that skips some pull requests, and checks the repo already requires by a ruleset or branch protection of its own.
+- `squash` allows only squash merges, with the pull request's title and description as the commit message.
+
+If it says `Nothing to change.`, go on to the report. Otherwise ask the user with a question dialog that lets them pick several, one option for each change it lists, saying in a sentence what each does. Run `board.py merging` with the ones they picked, such as `board.py merging auto-merge squash`, and none if they picked none. When it says the default branch requires no checks yet, as in a repo whose CI is newer than its last 5 merged pull requests, say to run `/github-tracking:init` again once CI has run on 5 of them. When it lists checks required but not on the latest merged pull request, say that every pull request waits for them until `auto-merge` replaces them.
+
+## 7. Report
 
 Say what you added and what was already there, with the board's URL from `show`. Name each issue you put on the board by its number and title, as `show` listed it under `Not on the board:`, so the user knows what it is without opening it.

@@ -6,7 +6,8 @@ repo needs to keep a project's ids in its CLAUDE.md. Commands: show where the bo
 issue onto the board, move issues and PRs to a status (adding them to the board first), make
 issues sub-issues of another, set an issue's or PR's priority, post a status update, give the
 board its In Review status and its views, list the repo's milestones, put issues and PRs in one,
-make one, and close one whose issues and PRs are closed. Stdlib only, so any python3 runs it.
+make one, close one whose issues and PRs are closed, and show and set up how the repo merges.
+Stdlib only, so any python3 runs it.
 """
 
 from __future__ import annotations
