@@ -62,7 +62,13 @@ class Rules(unittest.TestCase):
         skill = (PLUGIN / "skills" / "track" / "SKILL.md").read_text()
         line = re.search(r"^allowed-tools: (.*)$", skill, re.MULTILINE)[1]
         written = re.findall(r"Bash\([^)]*\)", line)
-        self.assertEqual(", ".join(written), line.strip())
+        # Its other rules only load the plugin's command skills, which runs nothing.
+        others = [r for r in line.strip().split(", ") if not r.startswith("Bash(")]
+        self.assertEqual(", ".join(written + others), line.strip())
+        for rule in others:
+            self.assertRegex(
+                rule, r"^Skill\(github-tracking:(show|start|file|update)\)$"
+            )
         self.assertEqual(
             [f"Bash({p.replace(ROOT, '$' + '{CLAUDE_PLUGIN_ROOT}')} *)" for p in RULES],
             written,

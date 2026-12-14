@@ -1,8 +1,8 @@
 ---
 name: track
-description: Use in a repo with a GitHub remote, or a folder of such repos, before you start a change and before you open or finish an issue or PR. Load it on its own before your first gh command for these, since the plugin's hook denies gh issue commands until it is loaded. Says which work gets an issue and how to write one, how the repo's issues, milestones and GitHub Projects board work, and how its script files issues onto the board, moves items, sets their priority and milestone, and makes milestones and sub-issues, so the board stays true as you work. The show skill says where a project stands, start and file start and file issues, and update posts the board's status update. When the repo has no board, it offers /github-tracking:init.
-argument-hint: "[show | file DESCRIPTION | start ISSUE | move ITEM... STATUS | priority ITEM PRIORITY | sub PARENT ISSUE... | update STATUS [FILE]]"
-allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *)
+description: Use in a repo with a GitHub remote, or a folder of such repos, before you start a change, before you file an issue for work you find, and before you open or finish a PR. Load it on its own before your first gh command for these, since the plugin's hook denies gh issue commands until it is loaded. Says which work gets an issue and how to write one, how the repo's issues, milestones and GitHub Projects board work, and how its script files issues onto the board, moves items, sets their priority and milestone, and makes milestones and sub-issues, so the board stays true as you work. When the user asks to start or file an issue, the start and file skills load it; the show skill says where a project stands, and update posts the board's status update. When the repo has no board, it offers /github-tracking:init.
+argument-hint: "[show | file DESCRIPTION | start ISSUE | move ITEM... STATUS | priority ITEM PRIORITY | sub PARENT ISSUE... | update [STATUS] [FILE]]"
+allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *), Skill(github-tracking:show), Skill(github-tracking:start), Skill(github-tracking:file), Skill(github-tracking:update)
 ---
 
 # Track work on GitHub
@@ -107,7 +107,7 @@ The board's newest status update is where the user reads what changed, so keep i
 
 ## Saying where things stand
 
-Before you say where a project stands, load the show skill (`github-tracking:show`): it says what `board.py show` prints and how to fix each item it marks as out of step, such as a closed issue that isn't at Done.
+Before you say where a project stands, or fix what `board.py show` marks as out of step, load the show skill (`github-tracking:show`): it says what `show` prints and how to fix each item it marks, such as a closed issue that isn't at Done.
 
 When you name an issue or PR to the user, in a reply or a status update, give its title with its number, as `show` does: `#263 bug-hunt: ask before a gh pr view …`, or in a sentence `merged #274 (github-tracking: put issues in milestones with board.py), which closed #270 (…)`. A number alone doesn't say what the item is, so the user would have to open it to know. That goes for an item you only mention in passing too, such as one the latest status update names: when you don't have its title, get it with `gh issue view N --json title` or `gh pr view N --json title` before you reply. `show`, and `gh pr list` and `gh issue list` with `--json number,title`, give titles too.
 

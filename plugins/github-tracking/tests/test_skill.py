@@ -30,7 +30,7 @@ GH_READS = {
     "show": {"gh issue view", "gh issue list", "gh pr view", "gh pr list"},
     "start": {"gh issue view"},
     "file": set(),
-    "update": {"gh issue list", "gh pr list"},
+    "update": {"gh issue list", "gh pr list", "gh pr view"},
     "init": {"gh repo view"},
 }
 INIT_REPO_VIEW = "gh repo view --json nameWithOwner --jq .nameWithOwner"
@@ -225,7 +225,11 @@ class CommandSkillsTest(unittest.TestCase):
     ):
         # The hook approves track's allowed-tools in a later turn once any skill in approve.LOADS
         # is loaded, so each must pre-approve no more than track does.
-        track = skill("track")[0]["allowed-tools"]
+        bash = [
+            r
+            for r in skill("track")[0]["allowed-tools"].split(", ")
+            if r.startswith("Bash(")
+        ]
         # Each may also load track without a prompt, as start, file and update load it first,
         # and show does before a gh issue command. Loading a skill runs nothing.
         self.assertEqual(sorted(approve.LOADS), sorted(["track", *COMMAND_SKILLS]))
@@ -233,7 +237,8 @@ class CommandSkillsTest(unittest.TestCase):
             with self.subTest(name):
                 front, body = skill(name)
                 self.assertEqual(
-                    front["allowed-tools"], track + ", Skill(github-tracking:track)"
+                    front["allowed-tools"].split(", "),
+                    [*bash, "Skill(github-tracking:track)"],
                 )
                 self.assertTrue(front["argument-hint"])
                 self.assertEqual(body.count("$ARGUMENTS"), 1)
@@ -245,6 +250,11 @@ class CommandSkillsTest(unittest.TestCase):
         for name in COMMAND_SKILLS:
             with self.subTest(name):
                 self.assertIn(f"`github-tracking:{name}`", row)
+                # It loads the skill in its own turn, so it pre-approves that, or a user's
+                # /github-tracking:track show stops at a prompt to load show (review of #280).
+                self.assertIn(
+                    f"Skill(github-tracking:{name})", skill("track")[0]["allowed-tools"]
+                )
                 self.assertTrue((PLUGIN / "skills" / name / "SKILL.md").is_file())
 
     def test_each_loads_track_first(self):
@@ -267,16 +277,18 @@ class TrackTest(unittest.TestCase):
     def operations(self):
         return re.findall(r"(?:\[|\| )([a-z]+)", self.front["argument-hint"])
 
-    def test_it_pre_approves_board_py_only(self):
+    def test_it_pre_approves_board_py_and_loading_its_command_skills_only(self):
         # Claude loads track before every change, so approving gh issue create or gh label create
         # here would let it file issues and make labels in any repo. board.py file checks first
         # that the repo is the user's, and refuses one that isn't, even with --not-mine. Its gh
-        # reads go by the plugin's hook, which checks their arguments (#259).
+        # reads go by the plugin's hook, which checks their arguments (#259). Loading show,
+        # start, file or update, which /github-tracking:track hands those words to, runs nothing.
         self.assertEqual(
             self.front["allowed-tools"].split(", "),
             [
                 "Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *)",
                 "Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *)",
+                *(f"Skill(github-tracking:{name})" for name in COMMAND_SKILLS),
             ],
         )
 
@@ -413,6 +425,14 @@ class TrackTest(unittest.TestCase):
 class UpdateTest(unittest.TestCase):
     def setUp(self):
         self.front, self.body = skill("update")
+
+    def test_it_says_what_to_do_with_an_issue_marked_pr_merged(self):
+        # update runs show after a merge, and Claude may have loaded only track and update, so
+        # the rule for this mark can't live only in the show skill (review of #280).
+        flat = " ".join(self.body.split())
+        self.assertIn("`(PR #41 merged)`", flat)
+        self.assertIn("`gh pr view 41 --json baseRefName`", flat)
+        self.assertIn("close the issue with `gh issue close N`", flat)
 
     def test_update_lists_every_pr_merged_since_the_latest_update(self):
         # gh pr list stops at 30 unless given --limit, and GitHub's search at 1000 whatever the
