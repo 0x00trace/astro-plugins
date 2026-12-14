@@ -17,7 +17,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show                    # where t
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py views                   # give the board a Priority field, an In Review status and its views
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 31 40 Todo         # issues or PRs, by number, OWNER/NAME#N or URL
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py merging                 # how the repo merges, and what auto-merge and squash would change
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py merging auto-merge squash   # make those changes
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/merging.py auto-merge squash      # make those changes; not pre-approved, so the user sees it first
 ```
 
 If gh says it lacks the `project` scope, ask the user to run `! gh auth refresh -s project`.
@@ -60,10 +60,10 @@ Also ask the user to set the board's Pull request linked to issue workflow to mo
 
 Skip this in a repo that isn't the user's. Run `board.py merging`. It says how the repo merges and, under `To change:`, what each change would do:
 
-- `auto-merge` turns on auto-merge, and requires the checks CI ran on each of the repo's last 5 merged pull requests on its default branch, with a ruleset named CI must pass that repo admins can bypass in an emergency. `gh pr merge --auto` then merges a pull request once CI passes, even after the session that asked has ended. Without required checks it merges at once, before CI has run. It leaves out a workflow that skips some pull requests, and checks the repo already requires by a ruleset or branch protection of its own.
+- `auto-merge` turns on auto-merge, and requires the checks CI ran on each of the repo's last 5 merged pull requests on its default branch, with a ruleset named CI must pass that repo admins can bypass in an emergency. `gh pr merge --auto` then merges a pull request once CI passes, even after the session that asked has ended. Without required checks it merges at once, before CI has run. It leaves out a workflow that skips some pull requests. When the repo already requires checks by a ruleset or branch protection of its own, it adds no ruleset and leaves those as they are.
 - `squash` allows only squash merges, with the pull request's title and description as the commit message.
 
-If it says `Nothing to change.`, go on to the report. Otherwise ask the user with a question dialog that lets them pick several, one option for each change it lists, saying in a sentence what each does. Run `board.py merging` with the ones they picked, such as `board.py merging auto-merge squash`, and none if they picked none. When it says the default branch requires no checks yet, as in a repo whose CI is newer than its last 5 merged pull requests, say to run `/github-tracking:init` again once CI has run on 5 of them. When it lists checks required but not on the latest merged pull request, say that every pull request waits for them until `auto-merge` replaces them.
+If it says `Nothing to change.`, go on to the report. Otherwise ask the user with a question dialog that lets them pick several, one option for each change it lists, saying in a sentence what each does. Run `merging.py` with the ones they picked, such as `merging.py auto-merge squash`, and nothing if they picked none. These are an admin's settings, so `merging.py` isn't pre-approved as `board.py` is: Claude Code asks the user before it runs, in a permission mode that asks. When it says the default branch requires no checks yet, as in a repo whose CI is newer than its last 5 merged pull requests, say to run `/github-tracking:init` again once CI has run on 5 of them. When it lists checks required but not on the latest merged pull request, say that every pull request waits for them: `merging.py auto-merge` replaces those its own ruleset requires, and the user changes those the repo's own rules require in its settings.
 
 ## 7. Report
 
