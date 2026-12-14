@@ -144,7 +144,8 @@ jobs:
   ci-passed:
     name: CI passed
     # main requires only this check, so renaming, adding or splitting a job never leaves pull
-    # requests waiting on a check that no longer runs. Add every new job to needs.
+    # requests waiting on a check that no longer runs. Add every new job to needs:
+    # .github/scripts/check_ci_gate.py fails the Python job when one is missing.
     if: ${{ always() }}
     needs: [python, plugins, ruff]
     runs-on: ubuntu-latest
