@@ -3685,6 +3685,9 @@ class MergeGh:
         some=(),
         unsure=False,
         upgrade=False,
+        bare=(),
+        forbidden=None,
+        org_rulesets=(),
     ):
         # checks: each check's name and conclusion on every pull request, from .github/workflows/ci.yml,
         # or with a third item, the workflow it's from. some: checks on the latest pull request only.
@@ -3723,6 +3726,11 @@ class MergeGh:
         self.permission = permission
         self.unsure = unsure
         self.upgrade = upgrade
+        # bare: the head commits with no checks at all, as a pull request merged by an admin's
+        # bypass before CI ran. forbidden: another 403 the rules reads answer with.
+        self.bare = set(bare)
+        self.forbidden = forbidden
+        self.org_rulesets = [dict(r) for r in org_rulesets]
         self.changes = []
 
     def __call__(self, *args, input=None, once=False):
@@ -3758,10 +3766,10 @@ class MergeGh:
             return json.dumps({})
         paginate = "--paginate" in args
         path, _, query = args[-1].partition("?")
-        if self.upgrade and (
+        if (self.upgrade or self.forbidden) and (
             "/rulesets" in path or "/protection" in path or "/rules/" in path
         ):
-            raise board.Fail(UPGRADE)
+            raise board.Fail(self.forbidden or UPGRADE)
         answer = self.read(path, query)
         # GitHub gives at most a page of a list: 100 of a check run list asked for 100, and 30
         # rules of a branch. gh api --paginate --slurp gives every page, in a list.
@@ -3803,6 +3811,8 @@ class MergeGh:
             }
         if path.endswith("/check-runs"):
             sha = path.split("/")[-2]
+            if sha in self.bare:
+                return {"check_runs": []}
             checks = self.checks + (self.some if sha == "S0" else [])
             runs = [
                 {
@@ -3841,13 +3851,21 @@ class MergeGh:
                 raise board.Fail("gh: Not Found (HTTP 404)")
             return {"content": base64.b64encode(self.workflows[name].encode()).decode()}
         if path == "repos/o/r/rulesets":
-            return [{"id": r["id"], "name": r["name"]} for r in self.rulesets]
+            # GitHub lists the rulesets of the repo's organization too, unless asked not to.
+            parents = [] if "includes_parents=false" in query else self.org_rulesets
+            return [
+                {"id": r["id"], "name": r["name"], "source_type": s}
+                for r, s in [(r, "Repository") for r in self.rulesets]
+                + [(r, "Organization") for r in parents]
+            ]
         if path.startswith("repos/o/r/rulesets/"):
             return next(r for r in self.rulesets if path.endswith(f"/{r['id']}"))
         if path == "repos/o/r/rules/branches/main":
+            # Only an active ruleset's rules apply to the branch.
             return [
                 {**rule, "ruleset_id": r["id"]}
                 for r in self.rulesets
+                if r.get("enforcement", "active") == "active"
                 for rule in r["rules"]
             ]
         if path.endswith("/protection/required_status_checks"):
@@ -4161,6 +4179,62 @@ class MergingReviewFindings(MergingTest):
         self.assertNotIn("Auto-merge: off", out)
         self.assertEqual(code, 1)
         self.assertIn("only in your own repos", err)
+
+
+class MergingSecondReview(MergingTest):
+    """What the second review of board.py merging found, each shown failing before its fix."""
+
+    def test_a_pull_request_merged_with_no_ci_doesn_t_empty_the_ruleset(self):
+        # The latest merged pull request went in by an admin's bypass before CI ran.
+        self.use(
+            MergeGh(
+                settings={"allow_auto_merge": True},
+                rulesets=[ours(["pytest (a)", "ruff"])],
+                bare=["S0"],
+            )
+        )
+        _, out, _ = self.run_main("merging")
+        self.assertNotIn("require nothing", out)
+        self.run_merging("auto-merge")
+        self.assertEqual(self.fake.changes, [])
+
+    def test_a_403_that_isn_t_about_the_plan_is_an_error(self):
+        self.use(
+            MergeGh(
+                forbidden="gh: Resource not accessible by personal access token (HTTP 403)"
+            )
+        )
+        code, out, err = self.run_main("merging")
+        self.assertNotIn("GitHub Pro", out)
+        self.assertEqual(code, 1)
+        self.assertIn("Resource not accessible by personal access token", err)
+
+    def test_a_ruleset_that_isn_t_enforced_requires_nothing_and_auto_merge_turns_it_on(
+        self,
+    ):
+        self.use(
+            MergeGh(
+                settings={"allow_auto_merge": True},
+                rulesets=[ours(["pytest (a)", "ruff"]) | {"enforcement": "disabled"}],
+            )
+        )
+        _, out, _ = self.run_main("merging")
+        self.assertNotIn(
+            "main requires pytest (a), ruff, by the ruleset CI must pass", out
+        )
+        self.assertIn("disabled", out)
+        self.assertIn("merging.py auto-merge:", out)
+        code, _, err = self.run_merging("auto-merge")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.fake.rulesets[0]["enforcement"], "active")
+
+    def test_an_organization_ruleset_of_the_same_name_isn_t_taken_for_the_repo_s(self):
+        self.use(
+            MergeGh(org_rulesets=[{"id": 55, "name": "CI must pass", "rules": []}])
+        )
+        code, out, err = self.run_main("merging")
+        self.assertEqual(code, 0, err)
+        self.assertIn("with a ruleset named CI must pass", out)
 
 
 if __name__ == "__main__":

@@ -1639,7 +1639,11 @@ def no_rules(call):
     try:
         return call()
     except Fail as problem:
-        if "HTTP 403" in str(problem):
+        said = str(problem)
+        # Another 403, such as a token without the Administration permission, is an error.
+        if "HTTP 403" in said and re.search(
+            r"Upgrade to GitHub Pro|make this repository public", said
+        ):
             return None
         raise
 
@@ -1695,13 +1699,26 @@ def plan_merging(repo: str) -> dict:
         "ours": None,
         "required": {},
         "stale": {},
+        "ran_ci": bool(latest),
+        "reported": set(),
     }
-    rulesets = no_rules(lambda: rest(f"repos/{repo}/rulesets?per_page=100"))
+    # Only the repo's own rulesets: an organization's can have the same name.
+    rulesets = no_rules(
+        lambda: rest(f"repos/{repo}/rulesets?per_page=100&includes_parents=false")
+    )
     rules = no_rules(lambda: rest_pages(f"repos/{repo}/rules/branches/{where}"))
     if rulesets is None or rules is None:
         plan["rules"] = False
         return plan
-    ours = next((r for r in rulesets if r["name"] == RULESET), None)
+    ours = next(
+        (
+            r
+            for r in rulesets
+            if r["name"] == RULESET
+            and r.get("source_type", "Repository") == "Repository"
+        ),
+        None,
+    )
     if ours:
         ours = rest(f"repos/{repo}/rulesets/{ours['id']}")
     # The checks the default branch requires, by our ruleset or by the repo's own rules.
@@ -1725,14 +1742,37 @@ def plan_merging(repo: str) -> dict:
     plan["ours"], plan["required"] = ours, required
     # Checks required that the latest merged pull request didn't report, as after a job is
     # renamed: every pull request waits for them.
+    # A pull request merged before CI ran, as by an admin's bypass, says nothing about it.
+    plan["ran_ci"] = bool(latest)
+    plan["reported"] = seen[0][1] if seen else set()
     plan["stale"] = {
-        n: s for n, s in sorted(required.items()) if seen and n not in seen[0][1]
+        n: s
+        for n, s in sorted(required.items())
+        if latest and n not in plan["reported"]
     }
     return plan
 
 
 def squash_only(settings: dict) -> bool:
     return all(settings.get(k) == v for k, v in SQUASH_ONLY.items())
+
+
+def active(ruleset: dict) -> bool:
+    return ruleset.get("enforcement", "active") == "active"
+
+
+def ours_target(p: dict) -> list[str]:
+    """The checks CI must pass should require: those CI ran on each of the last merged pull
+    requests, and those it requires now unless something shows CI no longer runs them on every
+    pull request: their workflow skips some, or is gone, or the latest merged pull request ran CI
+    without them, as after a job is renamed."""
+    filtered = {n for n, _ in p["filtered"]}
+    keep = [
+        n
+        for n in required_of(p["ours"])
+        if n not in filtered and not (p["ran_ci"] and n not in p["reported"])
+    ]
+    return sorted(set(p["every"]) | set(keep))
 
 
 def theirs_required(p: dict) -> list[str]:
@@ -1747,11 +1787,13 @@ def auto_merge_changes(p: dict) -> list[str]:
     if not p["settings"].get("allow_auto_merge"):
         out.append("turn on auto-merge")
     if p["ours"]:
-        had = sorted(required_of(p["ours"]))
-        if set(had) != set(p["every"]):
+        had, target = sorted(required_of(p["ours"])), ours_target(p)
+        if not active(p["ours"]):
+            out.append(f"turn the ruleset {RULESET} on")
+        if set(had) != set(target):
             out.append(
                 f"have the ruleset {RULESET} require "
-                + (", ".join(p["every"]) or "nothing")
+                + (", ".join(target) or "nothing")
                 + " instead of "
                 + (", ".join(had) or "nothing")
             )
@@ -1778,18 +1820,23 @@ def describe_merging(p: dict) -> str:
             f"  Branch rules need GitHub Pro, Team or Enterprise, or a public repo, so {branch} "
             "can't require checks here, and gh pr merge --auto merges at once"
         )
-    elif p["required"]:
-        if p["ours"] and required_of(p["ours"]):
+    else:
+        ours_now = sorted(n for n, s in p["required"].items() if s == "ours")
+        if p["ours"] and not active(p["ours"]):
             lines.append(
-                f"  {branch} requires {', '.join(sorted(required_of(p['ours'])))}, by the "
-                f"ruleset {RULESET}"
+                f"  The ruleset {RULESET} is {p['ours'].get('enforcement')}, so it requires "
+                "nothing"
+            )
+        if ours_now:
+            lines.append(
+                f"  {branch} requires {', '.join(ours_now)}, by the ruleset {RULESET}"
             )
         if theirs_required(p):
             lines.append(
                 f"  {branch} requires {', '.join(theirs_required(p))}, by the repo's own branch "
                 "protection or ruleset, which board.py leaves as they are"
             )
-    else:
+    if p["rules"] and not p["required"]:
         lines.append(
             f"  {branch} requires no checks, so gh pr merge --auto merges at once"
         )
@@ -1809,6 +1856,12 @@ def describe_merging(p: dict) -> str:
     else:
         lines.append(
             f"  No merged pull requests into {branch}, so no CI checks to require yet"
+        )
+    if p["merged"] and not p["ran_ci"]:
+        lines.append(
+            f"  #{p['merged'][0]['number']}, the latest merged pull request, has no CI checks, as "
+            f"when one merges before CI runs, so merging.py leaves the checks {RULESET} "
+            "requires as they are"
         )
     latest = f"#{p['merged'][0]['number']}" if p["merged"] else ""
     ours_stale = [n for n, s in p["stale"].items() if s == "ours"]
@@ -1880,15 +1933,20 @@ def apply_ruleset(p: dict, said: list[str]) -> None:
     runs on every pull request."""
     repo, branch, every = p["repo"], p["branch"], p["every"]
     if p["ours"]:
-        if set(required_of(p["ours"])) == set(every):
-            said.append(f"{branch} already requires {', '.join(every) or 'nothing'}")
+        target = ours_target(p)
+        if set(required_of(p["ours"])) == set(target) and active(p["ours"]):
+            said.append(f"{branch} already requires {', '.join(target) or 'nothing'}")
             return
         rules = [r for r in p["ours"]["rules"] if r["type"] != "required_status_checks"]
-        if every:
-            rules.append(required_rule(every))
-        rest(f"repos/{repo}/rulesets/{p['ours']['id']}", {"rules": rules}, "PUT")
-        if every:
-            said.append(f"{branch} requires {', '.join(every)} now, by {RULESET}")
+        if target:
+            rules.append(required_rule(target))
+        rest(
+            f"repos/{repo}/rulesets/{p['ours']['id']}",
+            {"rules": rules, "enforcement": "active"},
+            "PUT",
+        )
+        if target:
+            said.append(f"{branch} requires {', '.join(target)} now, by {RULESET}")
         else:
             said.append(
                 f"The ruleset {RULESET} requires nothing now, as no CI check ran on each of "
