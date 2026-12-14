@@ -3688,6 +3688,7 @@ class MergeGh:
         bare=(),
         forbidden=None,
         org_rulesets=(),
+        old_gh=False,
     ):
         # checks: each check's name and conclusion on every pull request, from .github/workflows/ci.yml,
         # or with a third item, the workflow it's from. some: checks on the latest pull request only.
@@ -3731,6 +3732,7 @@ class MergeGh:
         self.bare = set(bare)
         self.forbidden = forbidden
         self.org_rulesets = [dict(r) for r in org_rulesets]
+        self.old_gh = old_gh
         self.changes = []
 
     def __call__(self, *args, input=None, once=False):
@@ -3764,24 +3766,25 @@ class MergeGh:
                 ruleset = next(r for r in self.rulesets if path.endswith(f"/{r['id']}"))
                 ruleset.update(body)
             return json.dumps({})
-        paginate = "--paginate" in args
+        if self.old_gh and "--slurp" in args:
+            # gh before 2.48, such as Ubuntu 24.04's 2.45, has no --slurp.
+            raise board.Fail("unknown flag: --slurp")
         path, _, query = args[-1].partition("?")
+        params = dict(urllib.parse.parse_qsl(query))
         if (self.upgrade or self.forbidden) and (
             "/rulesets" in path or "/protection" in path or "/rules/" in path
         ):
             raise board.Fail(self.forbidden or UPGRADE)
         answer = self.read(path, query)
-        # GitHub gives at most a page of a list: 100 of a check run list asked for 100, and 30
-        # rules of a branch. gh api --paginate --slurp gives every page, in a list.
+        # GitHub gives a page of a list at a time: per_page items, or 30, from the page asked for.
         listed, key = (answer, None) if isinstance(answer, list) else (None, None)
         if isinstance(answer, dict) and "check_runs" in answer:
             listed, key = answer["check_runs"], "check_runs"
         if listed is None or path.startswith("repos/o/r/rulesets"):
-            return json.dumps([answer] if paginate else answer)
-        size = 30 if "/rules/" in path else 100
-        pages = [listed[i : i + size] for i in range(0, len(listed), size)] or [[]]
-        pages = [{key: p} if key else p for p in pages]
-        return json.dumps(pages if paginate else pages[0])
+            return json.dumps(answer)
+        size, number = int(params.get("per_page", 30)), int(params.get("page", 1))
+        page = listed[(number - 1) * size : number * size]
+        return json.dumps({key: page} if key else page)
 
     def read(self, path, query):
         if path == "repos/o/r":
@@ -3971,8 +3974,8 @@ class Merging(MergingTest):
         self.assertEqual(code, 0, err)
         self.assertEqual(
             out,
-            "Turned on auto-merge in o/r\nmain requires CI passed now, by the ruleset CI must "
-            "pass, which repo admins can bypass\n",
+            "main requires CI passed now, by the ruleset CI must pass, which repo admins can "
+            "bypass\nTurned on auto-merge in o/r\n",
         )
         (made,) = self.fake.rulesets_made()
         self.assertEqual(made["conditions"]["ref_name"]["include"], ["~DEFAULT_BRANCH"])
@@ -4113,9 +4116,26 @@ class Merging(MergingTest):
     def test_after_a_gateway_error_making_the_ruleset_says_to_run_it_again(self):
         self.use(MergeGh(unsure=True))
         code, out, err = self.run_merging("auto-merge")
-        self.assertEqual(code, 1)
-        self.assertIn("Turned on auto-merge in o/r", out)
+        self.assertEqual((code, out), (1, ""))
         self.assertIn("Run merging.py auto-merge again", err)
+
+    def test_runs_on_a_gh_without_slurp(self):
+        self.use(MergeGh(old_gh=True))
+        code, out, err = self.run_main("merging")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Gate: CI passed", out)
+
+    def test_leaves_auto_merge_off_when_the_ruleset_can_t_be_made(self):
+        # With auto-merge on and no checks required, gh pr merge --auto merges at once.
+        self.use(MergeGh(unsure=True))
+        code, out, err = self.run_merging("auto-merge")
+        self.assertEqual(code, 1)
+        self.assertIn("Run merging.py auto-merge again", err)
+        self.assertNotIn("Turned on auto-merge", out)
+        self.assertFalse(self.fake.settings.get("allow_auto_merge"))
+        self.assertNotIn(
+            ("PATCH", "repos/o/r", {"allow_auto_merge": True}), self.fake.changes
+        )
 
     def test_a_private_repo_on_a_free_plan_says_rules_need_a_paid_plan(self):
         self.use(MergeGh(upgrade=True))

@@ -1527,9 +1527,22 @@ def rest(path: str, body: dict | None = None, method: str = "GET", once: bool = 
 
 
 def rest_pages(path: str) -> list:
-    """Every page of a REST list, read with gh api --paginate: a list's items, or each page's
-    object when the list is a key of it, as check runs are."""
-    return json.loads(gh("api", "--paginate", "--slurp", path) or "[]")
+    """Every page of a REST list: a list's items, or each page's object when the list is a key
+    of it, as check runs are. It asks for each page itself, as gh api --paginate gives pages of
+    objects as one JSON after another, and --slurp needs gh 2.48 or later."""
+    size = int(dict(urllib.parse.parse_qsl(path.partition("?")[2])).get("per_page", 30))
+    pages = []
+    for number in range(1, 101):
+        page = rest(f"{path}{'&' if '?' in path else '?'}page={number}")
+        pages.append(page)
+        items = (
+            page
+            if isinstance(page, list)
+            else next((v for v in page.values() if isinstance(v, list)), [])
+        )
+        if len(items) < size:
+            break
+    return pages
 
 
 def unless_missing(call):
@@ -1878,12 +1891,14 @@ def merging(repo: str, changes: list[str], said: list[str]) -> str:
                 "Nothing changed for auto-merge"
             )
         else:
+            # The ruleset first: with auto-merge on and no checks required, gh pr merge --auto
+            # merges at once, so a ruleset that fails leaves auto-merge as it was.
+            apply_ruleset(p, said)
             if p["settings"].get("allow_auto_merge"):
                 said.append(f"Auto-merge was already on in {repo}")
             else:
                 rest(f"repos/{repo}", {"allow_auto_merge": True}, "PATCH")
                 said.append(f"Turned on auto-merge in {repo}")
-            apply_ruleset(p, said)
     out = "\n".join(said)
     said.clear()
     return out
