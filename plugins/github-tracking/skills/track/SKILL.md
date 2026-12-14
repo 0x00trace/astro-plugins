@@ -21,7 +21,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 31 40 Todo         # several
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py priority 12 P1         # its priority; a board with no Priority field gets one with P0, P1 and P2
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13         # 11, 12 and 13 become sub-issues of 10
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track --body 'BODY'    # a status update with that body
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py milestones   # the repo's open milestones and the closed ones, last closed first, with their due dates and descriptions
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py milestones   # the repo's open milestones and the closed ones, last closed first, with their due dates and, in the user's own repos, their descriptions
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py milestone 12 13 'v1.2.0'   # put issues or PRs in an open milestone, by its title; file takes --milestone 'v1.2.0'
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py new-milestone 'v1.2.0' --description 'TEXT' --due 2027-01-31   # make a milestone; leave --due out when no date is set
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py close-milestone 'v1'    # close an open milestone by its title, once its issues and PRs are all closed
@@ -39,7 +39,7 @@ Run `show` first in a repo, before you act on the rules below: its first line sa
 
 - Follow the repo's own process for issues, labels, PRs and its board: its CONTRIBUTING, CLAUDE.md, issue forms and the way its maintainers use the board. The rules for issues below are the user's, for their own repos.
 - Change nothing on GitHub that the user didn't ask for: file no issue, make no label, move nothing on the board, and don't offer `/github-tracking:init`. How the board is set up, such as workflows that are off, is its maintainers' choice.
-- When the user asks for a change there, make only that change, by the repo's process. `/github-tracking:track file` files the issue by the repo's issue forms with `gh issue create`, and leaves putting it on the board to the maintainers, unless the user asks for that too. Add `--not-mine` to a `board.py` command the user asked for: without it, `move`, `priority`, `sub`, `milestone`, `views` and `close-milestone` refuse a repo that isn't the user's. `file`, `update` and `new-milestone` refuse one even with it, as they post text: the issue goes by `gh issue create`, the user posts a status update there on the board's page, and the repo's maintainers make its milestones.
+- When the user asks for a change there, make only that change, by the repo's process. `/github-tracking:track file` files the issue by the repo's issue forms with `gh issue create`, and leaves putting it on the board to the maintainers, unless the user asks for that too. Add `--not-mine` to a `board.py` command the user asked for: without it, `move`, `priority`, `sub`, `milestone`, `views` and `close-milestone` refuse a repo that isn't the user's. `file`, `update` and `new-milestone` refuse one even with it, as they post text: the issue goes by `gh issue create`, the user posts a status update there on the board's page, and the repo's maintainers make its milestones. `milestones` lists such a repo's milestones by title, as `show` does, without their descriptions: you make no milestone there to write like them.
 
 ## Run it with an argument
 

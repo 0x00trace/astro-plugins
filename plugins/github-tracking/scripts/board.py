@@ -1315,9 +1315,9 @@ DESCRIPTION_SHOWN = 300
 def milestones(repo: str, theirs: str | None = None) -> str:
     """The repo's milestones, the open ones and then the closed ones, last closed first, each
     with its due date and description, so a new one can be made the way they are. theirs, from
-    not_mine: the repo isn't the user's, so its descriptions are left out. They're free text
-    its maintainers wrote, which a pre-approved command would hand Claude with no prompt, and
-    new-milestone makes none there to write like them."""
+    not_mine: the repo isn't the user's, so its descriptions are left out. new-milestone makes
+    none there to write like them, so they'd only hand Claude long text its maintainers wrote,
+    with no prompt. Titles stay, as show gives them: milestone takes one by its title."""
     found = milestones_of(repo, "all")
     lines = []
     for state in ("open", "closed"):
