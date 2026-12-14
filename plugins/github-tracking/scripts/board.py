@@ -673,14 +673,8 @@ def parent_of(issue: str) -> str | None:
 TASK = re.compile(
     r"(?:[ \t]*>)*[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+(?P<box>\[[ xX]\])(?=[ \t]|\r?$)"
 )
-# Any list item, or a line in a blockquote, which a setext underline can't follow.
-LISTED = re.compile(r"[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|\r?$))")
 # An ATX heading: its #s and its text, without any closing #s.
 HEADING = re.compile(r"[ \t]{0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t#]*\r?$")
-# A line of bold text alone, with or without a colon, which issues write as a heading too.
-BOLD = re.compile(r"[ \t]{0,3}(\*\*|__)(.+?)\1[ \t]*:?[ \t]*\r?")
-# The line under a setext heading: = under a level 1 one, - under a level 2 one.
-UNDERLINE = re.compile(r"[ \t]{0,3}(=+|-+)[ \t]*\r?")
 # A line that opens or closes fenced code, in any blockquote, and the rest of the line. A
 # backtick fence's info string has no backtick, so a line such as ```x``` text is inline code.
 FENCE = re.compile(r"(?:[ \t]*>)*[ \t]*(`{3,}|~{3,})(.*)")
@@ -691,37 +685,31 @@ CRITERIA = "acceptance criteria"
 SHOWN_BOX = re.compile(r'<input\b[^>]*\bclass="task-list-item-checkbox"[^>]*>')
 
 
-def heading(lines: list[str], at: int) -> tuple[int, str] | None:
-    """The level and text of the heading at lines[at]: an ATX heading, a setext heading, or a
-    line of bold text alone, which issues write as a heading too, at a level below the others (7).
-    None for any other line."""
-    line = lines[at]
-    atx = HEADING.match(line)
-    if atx:
-        return len(atx[1]), atx[2] or ""
-    bold = BOLD.fullmatch(line)
-    if bold:
-        return 7, bold[2]
-    under = UNDERLINE.fullmatch(lines[at + 1]) if at + 1 < len(lines) else None
-    if (
-        under
-        and line.strip()
-        and not LISTED.match(line)
-        and not UNDERLINE.fullmatch(line)
-    ):
-        return (1 if under[1][0] == "=" else 2), line.strip()
-    return None
+def plain(text: str) -> str:
+    """A heading's or line's words, without emphasis, a closing colon or case."""
+    return re.sub(r"[*_`]+", "", text).strip().rstrip(":").strip().casefold()
 
 
-def checklist(body: str) -> tuple[list[tuple[int, int, bool, str]], bool, list[bool]]:
-    """An issue's checklist, whether it's under an Acceptance criteria heading, and whether each
-    box in the body is ticked, to check against the boxes GitHub shows. The checklist is the
-    task-list items under the first such heading, up to the next heading of its level or above, or
-    every task-list item in the body when it has none. Each item is (its line's index, the box's
-    index in that line, whether it's ticked, its text), with the body split at each newline. A box
-    in fenced code or an HTML comment is text, as GitHub shows it."""
+def checklist(body: str) -> tuple[list[tuple[int, int, bool, str]], str, list[bool]]:
+    """An issue's checklist, where it found it, and whether each box in the body is ticked, to
+    check against the boxes GitHub shows. The checklist is the task-list items under the first
+    Acceptance criteria heading, a # heading of any level, up to the next # heading of its level
+    or above ("criteria"), or every task-list item in the body when it names no acceptance
+    criteria ("body"). When it names them only in a line that isn't a # heading, such as
+    **Acceptance criteria**, there's none ("unclear"): a bold or underlined line can start the
+    next section or group the criteria, so where they end can't be told. Each item is (its line's
+    index, the box's index in that line, whether it's ticked, its text), with the body split at
+    each newline. A box in fenced code or an HTML comment is text, as GitHub shows it."""
     lines = body.split("\n")
-    items, boxes, section, ended, fence, comment = [], [], None, False, None, False
+    items, boxes, section, ended, named, fence, comment = (
+        [],
+        [],
+        None,
+        False,
+        False,
+        None,
+        False,
+    )
     for at, line in enumerate(lines):
         if comment:
             comment = "-->" not in line
@@ -744,15 +732,16 @@ def checklist(body: str) -> tuple[list[tuple[int, int, bool, str]], bool, list[b
         if COMMENT.match(line):
             comment = "-->" not in line[line.index("<!--") + 4 :]
             continue
-        title = heading(lines, at)
-        if title:
-            level, text = title
-            text = re.sub(r"[*_`]+", "", text).strip().rstrip(":").strip()
-            if section is None and text.casefold() == CRITERIA:
+        heading = HEADING.match(line)
+        if heading:
+            level = len(heading[1])
+            if section is None and plain(heading[2] or "") == CRITERIA:
                 section, items = level, []
             elif section is not None and level <= section:
                 ended = True
             continue
+        if plain(line.lstrip(" \t>")) == CRITERIA:
+            named = True
         task = TASK.match(line)
         if task:
             ticked = task["box"] != "[ ]"
@@ -760,7 +749,9 @@ def checklist(body: str) -> tuple[list[tuple[int, int, bool, str]], bool, list[b
             if not ended:
                 text = line[task.end() :].strip()
                 items.append((at, task.start("box"), ticked, text))
-    return items, section is not None, boxes
+    if section is not None:
+        return items, "criteria", boxes
+    return ([], "unclear", boxes) if named else (items, "body", boxes)
 
 
 def shown_boxes(html: str) -> list[bool]:
@@ -800,7 +791,8 @@ def tick(repo: str, ref: str, numbers: list[int] | None) -> str:
     if issue.get("pull_request"):
         raise Fail(f"{shown} is a pull request; tick takes an issue")
     body = issue.get("body") or ""
-    items, criteria, boxes = checklist(body)
+    items, kind, boxes = checklist(body)
+    criteria = kind == "criteria"
     # Markdown board.py reads otherwise than GitHub, such as indented code, would put a number on
     # another box than the one GitHub shows as that item.
     shows = shown_boxes(issue.get("body_html") or "")
@@ -809,6 +801,12 @@ def tick(repo: str, ref: str, numbers: list[int] | None) -> str:
             f"board.py reads {boxes_said(len(boxes), sum(boxes))} in {shown}'s body, where "
             f"GitHub shows {boxes_said(len(shows), sum(shows))}, so it can't tell which box is "
             "which. Nothing changed: tick them on GitHub"
+        )
+    if kind == "unclear":
+        raise Fail(
+            f"{shown} names its acceptance criteria in a line that isn't a # heading, so "
+            "board.py can't tell where they start and end. Nothing changed: make it a "
+            "### Acceptance criteria heading, or tick them on GitHub"
         )
     what = f"{shown}'s " + ("acceptance criteria" if criteria else "checklist")
     if not items:

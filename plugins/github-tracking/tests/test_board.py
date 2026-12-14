@@ -1272,35 +1272,60 @@ class Tick(BoardTest):
             ],
         )
 
-    def test_finds_the_criteria_under_a_bold_setext_or_colon_heading(self):
-        # Review of #269: under any of these, it took every box in the body as the checklist, so
-        # item 1 was a step in the Problem.
-        for body in (
-            "**Problem**\n- [ ] a step\n\n**Acceptance criteria**\n- [ ] one\n- [ ] two\n",
+    def test_finds_the_criteria_under_a_heading_of_any_level_with_or_without_a_colon(
+        self,
+    ):
+        # Review of #269: under ### Acceptance criteria: it took every box in the body as the
+        # checklist, so item 1 was a step in the Problem. A criterion's second line over a ---
+        # rule doesn't end them, as GitHub draws a rule there, not a heading.
+        for body, argv, ticked in (
             (
-                "**Problem**\n- [ ] a step\n\n**Acceptance criteria:**\n- [ ] one\n- [ ] two\n"
-                "\n**Notes**\n- [ ] later\n"
+                "### Problem\n\n- [ ] a step\n\n### Acceptance criteria:\n\n- [ ] one\n- [ ] two\n",
+                ["1"],
+                ["one"],
             ),
-            "### Problem\n\n- [ ] a step\n\n### Acceptance criteria:\n\n- [ ] one\n- [ ] two\n",
             (
-                "Problem\n-------\n\n- [ ] a step\n\nAcceptance criteria\n===================\n\n"
-                "- [ ] one\n- [ ] two\n"
+                "## Problem\n\n- [ ] a step\n\n## **Acceptance Criteria**\n\n- [ ] one\n- [ ] two\n",
+                ["1"],
+                ["one"],
+            ),
+            (
+                "### Acceptance criteria\n- [ ] one\nmore\n---\n- [ ] two\n",
+                ["2"],
+                ["two"],
             ),
         ):
             with self.subTest(body=body):
                 fake = self.use(FakeGh(bodies={12: body}))
-                code, out, err = self.run_main("tick", "12", "1")
+                code, out, err = self.run_main("tick", "12", *argv)
                 self.assertEqual(code, 0, err)
-                self.assertTrue(
-                    out.startswith(
-                        "Ticked item 1 of #12's acceptance criteria\n"
-                        "#12's acceptance criteria, 1 of 2 ticked:\n"
-                    ),
-                    out,
-                )
+                self.assertIn("#12's acceptance criteria, 1 of 2 ticked:\n", out)
+                expected = body
+                for name in ticked:
+                    expected = expected.replace(f"- [ ] {name}", f"- [x] {name}")
+                self.assertEqual(fake.edited, [(12, expected)])
+
+    def test_criteria_named_in_a_line_that_isn_t_a_heading_change_nothing(self):
+        # Under **Acceptance criteria** or one underlined, it can't tell where the criteria end:
+        # a bold line may start the next section or group the criteria (reviews of #269).
+        for body in (
+            "**Problem**\n- [ ] a step\n\n**Acceptance criteria**\n- [ ] one\n- [ ] two\n",
+            "**Acceptance criteria**\n- [ ] one\n**Note** see **this**\n- [ ] two\n",
+            "**Acceptance criteria:**\n\n**Backend**\n- [ ] a\n\n**Frontend**\n- [ ] b\n",
+            "Acceptance criteria\n===================\n\n- [ ] one\n- [ ] two\n",
+        ):
+            with self.subTest(body=body):
+                fake = self.use(FakeGh(bodies={12: body}))
+                code, out, err = self.run_main("tick", "12", "1")
+                self.assertEqual((code, out), (1, ""))
                 self.assertEqual(
-                    fake.edited, [(12, body.replace("- [ ] one", "- [x] one"))]
+                    err,
+                    "board.py: #12 names its acceptance criteria in a line that isn't a # "
+                    "heading, so board.py can't tell where they start and end. Nothing "
+                    "changed: make it a ### Acceptance criteria heading, or tick them on "
+                    "GitHub\n",
                 )
+                self.assertEqual(fake.edited, [])
 
     def test_a_box_in_an_html_comment_or_after_inline_code_counts_as_github_shows_it(
         self,
