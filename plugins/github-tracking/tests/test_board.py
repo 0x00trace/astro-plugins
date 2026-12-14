@@ -215,6 +215,31 @@ GATEWAY = "gh: HTTP 502: Bad Gateway (https://api.github.com/graphql)"
 TIMEOUT = "gh: HTTP 504: Gateway Timeout (https://api.github.com/graphql)"
 
 
+def render(body):
+    """The boxes GitHub shows in a body, ticked or not, for a body with no HTML, indented code or
+    other Markdown a test about what GitHub shows gives as FakeGh's rendered."""
+    boxes, fence = [], None
+    for line in (body or "").split("\n"):
+        opened = re.match(r"\s*(```|~~~)", line)
+        if opened and (fence is None or fence == opened[1]):
+            fence = None if fence else opened[1]
+            continue
+        task = re.match(r"(?:\s*>)*\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\](?:\s|$)", line)
+        if task and not fence:
+            boxes.append(task[1] != " ")
+    return boxes
+
+
+def box(ticked):
+    """A box as GitHub gives it in an issue's body_html."""
+    return (
+        '<li class="task-list-item"><input type="checkbox" id="" disabled="" '
+        'class="task-list-item-checkbox" aria-label="'
+        + ('Completed task" checked=""' if ticked else 'Incomplete task"')
+        + "> item</li>\n"
+    )
+
+
 class FakeGh:
     """Answers gh's calls the way GitHub would for one repo, o/r, and records them."""
 
@@ -247,6 +272,8 @@ class FakeGh:
         created="2026-10-01T00:00:00Z",
         in_milestones=None,
         bodies=None,
+        rendered=None,
+        keeps_body=False,
     ):
         """priority is the board's Priority field: None for none, its option names for a
         single select, or ("text", name) for a text field with that name."""
@@ -284,6 +311,11 @@ class FakeGh:
         # edited: each body sent, as (number, body), by PATCH.
         self.bodies = dict(bodies or {})
         self.edited = []
+        # rendered: the boxes GitHub shows in an issue's body, ticked or not, by its number, when
+        # they aren't those render finds. keeps_body: GitHub answers an edit with the body as it
+        # was and saves nothing, as for someone who can't edit the issue.
+        self.rendered = dict(rendered or {})
+        self.keeps_body = keeps_body
         self.parents = {}
         # Each board with its own Status field, which updateProjectV2Field changes.
         self.boards = [
@@ -370,14 +402,23 @@ class FakeGh:
             if "PATCH" in args:
                 body = json.loads(input)["body"]
                 self.edited.append((number, body))
-                self.bodies[number] = body
+                if not self.keeps_body:
+                    self.bodies[number] = body
             kind = self.contents.get(number, (None, None))[1]
             if number not in self.bodies and kind != "PullRequest":
                 raise board.Fail("gh: Not Found (HTTP 404)")
-            # The REST API gives a PR as an issue too, with its pull_request.
+            body = self.bodies.get(number)
+            boxes = self.rendered.get(number, render(body))
+            # The REST API gives a PR as an issue too, with its pull_request. Asked for the full
+            # media type, it gives the body as GitHub shows it too.
             return json.dumps(
-                {"number": number, "body": self.bodies.get(number)}
+                {"number": number, "body": body}
                 | ({"pull_request": {"url": "u"}} if kind == "PullRequest" else {})
+                | (
+                    {"body_html": "".join(box(ticked) for ticked in boxes)}
+                    if "Accept: application/vnd.github.full+json" in args
+                    else {}
+                )
             )
         if args[0] == "api" and "/labels" in args[1]:
             if "POST" not in args:
@@ -1221,10 +1262,106 @@ class Tick(BoardTest):
         self.assertEqual(
             fake.calls[-2:],
             [
-                ("api", "repos/o/r/issues/12"),
+                (
+                    "api",
+                    "-H",
+                    "Accept: application/vnd.github.full+json",
+                    "repos/o/r/issues/12",
+                ),
                 ("api", "-X", "PATCH", "repos/o/r/issues/12", "--input", "-"),
             ],
         )
+
+    def test_finds_the_criteria_under_a_bold_setext_or_colon_heading(self):
+        # Review of #269: under any of these, it took every box in the body as the checklist, so
+        # item 1 was a step in the Problem.
+        for body in (
+            "**Problem**\n- [ ] a step\n\n**Acceptance criteria**\n- [ ] one\n- [ ] two\n",
+            (
+                "**Problem**\n- [ ] a step\n\n**Acceptance criteria:**\n- [ ] one\n- [ ] two\n"
+                "\n**Notes**\n- [ ] later\n"
+            ),
+            "### Problem\n\n- [ ] a step\n\n### Acceptance criteria:\n\n- [ ] one\n- [ ] two\n",
+            (
+                "Problem\n-------\n\n- [ ] a step\n\nAcceptance criteria\n===================\n\n"
+                "- [ ] one\n- [ ] two\n"
+            ),
+        ):
+            with self.subTest(body=body):
+                fake = self.use(FakeGh(bodies={12: body}))
+                code, out, err = self.run_main("tick", "12", "1")
+                self.assertEqual(code, 0, err)
+                self.assertTrue(
+                    out.startswith(
+                        "Ticked item 1 of #12's acceptance criteria\n"
+                        "#12's acceptance criteria, 1 of 2 ticked:\n"
+                    ),
+                    out,
+                )
+                self.assertEqual(
+                    fake.edited, [(12, body.replace("- [ ] one", "- [x] one"))]
+                )
+
+    def test_a_box_in_an_html_comment_or_after_inline_code_counts_as_github_shows_it(
+        self,
+    ):
+        # Review of #269: a box in a comment, which issue templates use for examples, took item
+        # 1, and a line that starts with inline code opened a fence that hid the rest.
+        for body, argv, ticked in (
+            (
+                "### Acceptance criteria\n\n<!--\n- [ ] an example\n-->\n- [ ] one\n- [ ] two\n",
+                ["2"],
+                ["two"],
+            ),
+            (
+                "### Acceptance criteria\n\n<!-- - [ ] an example -->\n- [ ] one\n- [ ] two\n",
+                ["2"],
+                ["two"],
+            ),
+            (
+                "### Acceptance criteria\n\n- [ ] one\n```x``` inline\n- [ ] two\n- [ ] three\n",
+                ["2", "3"],
+                ["two", "three"],
+            ),
+        ):
+            with self.subTest(body=body):
+                shows = [False] * (3 if "three" in body else 2)
+                fake = self.use(FakeGh(bodies={12: body}, rendered={12: shows}))
+                code, _, err = self.run_main("tick", "12", *argv)
+                self.assertEqual(code, 0, err)
+                expected = body
+                for name in ticked:
+                    expected = expected.replace(f"- [ ] {name}", f"- [x] {name}")
+                self.assertEqual(fake.edited, [(12, expected)])
+
+    def test_a_body_whose_boxes_it_reads_unlike_github_changes_nothing(self):
+        # Any Markdown it reads otherwise than GitHub, such as indented code, could put a box's
+        # number on another box, so it ticks nothing unless it finds the boxes GitHub shows.
+        for body, shows in (
+            (
+                "### Acceptance criteria\n\nAs:\n\n    - [ ] in code\n\n- [ ] one\n",
+                [False],
+            ),
+            ("- [ ] one\n- [ ] two\n", [True, False]),
+        ):
+            with self.subTest(body=body):
+                fake = self.use(FakeGh(bodies={12: body}, rendered={12: shows}))
+                code, out, err = self.run_main("tick", "12", "1")
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(
+                    "so it can't tell which box is which. Nothing changed", err
+                )
+                self.assertIn(f"where GitHub shows {len(shows)}", err)
+                self.assertEqual(fake.edited, [])
+
+    def test_says_when_github_doesn_t_save_the_ticks(self):
+        # Review of #269: GitHub can answer an edit with the body as it was, as it does a milestone
+        # someone can't set, and tick said it had ticked them.
+        fake = self.use(FakeGh(bodies={12: self.CRITERIA}, keeps_body=True))
+        code, out, err = self.run_main("tick", "12", "1")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("GitHub didn't save the ticks", err)
+        self.assertEqual(len(fake.edited), 1)
 
     def test_refuses_a_number_the_checklist_lacks_and_changes_nothing(self):
         for argv, said in (
@@ -1304,7 +1441,10 @@ class Tick(BoardTest):
                     out.startswith("Ticked item 1 of x/y#12's acceptance criteria\n"),
                     out,
                 )
-                self.assertIn(("api", "repos/x/y/issues/12"), fake.calls)
+                self.assertIn(
+                    ("api", "-X", "PATCH", "repos/x/y/issues/12", "--input", "-"),
+                    fake.calls,
+                )
 
 
 class Update(BoardTest):

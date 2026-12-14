@@ -673,42 +673,106 @@ def parent_of(issue: str) -> str | None:
 TASK = re.compile(
     r"(?:[ \t]*>)*[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+(?P<box>\[[ xX]\])(?=[ \t]|\r?$)"
 )
+# Any list item, or a line in a blockquote, which a setext underline can't follow.
+LISTED = re.compile(r"[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|\r?$))")
 # An ATX heading: its #s and its text, without any closing #s.
 HEADING = re.compile(r"[ \t]{0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t#]*\r?$")
-# A line that opens or closes fenced code, in any blockquote.
-FENCE = re.compile(r"(?:[ \t]*>)*[ \t]*(`{3,}|~{3,})")
+# A line of bold text alone, with or without a colon, which issues write as a heading too.
+BOLD = re.compile(r"[ \t]{0,3}(\*\*|__)(.+?)\1[ \t]*:?[ \t]*\r?")
+# The line under a setext heading: = under a level 1 one, - under a level 2 one.
+UNDERLINE = re.compile(r"[ \t]{0,3}(=+|-+)[ \t]*\r?")
+# A line that opens or closes fenced code, in any blockquote, and the rest of the line. A
+# backtick fence's info string has no backtick, so a line such as ```x``` text is inline code.
+FENCE = re.compile(r"(?:[ \t]*>)*[ \t]*(`{3,}|~{3,})(.*)")
+# A line that starts an HTML comment, which hides the lines up to the one that ends it.
+COMMENT = re.compile(r"[ \t]{0,3}<!--")
 CRITERIA = "acceptance criteria"
+# A box as GitHub shows it in an issue's body_html.
+SHOWN_BOX = re.compile(r'<input\b[^>]*\bclass="task-list-item-checkbox"[^>]*>')
 
 
-def checklist(body: str) -> tuple[list[tuple[int, int, bool, str]], bool]:
-    """An issue's checklist, and whether it's under an Acceptance criteria heading: the task-list
-    items under the first such heading, up to the next heading of its level or above, or every
-    task-list item in the body when it has none. Each item is (its line's index, the box's index in
-    that line, whether it's ticked, its text), with the body split at each newline. A box in fenced code is text, as
-    GitHub shows it."""
-    items, section, fence = [], None, None
-    for at, line in enumerate(body.split("\n")):
+def heading(lines: list[str], at: int) -> tuple[int, str] | None:
+    """The level and text of the heading at lines[at]: an ATX heading, a setext heading, or a
+    line of bold text alone, which issues write as a heading too, at a level below the others (7).
+    None for any other line."""
+    line = lines[at]
+    atx = HEADING.match(line)
+    if atx:
+        return len(atx[1]), atx[2] or ""
+    bold = BOLD.fullmatch(line)
+    if bold:
+        return 7, bold[2]
+    under = UNDERLINE.fullmatch(lines[at + 1]) if at + 1 < len(lines) else None
+    if (
+        under
+        and line.strip()
+        and not LISTED.match(line)
+        and not UNDERLINE.fullmatch(line)
+    ):
+        return (1 if under[1][0] == "=" else 2), line.strip()
+    return None
+
+
+def checklist(body: str) -> tuple[list[tuple[int, int, bool, str]], bool, list[bool]]:
+    """An issue's checklist, whether it's under an Acceptance criteria heading, and whether each
+    box in the body is ticked, to check against the boxes GitHub shows. The checklist is the
+    task-list items under the first such heading, up to the next heading of its level or above, or
+    every task-list item in the body when it has none. Each item is (its line's index, the box's
+    index in that line, whether it's ticked, its text), with the body split at each newline. A box
+    in fenced code or an HTML comment is text, as GitHub shows it."""
+    lines = body.split("\n")
+    items, boxes, section, ended, fence, comment = [], [], None, False, None, False
+    for at, line in enumerate(lines):
+        if comment:
+            comment = "-->" not in line
+            continue
         opened = FENCE.match(line)
+        if opened and opened[1][0] == "`" and "`" in opened[2]:
+            opened = None
         if fence:
-            if opened and opened[1][0] == fence[0] and len(opened[1]) >= len(fence):
+            if (
+                opened
+                and opened[1][0] == fence[0]
+                and len(opened[1]) >= len(fence)
+                and not opened[2].strip()
+            ):
                 fence = None
             continue
         if opened:
             fence = opened[1]
             continue
-        heading = HEADING.match(line)
-        if heading:
-            level = len(heading[1])
-            if section is None and (heading[2] or "").strip().casefold() == CRITERIA:
+        if COMMENT.match(line):
+            comment = "-->" not in line[line.index("<!--") + 4 :]
+            continue
+        title = heading(lines, at)
+        if title:
+            level, text = title
+            text = re.sub(r"[*_`]+", "", text).strip().rstrip(":").strip()
+            if section is None and text.casefold() == CRITERIA:
                 section, items = level, []
             elif section is not None and level <= section:
-                break
+                ended = True
             continue
         task = TASK.match(line)
         if task:
-            text = line[task.end() :].strip()
-            items.append((at, task.start("box"), task["box"] != "[ ]", text))
-    return items, section is not None
+            ticked = task["box"] != "[ ]"
+            boxes.append(ticked)
+            if not ended:
+                text = line[task.end() :].strip()
+                items.append((at, task.start("box"), ticked, text))
+    return items, section is not None, boxes
+
+
+def shown_boxes(html: str) -> list[bool]:
+    """Whether each box GitHub shows in an issue's body_html is ticked."""
+    return [
+        re.search(r"\schecked(?=[\s=>/])", tag) is not None
+        for tag in SHOWN_BOX.findall(html)
+    ]
+
+
+def boxes_said(count: int, ticked: int) -> str:
+    return f"{count} box{'es' if count != 1 else ''}, {ticked} ticked"
 
 
 def listed(numbers: list[int]) -> str:
@@ -725,13 +789,27 @@ def tick(repo: str, ref: str, numbers: list[int] | None) -> str:
     owner, name, number = parse(repo, ref)
     shown = named(repo, f"{owner}/{name}", number)
     path = f"repos/{owner}/{name}/issues/{number}"
-    issue = unless_missing(lambda: rest(path))
+    # With the body as GitHub shows it too, to check the boxes board.py finds against.
+    issue = unless_missing(
+        lambda: json.loads(
+            gh("api", "-H", "Accept: application/vnd.github.full+json", path)
+        )
+    )
     if not issue:
         raise Fail(f"{owner}/{name} has no issue #{number}")
     if issue.get("pull_request"):
         raise Fail(f"{shown} is a pull request; tick takes an issue")
     body = issue.get("body") or ""
-    items, criteria = checklist(body)
+    items, criteria, boxes = checklist(body)
+    # Markdown board.py reads otherwise than GitHub, such as indented code, would put a number on
+    # another box than the one GitHub shows as that item.
+    shows = shown_boxes(issue.get("body_html") or "")
+    if boxes != shows:
+        raise Fail(
+            f"board.py reads {boxes_said(len(boxes), sum(boxes))} in {shown}'s body, where "
+            f"GitHub shows {boxes_said(len(shows), sum(shows))}, so it can't tell which box is "
+            "which. Nothing changed: tick them on GitHub"
+        )
     what = f"{shown}'s " + ("acceptance criteria" if criteria else "checklist")
     if not items:
         raise Fail(
@@ -758,7 +836,15 @@ def tick(repo: str, ref: str, numbers: list[int] | None) -> str:
         at, box, _, _ = items[n - 1]
         lines[at] = lines[at][: box + 1] + "x" + lines[at][box + 2 :]
     if new:
-        rest(path, {"body": "\n".join(lines)}, "PATCH")
+        saved = rest(path, {"body": "\n".join(lines)}, "PATCH")
+        # GitHub can answer with the body as it was, as it does a milestone someone can't set.
+        after, _, _ = checklist((saved or {}).get("body") or "")
+        if len(after) != len(items) or any(not after[n - 1][2] for n in new):
+            raise Fail(
+                f"GitHub didn't save the ticks: it gave {shown}'s body back without them, as "
+                "it does for someone who can't edit the issue. Look at "
+                f"{issue.get('html_url') or shown} on GitHub"
+            )
     out = []
     if new:
         out.append(f"Ticked item{'s' if len(new) > 1 else ''} {listed(new)} of {what}")
@@ -1298,7 +1384,7 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         ):
             # An issue in review with criteria left to tick, which the user checks before it merges.
             if status.casefold() == IN_REVIEW[0].casefold():
-                criteria, _ = checklist(c.get("body") or "")
+                criteria, _, _ = checklist(c.get("body") or "")
                 ticked = sum(1 for _, _, done, _ in criteria if done)
                 if ticked < len(criteria):
                     label += f" ({ticked} of {len(criteria)} ticked)"
