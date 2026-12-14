@@ -1393,8 +1393,8 @@ def new_milestone(repo: str, title: str, description: str, due: str | None) -> s
         )
     asked = {"title": title, "description": description.strip()}
     if due:
-        # GitHub keeps a due date as a day in Pacific time, where midnight UTC is still the day
-        # before, so the day is given at noon UTC.
+        # GitHub keeps the day and drops the time: given 2027-01-31T12:00:00Z, it gives back
+        # 2027-01-31T00:00:00Z. Noon UTC, so the day holds whichever zone it reads the time in.
         asked["due_on"] = f"{due}T12:00:00Z"
     try:
         made = json.loads(

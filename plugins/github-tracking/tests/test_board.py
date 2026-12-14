@@ -1965,7 +1965,7 @@ class NewMilestone(BoardTest):
             out,
             "Made the milestone v1.2.0, due 2027-01-31: https://github.com/o/r/milestone/1\n",
         )
-        # At noon UTC, which is the same day in Pacific time, where GitHub keeps the day.
+        # At noon UTC: GitHub keeps the day and drops the time, whichever zone it reads it in.
         self.assertEqual(
             fake.made_milestones,
             [

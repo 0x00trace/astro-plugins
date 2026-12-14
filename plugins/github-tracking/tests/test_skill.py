@@ -168,7 +168,17 @@ class BoardSkillsTest(unittest.TestCase):
         }
         self.assertEqual(
             named["track"],
-            {"show", "file", "move", "priority", "sub", "update", "close-milestone"},
+            {
+                "show",
+                "file",
+                "move",
+                "priority",
+                "sub",
+                "update",
+                "milestone",
+                "new-milestone",
+                "close-milestone",
+            },
         )
         self.assertEqual(named["init"], {"show", "views", "move"})
         for command in named["track"] | named["init"]:
@@ -380,7 +390,35 @@ class TrackTest(unittest.TestCase):
         refusing = self.body[at : self.body.index("\n", at)]
         self.assertNotIn("`file`, `move`", refusing)
         self.assertNotIn("`sub`, `update`", refusing)
-        self.assertIn("`file` and `update` refuse one even with it", refusing)
+        self.assertIn(
+            "`file`, `update` and `new-milestone` refuse one even with it", refusing
+        )
+
+    def test_it_says_how_to_make_a_milestone_with_the_options_board_py_has(self):
+        at = self.body.index("## Milestones")
+        section = self.body[at : self.body.index("\n## ", at + 1)].replace("\n", " ")
+        for said in (
+            # What a milestone names, and what it isn't.
+            "a release by its version with a `v`, as in `v1.2.0`",
+            "`Sprint 12`",
+            "`Beta`",
+            "Don't make one for a category",
+            "An issue that fits no milestone gets none",
+            # file and milestone make none, so a mistyped title can't.
+            "They make none",
+        ):
+            self.assertIn(said, section)
+        _, out = help_text(board.main, ["new-milestone", "--help"])
+        for option in re.findall(r"`(--[a-z]+)`", section):
+            self.assertIn(option, out + help_text(board.main, ["file", "--help"])[1])
+        self.assertIn("`--description`", section)
+        self.assertIn("`--due`", section)
+        # It gives an issue the open milestone that fits, and makes none for one issue.
+        rules = self.body[:at].replace("\n", " ")
+        self.assertIn(
+            "file the issue in it with `board.py file --milestone`, or `board.py milestone`",
+            rules,
+        )
 
     def test_every_update_status_it_names_is_one_board_py_takes(self):
         named = set(
