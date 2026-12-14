@@ -1,6 +1,6 @@
 ---
 name: track
-description: Use in a repo with a GitHub remote, or a folder of such repos, before you start a change, before you open, start, file or finish an issue or PR, after PRs merge, before you end a stretch of work, and before you say where a project stands. Load it on its own before your first gh command for any of these, such as when asked to start an issue by its number, since the plugin's hook denies gh issue commands until it is loaded. Says which work gets an issue and how to write one, how the repo's issues, milestones and GitHub Projects board work, and how its script files issues onto the board, moves items, sets their priority and milestone, makes milestones and sub-issues and posts status updates, so the board stays true as you work. When the repo has no board, it offers /github-tracking:init.
+description: Use in a repo with a GitHub remote, or a folder of such repos, before you start a change and before you open or finish an issue or PR. Load it on its own before your first gh command for these, since the plugin's hook denies gh issue commands until it is loaded. Says which work gets an issue and how to write one, how the repo's issues, milestones and GitHub Projects board work, and how its script files issues onto the board, moves items, sets their priority and milestone, and makes milestones and sub-issues, so the board stays true as you work. The show skill says where a project stands, start and file start and file issues, and update posts the board's status update. When the repo has no board, it offers /github-tracking:init.
 argument-hint: "[show | file DESCRIPTION | start ISSUE | move ITEM... STATUS | priority ITEM PRIORITY | sub PARENT ISSUE... | update STATUS [FILE]]"
 allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *)
 ---
@@ -40,7 +40,7 @@ Run `show` first in a repo, before you act on the rules below: its first line sa
 
 - Follow the repo's own process for issues, labels, PRs and its board: its CONTRIBUTING, CLAUDE.md, issue forms and the way its maintainers use the board. The rules for issues below are the user's, for their own repos.
 - Change nothing on GitHub that the user didn't ask for: file no issue, make no label, move nothing on the board, and don't offer `/github-tracking:init`. How the board is set up, such as workflows that are off, is its maintainers' choice.
-- When the user asks for a change there, make only that change, by the repo's process. `/github-tracking:track file` files the issue by the repo's issue forms with `gh issue create`, and leaves putting it on the board to the maintainers, unless the user asks for that too. Add `--not-mine` to a `board.py` command the user asked for: without it, `move`, `priority`, `sub`, `milestone`, `views` and `close-milestone` refuse a repo that isn't the user's. `file`, `update` and `new-milestone` refuse one even with it, as they post text: the issue goes by `gh issue create`, the user posts a status update there on the board's page, and the repo's maintainers make its milestones. `milestones` takes no `--not-mine`: it only reads, and lists such a repo's milestones by title, as `show` does, without their descriptions, since you make no milestone there to write like them.
+- When the user asks for a change there, make only that change, by the repo's process. `/github-tracking:file` files the issue by the repo's issue forms with `gh issue create`, and leaves putting it on the board to the maintainers, unless the user asks for that too. Add `--not-mine` to a `board.py` command the user asked for: without it, `move`, `priority`, `sub`, `milestone`, `views` and `close-milestone` refuse a repo that isn't the user's. `file`, `update` and `new-milestone` refuse one even with it, as they post text: the issue goes by `gh issue create`, the user posts a status update there on the board's page, and the repo's maintainers make its milestones. `milestones` takes no `--not-mine`: it only reads, and lists such a repo's milestones by title, as `show` does, without their descriptions, since you make no milestone there to write like them.
 
 ## Run it with an argument
 
@@ -48,10 +48,8 @@ When the first word of the skill's argument is one of these operations, do what 
 
 | Argument | What to do |
 | --- | --- |
-| `show` | Run `board.py show`, and say where the project stands: what's in progress, what's next, and anything `show` marks as out of step, with the command that fixes each. Words after `show` say what to report on. |
-| `file DESCRIPTION` | Write an issue from the description by the rules below and file it with `board.py file`, which makes the labels the repo lacks and puts it on the board at Todo, with `--priority` by the rules below. Give its number, title and URL. Ask first only when the description doesn't say what's wrong or what to change. |
-| `start ISSUE` | Read the issue with `gh issue view`, move it to In Progress, and start work on it by the user's own rules for branches and plans. If this session already has an issue in progress, finish it, move it to In Review once its PR is open, or move it back to Todo first. Leave other issues at In Progress as they are, and don't ask about them: other sessions may be working on them. |
-| `move ITEM... STATUS`, `priority ITEM PRIORITY`, `sub PARENT ISSUE...` or `update STATUS [FILE]` | Run that command of `board.py` with the rest of the argument. `update` posts with the status the user gave, even when nothing changed. With a FILE the user names, read it and pass its text with `--body`. With no file, write the body as [Keep the status update current](#keep-the-status-update-current) says, from the lists it gives. |
+| `show`, `start ISSUE`, `file DESCRIPTION` or `update [STATUS] [FILE]` | Load the skill of that name (`github-tracking:show`, `github-tracking:start`, `github-tracking:file` or `github-tracking:update`) with the rest of the argument as its argument, and do what it says. |
+| `move ITEM... STATUS`, `priority ITEM PRIORITY` or `sub PARENT ISSUE...` | Run that command of `board.py` with the rest of the argument. |
 
 With no argument, or one whose first word isn't an operation, do what the user asked by the rest of this skill.
 
@@ -92,27 +90,9 @@ A milestone is a target that ends, with the issues and PRs that get the repo the
 
 `new-milestone` refuses a title that an open or closed milestone already has, in any case. Once a milestone's issues and PRs are all closed, `show` marks it `done`, as [below](#saying-where-things-stand) says.
 
-## Keep the status update current
+## Status updates
 
-The board's newest status update is where the user reads what changed, so keep it current without being asked. In the user's own repos, post one with `board.py update`:
-
-- after PRs merge, such as when the user says to merge: once, after the last merge they asked for;
-- before you end a stretch of work that opened or merged PRs since the latest update, such as before your report on a set of issues you worked through.
-
-First list what changed since the latest update, at the time `show` gives for it, such as `2026-12-10T23:34:59Z`, with the same `--repo` you gave `board.py`, if any:
-
-```
-gh pr list --state merged --search "merged:>TIME" --limit 1000 --json number,title,mergedAt,closingIssuesReferences
-gh pr list --state all --search "created:>TIME" --limit 1000 --json number,title,state
-gh issue list --state all --search "created:>TIME" --limit 1000 --json number,title,state
-gh issue list --state closed --search "closed:>TIME" --limit 1000 --json number,title,stateReason
-```
-
-GitHub's search returns at most 1000, so when a list comes back with 1000, split the range at a time between, as in `merged:>TIME merged:<=MIDDLE` and `merged:>MIDDLE`, and list each part the same way. The first status update on a board, where `show` says `No status update yet (board made TIME)`, covers what changed since the board was made.
-
-When no one asked for the update, post nothing if all four come back empty, as another session may have posted since. After a merge, run `show`, `move` to Done each item it marks `(closed)` or `(merged)`, as the board's workflows can take a moment to move them, and run `show` again. Leave an open issue it marks `(PR #41 merged)` to the rule for that mark below. Then write the update from the lists and the last `show`: the PRs merged with the issues they closed, the PRs opened and the issues filed or closed otherwise, then what's in review, in progress and next. Name each issue and PR by its number and title, as [Saying where things stand](#saying-where-things-stand) says: `closingIssuesReferences` gives no titles, so take a closed issue's title from the fourth list. When no one gave its status, pick it from `show` and the work: `on-track` unless something puts what's next at risk, such as failing CI, a blocked issue or review findings still open, which is `at-risk`, or stops it, which is `off-track`. Say why in the body. Run the four lists again just before you post, and add what's new since you first ran them, moving to Done what a new merge left marked `(closed)` or `(merged)`: the next update starts at the time this one is posted.
-
-In a repo that isn't the user's, post none: `board.py update` refuses one there, and when the user asks for one, say they can post it on the board's page. When the user's CLAUDE.md or the repo's says not to post status updates unless asked, follow it.
+The board's newest status update is where the user reads what changed, so keep it current without being asked. In the user's own repos, after PRs merge and before you end a stretch of work that opened or merged PRs, load the update skill (`github-tracking:update`): it says when to post one and how to write it.
 
 ## What GitHub does on its own, and what it doesn't
 
@@ -127,20 +107,9 @@ In a repo that isn't the user's, post none: `board.py update` refuses one there,
 
 ## Saying where things stand
 
-`board.py show` prints the board's URL, its open milestones with how many of their issues and PRs are closed, the options of its Priority field when it has any, every item that isn't done grouped by status, the repo's open issues that aren't on the board, and the latest status update with its time, or when the board was made if it has none. On a board with a Priority field, each item shows its priority, as in `#25 [P0] title`, and each status lists its items in the order of the Priority field's options (P0, P1, P2 on the field `board.py priority` makes), then those with no priority, then closed items not yet at Done, so the first item in Todo is the issue to start next. An item from a repo other than the board's is named by its repo, as in `o/other#41`: give it so to `move`, `priority` and `sub`, and add `--repo o/other` to a `gh` command for it, as in `gh issue close 41 --repo o/other`. Answer from it, with `gh pr list` and git, rather than opening issues one by one.
+Before you say where a project stands, load the show skill (`github-tracking:show`): it says what `board.py show` prints and how to fix each item it marks as out of step, such as a closed issue that isn't at Done.
 
 When you name an issue or PR to the user, in a reply or a status update, give its title with its number, as `show` does: `#263 bug-hunt: ask before a gh pr view …`, or in a sentence `merged #274 (github-tracking: put issues in milestones with board.py), which closed #270 (…)`. A number alone doesn't say what the item is, so the user would have to open it to know. That goes for an item you only mention in passing too, such as one the latest status update names: when you don't have its title, get it with `gh issue view N --json title` or `gh pr view N --json title` before you reply. `show`, and `gh pr list` and `gh issue list` with `--json number,title`, give titles too.
-
-`show` also marks what's out of step:
-
-- `(closed)` or `(merged)` after an item that isn't at Done, and `(open)` after an open item at Done. Fix each with `move`.
-- `done` after an open milestone's count, as in `v1 (4 of 4 closed, done)`: it has issues or PRs and they're all closed. The user may plan more work in it, so ask before you close it, and once they agree, close it with `board.py close-milestone 'v1'`.
-- `(PR #41 merged)` after an open issue at In Progress or In Review whose linked PR merged after it was last opened. GitHub closes an issue when its linked PR merges into the default branch, so this PR merged into another branch, was linked after it merged, or merged in a repo that doesn't close issues that way. Check where the PR merged with `gh pr view 41 --json baseRefName`, and once the work is on the default branch, close the issue with `gh issue close N`, then `move` it to Done if the Item closed workflow is off. A PR that only mentions the issue doesn't count.
-- `Not on the board:` the repo's open issues that aren't on the board, such as ones filed on GitHub's site or by a bot. Put them all on it at Todo with one `move`, as in `board.py move 31 40 Todo`.
-- `Workflows off:` the board's workflows that are switched off.
-- `Views missing:` the board's views of open work, milestones and recently done issues that it lacks. `/github-tracking:init` adds them, and only them.
-- `Views to update:` the board's views of open work, milestones and recently done issues that `/github-tracking:init` would make again, such as those made before they showed each issue's priority, or an Open work made before its Done column showed the issues closed in the last two weeks but for those closed as not planned or with a filter GitHub's filter bar flags as invalid, or remove an old copy of. A view made again gets a new URL.
-- `Statuses missing: In Review`: the board's Status field has no In Review. `/github-tracking:init` adds it between In Progress and Done, and every item keeps its status.
 
 ## Errors
 

@@ -15,16 +15,22 @@ import approve
 import board
 import migrate
 
-SKILLS = ["track", "init", "migrate"]
+SKILLS = ["track", "show", "start", "file", "update", "init", "migrate"]
+# The skills a user runs as commands, which share track's allowed-tools (approve.LOADS).
+COMMAND_SKILLS = ["show", "start", "file", "update"]
 # A rule that pre-approves one of the plugin's scripts.
 SCRIPT_RULE = re.compile(
     r"Bash\(python3 (\$\{CLAUDE_PLUGIN_ROOT\}/scripts/\w+\.py)( [^)]*)?\)"
 )
-BOARD_SKILLS = ["track", "init"]
-# The gh reads each board skill runs without a permission prompt: track's by the plugin's hook,
-# which checks their arguments, and init's one command by its allowed-tools.
+BOARD_SKILLS = ["track", *COMMAND_SKILLS, "init"]
+# The gh reads each board skill runs without a permission prompt: track's and the command skills'
+# by the plugin's hook, which checks their arguments, and init's one command by its allowed-tools.
 GH_READS = {
     "track": {"gh issue view", "gh issue list", "gh pr view", "gh pr list"},
+    "show": {"gh issue view", "gh issue list", "gh pr view", "gh pr list"},
+    "start": {"gh issue view"},
+    "file": set(),
+    "update": {"gh issue list", "gh pr list"},
     "init": {"gh repo view"},
 }
 INIT_REPO_VIEW = "gh repo view --json nameWithOwner --jq .nameWithOwner"
@@ -183,7 +189,10 @@ class BoardSkillsTest(unittest.TestCase):
             },
         )
         self.assertEqual(named["init"], {"show", "views", "move", "merging"})
-        for command in named["track"] | named["init"]:
+        self.assertEqual(named["start"], {"show", "move"})
+        self.assertEqual(named["file"], {"show", "file"})
+        self.assertEqual(named["update"], {"update"})
+        for command in set().union(*named.values()):
             code, _ = help_text(board.main, [command, "--help"])
             self.assertEqual(code, 0, command)
 
@@ -200,12 +209,55 @@ class BoardSkillsTest(unittest.TestCase):
         # track's reads take any arguments, so the hook approves them once it has checked those,
         # and its allowed-tools, which would approve them whatever they are, leave them out.
         self.assertEqual(set(approve.READS), GH_READS["track"])
-        self.assertNotIn("gh ", skill("track")[0]["allowed-tools"])
+        for name in approve.LOADS:
+            self.assertLessEqual(GH_READS[name], set(approve.READS), name)
+            self.assertNotIn("gh ", skill(name)[0]["allowed-tools"], name)
         # init runs one gh read, which its allowed-tools approve as it is written, and no other.
         front, body = skill("init")
         approved = re.findall(r"Bash\((gh [^)]*)\)", front["allowed-tools"])
         self.assertEqual(approved, [INIT_REPO_VIEW])
         self.assertEqual(re.findall(r"^gh repo view.*$", body, re.MULTILINE), approved)
+
+
+class CommandSkillsTest(unittest.TestCase):
+    def test_each_shares_track_s_allowed_tools_so_the_hook_approves_its_later_turns(
+        self,
+    ):
+        # The hook approves track's allowed-tools in a later turn once any skill in approve.LOADS
+        # is loaded, so each must pre-approve no more than track does.
+        track = skill("track")[0]["allowed-tools"]
+        self.assertEqual(sorted(approve.LOADS), sorted(["track", *COMMAND_SKILLS]))
+        for name in COMMAND_SKILLS:
+            with self.subTest(name):
+                front, body = skill(name)
+                self.assertEqual(front["allowed-tools"], track)
+                self.assertTrue(front["argument-hint"])
+                self.assertEqual(body.count("$ARGUMENTS"), 1)
+
+    def test_track_hands_each_on_by_its_name(self):
+        # /github-tracking:track show and the rest still work: track loads the skill of that name.
+        _, body = skill("track")
+        row = next(line for line in body.splitlines() if line.startswith("| `show`"))
+        for name in COMMAND_SKILLS:
+            with self.subTest(name):
+                self.assertIn(f"`github-tracking:{name}`", row)
+                self.assertTrue((PLUGIN / "skills" / name / "SKILL.md").is_file())
+
+    def test_those_that_run_gh_issue_commands_load_track_first(self):
+        # The hook holds back gh issue commands until track is loaded, whichever skill runs them.
+        for name in COMMAND_SKILLS:
+            if (
+                not any(r.startswith("gh issue") for r in GH_READS[name])
+                and name != "file"
+            ):
+                continue
+            with self.subTest(name):
+                flat = " ".join(skill(name)[1].split())
+                self.assertIn(
+                    "Unless this session has loaded the track skill (`github-tracking:track`), "
+                    "load it first, on its own",
+                    flat,
+                )
 
 
 class TrackTest(unittest.TestCase):
@@ -241,34 +293,6 @@ class TrackTest(unittest.TestCase):
         commands = set(re.search(r"\{([a-z,-]+)\}", out).group(1).split(","))
         self.assertLessEqual(set(self.operations()) - {"start"}, commands)
 
-    def test_update_lists_every_pr_merged_since_the_latest_update(self):
-        # gh pr list stops at 30 unless given --limit, and GitHub's search at 1000 whatever the
-        # limit, so a busy stretch would drop PRs from the update without a word.
-        listed = [
-            c
-            for c in re.findall(r"`(gh pr list [^`]*)`", self.body)
-            + re.findall(r"^(gh pr list .*)$", self.body, re.MULTILINE)
-            if "merged:>" in c
-        ]
-        self.assertTrue(listed)
-        for command in listed:
-            self.assertIn("--state merged", command)
-            self.assertGreater(int(re.search(r"--limit (\d+)", command)[1]), 30)
-        self.assertRegex(self.body, r"comes back with 1000[^.]*split the range")
-        # merged:A..B takes in A, the time of the update that listed the PRs merged then, so
-        # each range starts after its time.
-        self.assertNotRegex(self.body, r"merged:[^\s`\"]*\.\.")
-        self.assertIn("`merged:>TIME merged:<=MIDDLE` and `merged:>MIDDLE`", self.body)
-        # The next update starts at the time this one is posted, after its list.
-        self.assertRegex(self.body, r"Run the four lists again just before you post")
-
-    def test_it_says_what_the_first_status_update_covers(self):
-        self.assertRegex(
-            self.body,
-            r"first status update on a board[^.]*`No status update yet \(board made TIME\)`"
-            r"[^.]*since the board was made",
-        )
-
     def test_it_moves_an_issue_to_the_status_views_adds_when_its_pr_opens(self):
         # The status by the name views gives it, so move finds it on a board views set up.
         _, body = skill("track")
@@ -281,67 +305,12 @@ class TrackTest(unittest.TestCase):
         for text in (init, readme):
             self.assertIn(f"an {board.IN_REVIEW[0]} status", text)
 
-    def test_it_posts_a_status_update_without_being_asked(self):
-        fields, body = skill("track")
-        at = body.index("## Keep the status update current")
-        section = body[at : body.index("\n## ", at + 1)]
-        flat = section.replace("\n", " ")
-        for said in (
-            "without being asked",
-            # When: once after the merges asked for, and before ending a stretch of work.
-            "after PRs merge",
-            "when the user says to merge: once, after the last merge they asked for",
-            "before you end a stretch of work that opened or merged PRs",
-            # What changed, by the lists it names, and none posted when they're empty.
-            # Items the workflows haven't moved yet go to Done first, but not an open issue.
-            "`(closed)` or `(merged)`",
-            "Leave an open issue it marks `(PR #41 merged)`",
-            "run `show` again",
-            # Every list is run again before posting, as the next update starts then.
-            "Run the four lists again just before you post",
-            "when a list comes back with 1000, split the range",
-            # How it picks the status.
-            "`on-track` unless",
-            "`at-risk`",
-            "`off-track`",
-            # Only in the user's own repos, and not when told not to.
-            "In a repo that isn't the user's, post none: `board.py update` refuses one there",
-            "CLAUDE.md",
-        ):
-            self.assertIn(said, flat)
-        self.assertNotIn("status updates follow the user's own rules", body)
-        # The update operation writes its body by this section, so the two can't differ.
-        self.assertIn("write the body as [Keep the status update current]", body)
-        # One the user asks for goes out with their status, even when nothing changed.
-        self.assertIn(
-            "`update` posts with the status the user gave, even when nothing changed",
-            body,
-        )
-        self.assertIn(
-            "When no one asked for the update, post nothing if all four", flat
-        )
-        self.assertIn("When no one gave its status, pick it", flat)
-        # The description loads the skill at those times.
-        self.assertIn(
-            "after PRs merge, before you end a stretch of work", fields["description"]
-        )
-        # Each list it runs is a gh read the hook approves, from the latest update's time.
-        lists = re.findall(r"^gh .*$", section, re.MULTILINE)
-        self.assertEqual(len(lists), 4)
-        for command in lists:
-            self.assertIn(" ".join(command.split()[:3]), GH_READS["track"], command)
-            at = command.replace("TIME", "2026-12-10T23:34:59Z")
-            self.assertTrue(approve.approves(at, approve.READS), command)
-            self.assertRegex(
-                command, r'--search "(merged|created|closed):>TIME" --limit 1000'
-            )
-        self.assertIn("closingIssuesReferences", lists[0])
-
     def test_its_examples_give_the_body_in_single_quotes(self):
         # Claude copies the examples, and the hook approves no double-quoted text with $, a
         # backtick or ! in it, so they show the form it does approve, for every argument.
         readme = (PLUGIN / "README.md").read_text()
-        for text in (self.body, readme):
+        others = [skill(name)[1] for name in COMMAND_SKILLS]
+        for text in (self.body, readme, *others):
             self.assertNotIn('--body "', text)
             for line in re.findall(
                 r"^(?:python3 \S+/)?board\.py .*", text, re.MULTILINE
@@ -377,14 +346,6 @@ class TrackTest(unittest.TestCase):
         )
         _, out = help_text(board.main, ["file", "--help"])
         self.assertIn("goes as --body=TEXT", " ".join(out.split()))
-
-    def test_update_reads_a_file_the_user_names_and_passes_its_text(self):
-        row = next(
-            line for line in self.body.splitlines() if line.startswith("| `move ITEM")
-        )
-        self.assertIn(
-            "With a FILE the user names, read it and pass its text with `--body`", row
-        )
 
     def test_it_files_no_issue_with_board_py_in_a_repo_that_isn_t_the_user_s(self):
         # board.py file refuses one even with --not-mine, so the skill doesn't send it there.
@@ -447,6 +408,114 @@ class TrackTest(unittest.TestCase):
             re.findall(r"`(on-track|at-risk|off-track|complete|inactive)`", self.body)
         )
         self.assertEqual(named, set(board.UPDATE_STATUSES))
+
+
+class UpdateTest(unittest.TestCase):
+    def setUp(self):
+        self.front, self.body = skill("update")
+
+    def test_update_lists_every_pr_merged_since_the_latest_update(self):
+        # gh pr list stops at 30 unless given --limit, and GitHub's search at 1000 whatever the
+        # limit, so a busy stretch would drop PRs from the update without a word.
+        listed = [
+            c
+            for c in re.findall(r"`(gh pr list [^`]*)`", self.body)
+            + re.findall(r"^(gh pr list .*)$", self.body, re.MULTILINE)
+            if "merged:>" in c
+        ]
+        self.assertTrue(listed)
+        for command in listed:
+            self.assertIn("--state merged", command)
+            self.assertGreater(int(re.search(r"--limit (\d+)", command)[1]), 30)
+        self.assertRegex(self.body, r"comes back with 1000[^.]*split the range")
+        # merged:A..B takes in A, the time of the update that listed the PRs merged then, so
+        # each range starts after its time.
+        self.assertNotRegex(self.body, r"merged:[^\s`\"]*\.\.")
+        self.assertIn("`merged:>TIME merged:<=MIDDLE` and `merged:>MIDDLE`", self.body)
+        # The next update starts at the time this one is posted, after its list.
+        self.assertRegex(self.body, r"Run the four lists again just before you post")
+
+    def test_it_says_what_the_first_status_update_covers(self):
+        self.assertRegex(
+            self.body,
+            r"first status update on a board[^.]*`No status update yet \(board made TIME\)`"
+            r"[^.]*since the board was made",
+        )
+
+    def test_it_posts_a_status_update_without_being_asked(self):
+        fields, body = self.front, self.body
+        at = body.index("## Keep the status update current")
+        # The section runs to the next heading, or to the end of the skill.
+        end = body.find("\n## ", at + 1)
+        section = body[at:] if end < 0 else body[at:end]
+        flat = section.replace("\n", " ")
+        for said in (
+            "without being asked",
+            # When: once after the merges asked for, and before ending a stretch of work.
+            "after PRs merge",
+            "when the user says to merge: once, after the last merge they asked for",
+            "before you end a stretch of work that opened or merged PRs",
+            # What changed, by the lists it names, and none posted when they're empty.
+            # Items the workflows haven't moved yet go to Done first, but not an open issue.
+            "`(closed)` or `(merged)`",
+            "Leave an open issue it marks `(PR #41 merged)`",
+            "run `show` again",
+            # Every list is run again before posting, as the next update starts then.
+            "Run the four lists again just before you post",
+            "when a list comes back with 1000, split the range",
+            # How it picks the status.
+            "`on-track` unless",
+            "`at-risk`",
+            "`off-track`",
+            # Only in the user's own repos, and not when told not to.
+            "In a repo that isn't the user's, post none: `board.py update` refuses one there",
+            "CLAUDE.md",
+        ):
+            self.assertIn(said, flat)
+        self.assertNotIn("status updates follow the user's own rules", body)
+        # An update the user asks for writes its body by this section, so the two can't differ.
+        self.assertIn("write the body as [Keep the status update current]", body)
+        # One the user asks for goes out with their status, even when nothing changed.
+        self.assertIn(
+            "`update` posts with the status the user gave, even when nothing changed",
+            body,
+        )
+        self.assertIn(
+            "When no one asked for the update, post nothing if all four", flat
+        )
+        self.assertIn("When no one gave its status, pick it", flat)
+        # The description loads the skill at those times.
+        for when in ("after PRs merge", "before you end a stretch of work"):
+            self.assertIn(when, fields["description"])
+        # Each list it runs is a gh read the hook approves, from the latest update's time.
+        lists = re.findall(r"^gh .*$", section, re.MULTILINE)
+        self.assertEqual(len(lists), 4)
+        for command in lists:
+            self.assertIn(" ".join(command.split()[:3]), GH_READS["track"], command)
+            at = command.replace("TIME", "2026-12-10T23:34:59Z")
+            self.assertTrue(approve.approves(at, approve.READS), command)
+            self.assertRegex(
+                command, r'--search "(merged|created|closed):>TIME" --limit 1000'
+            )
+        self.assertIn("closingIssuesReferences", lists[0])
+
+    def test_update_reads_a_file_the_user_names_and_passes_its_text(self):
+        self.assertIn(
+            "With a FILE the user names, read it and pass its text with `--body`",
+            self.body,
+        )
+
+    def test_track_hands_status_updates_to_it_at_the_same_times(self):
+        # track no longer says how to write one, so it has Claude load update when one is due.
+        _, body = skill("track")
+        flat = " ".join(body.split())
+        self.assertIn("keep it current without being asked", flat)
+        self.assertIn(
+            "after PRs merge and before you end a stretch of work that opened or merged PRs, "
+            "load the update skill (`github-tracking:update`)",
+            flat,
+        )
+        self.assertNotIn("after PRs merge", skill("track")[0]["description"])
 
 
 class MigrateTest(unittest.TestCase):

@@ -1,0 +1,50 @@
+---
+name: show
+description: Use in a repo with a GitHub remote, or a folder of such repos, before you say where a project stands, such as when the user asks what's in progress, what's next or what's on the board. Runs github-tracking's board.py show and says where the project stands - what's in progress, what's next, and what's out of step on the repo's GitHub Projects board, with the command that fixes each. When the repo has no board, it offers /github-tracking:init.
+argument-hint: "[what to report on]"
+allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *)
+---
+
+# Say where a project stands
+
+This skill was invoked with: `$ARGUMENTS`
+
+Run `board.py show`, and say where the project stands: what's in progress, what's next, and anything `show` marks as out of step, with the command that fixes each. Words in the argument say what to report on, such as a milestone or an issue. `board.py` finds the board linked to the repo you're in: pass `--repo OWNER/NAME` to show another repo's board, and `--project NUMBER` when a repo has more than one.
+
+```
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show
+```
+
+This skill reports. Fix what `show` marks when the user asks, or when the track skill's rules call for it, such as after a merge. Unless this session has loaded the track skill (`github-tracking:track`), load it first, on its own: it has the rules for issues and the board, and the plugin's hook holds back `gh issue` commands until it's loaded. Read PRs with `gh pr view` and `gh pr list`, taking fields with `--json` alone, each as a command on its own: those run without a permission prompt outside plan mode.
+
+## What show prints
+
+`board.py show` prints the board's URL, its open milestones with how many of their issues and PRs are closed, the options of its Priority field when it has any, every item that isn't done grouped by status, the repo's open issues that aren't on the board, and the latest status update with its time, or when the board was made if it has none. On a board with a Priority field, each item shows its priority, as in `#25 [P0] title`, and each status lists its items in the order of the Priority field's options (P0, P1, P2 on the field `board.py priority` makes), then those with no priority, then closed items not yet at Done, so the first item in Todo is the issue to start next. An item from a repo other than the board's is named by its repo, as in `o/other#41`: give it so to `move`, `priority` and `sub`, and add `--repo o/other` to a `gh` command for it, as in `gh issue close 41 --repo o/other`. Answer from it, with `gh pr list` and git, rather than opening issues one by one.
+
+When you name an issue or PR to the user, in a reply or a status update, give its title with its number, as `show` does: `#263 bug-hunt: ask before a gh pr view …`, or in a sentence `merged #274 (github-tracking: put issues in milestones with board.py), which closed #270 (…)`. A number alone doesn't say what the item is, so the user would have to open it to know. That goes for an item you only mention in passing too, such as one the latest status update names: when you don't have its title, get it with `gh issue view N --json title` or `gh pr view N --json title` before you reply. `show`, and `gh pr list` and `gh issue list` with `--json number,title`, give titles too.
+
+## What show marks
+
+`show` also marks what's out of step:
+
+- `(closed)` or `(merged)` after an item that isn't at Done, and `(open)` after an open item at Done. Fix each with `move`.
+- `done` after an open milestone's count, as in `v1 (4 of 4 closed, done)`: it has issues or PRs and they're all closed. The user may plan more work in it, so ask before you close it, and once they agree, close it with `board.py close-milestone 'v1'`.
+- `(PR #41 merged)` after an open issue at In Progress or In Review whose linked PR merged after it was last opened. GitHub closes an issue when its linked PR merges into the default branch, so this PR merged into another branch, was linked after it merged, or merged in a repo that doesn't close issues that way. Check where the PR merged with `gh pr view 41 --json baseRefName`, and once the work is on the default branch, close the issue with `gh issue close N`, then `move` it to Done if the Item closed workflow is off. A PR that only mentions the issue doesn't count.
+- `Not on the board:` the repo's open issues that aren't on the board, such as ones filed on GitHub's site or by a bot. Put them all on it at Todo with one `move`, as in `board.py move 31 40 Todo`.
+- `Workflows off:` the board's workflows that are switched off.
+- `Views missing:` the board's views of open work, milestones and recently done issues that it lacks. `/github-tracking:init` adds them, and only them.
+- `Views to update:` the board's views of open work, milestones and recently done issues that `/github-tracking:init` would make again, such as those made before they showed each issue's priority, or an Open work made before its Done column showed the issues closed in the last two weeks but for those closed as not planned or with a filter GitHub's filter bar flags as invalid, or remove an old copy of. A view made again gets a new URL.
+- `Statuses missing: In Review`: the board's Status field has no In Review. `/github-tracking:init` adds it between In Progress and Done, and every item keeps its status.
+
+## A repo that isn't the user's
+
+`board.py` counts a repo as the user's when they're its admin and it isn't a fork. Any other repo's `show` starts with `Not yours:`, and leaves out the board's workflows and views and the repo's open issues that aren't on the board, as those are its maintainers' choice. Report on it, and change nothing there that the user didn't ask for, as the track skill says.
+
+## Errors
+
+- If `gh` says it lacks the `project` scope, ask the user to run `! gh auth refresh -s project`.
+- If `board.py` says the repo has several boards, ask the user which one and pass `--project NUMBER` from then on.
+
+## A repo with no board
+
+When `board.py` says no board is linked to the user's own repo, offer to set one up. If the user says yes, set it up with the init skill (`/github-tracking:init`). If they say no, save that in the project's memory, and don't offer again in that repo.
