@@ -2,7 +2,7 @@
 name: start
 description: Use when the user asks to start, pick up or work on an issue in a repo with a GitHub remote, such as "start #42". Loads the track skill, moves the issue to In Progress on the repo's GitHub Projects board, and starts work on it by the user's own rules for branches and plans.
 argument-hint: "ISSUE"
-allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *)
+allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *), Skill(github-tracking:track)
 ---
 
 # Start an issue

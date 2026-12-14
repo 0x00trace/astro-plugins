@@ -2,7 +2,7 @@
 name: update
 description: Use in a repo with a GitHub remote after PRs merge, such as when the user says to merge, before you end a stretch of work that opened or merged PRs, and when the user asks for a status update. Says when to post the board's status update without being asked and how to write it from what changed since the latest one, and posts it on the repo's GitHub Projects board with board.py update.
 argument-hint: "[on-track | at-risk | off-track | complete | inactive] [FILE]"
-allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *)
+allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *), Skill(github-tracking:track)
 ---
 
 # Post a status update

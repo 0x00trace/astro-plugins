@@ -220,17 +220,21 @@ class BoardSkillsTest(unittest.TestCase):
 
 
 class CommandSkillsTest(unittest.TestCase):
-    def test_each_shares_track_s_allowed_tools_so_the_hook_approves_its_later_turns(
+    def test_each_shares_track_s_allowed_tools_and_may_load_track(
         self,
     ):
         # The hook approves track's allowed-tools in a later turn once any skill in approve.LOADS
         # is loaded, so each must pre-approve no more than track does.
         track = skill("track")[0]["allowed-tools"]
+        # Each may also load track without a prompt, as start, file and update load it first,
+        # and show does before a gh issue command. Loading a skill runs nothing.
         self.assertEqual(sorted(approve.LOADS), sorted(["track", *COMMAND_SKILLS]))
         for name in COMMAND_SKILLS:
             with self.subTest(name):
                 front, body = skill(name)
-                self.assertEqual(front["allowed-tools"], track)
+                self.assertEqual(
+                    front["allowed-tools"], track + ", Skill(github-tracking:track)"
+                )
                 self.assertTrue(front["argument-hint"])
                 self.assertEqual(body.count("$ARGUMENTS"), 1)
 
@@ -243,14 +247,10 @@ class CommandSkillsTest(unittest.TestCase):
                 self.assertIn(f"`github-tracking:{name}`", row)
                 self.assertTrue((PLUGIN / "skills" / name / "SKILL.md").is_file())
 
-    def test_those_that_run_gh_issue_commands_load_track_first(self):
-        # The hook holds back gh issue commands until track is loaded, whichever skill runs them.
+    def test_each_loads_track_first(self):
+        # track has the rules each follows, and the hook holds back gh issue commands until it's
+        # loaded, whichever skill runs them.
         for name in COMMAND_SKILLS:
-            if (
-                not any(r.startswith("gh issue") for r in GH_READS[name])
-                and name != "file"
-            ):
-                continue
             with self.subTest(name):
                 flat = " ".join(skill(name)[1].split())
                 self.assertIn(

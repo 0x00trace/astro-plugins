@@ -2,12 +2,14 @@
 name: show
 description: Use in a repo with a GitHub remote, or a folder of such repos, before you say where a project stands, such as when the user asks what's in progress, what's next or what's on the board. Runs github-tracking's board.py show and says where the project stands - what's in progress, what's next, and what's out of step on the repo's GitHub Projects board, with the command that fixes each. When the repo has no board, it offers /github-tracking:init.
 argument-hint: "[what to report on]"
-allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *)
+allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *), Skill(github-tracking:track)
 ---
 
 # Say where a project stands
 
 This skill was invoked with: `$ARGUMENTS`
+
+Unless this session has loaded the track skill (`github-tracking:track`), load it first, on its own: it has the rules for issues and the board that the fixes below follow, and the plugin's hook holds back `gh issue` commands until it's loaded.
 
 Run `board.py show`, and say where the project stands: what's in progress, what's next, and anything `show` marks as out of step, with the command that fixes each. Words in the argument say what to report on, such as a milestone or an issue. `board.py` finds the board linked to the repo you're in: pass `--repo OWNER/NAME` to show another repo's board, and `--project NUMBER` when a repo has more than one.
 
@@ -15,7 +17,7 @@ Run `board.py show`, and say where the project stands: what's in progress, what'
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show
 ```
 
-This skill reports. Fix what `show` marks when the user asks, or when the track skill's rules call for it, such as after a merge. Unless this session has loaded the track skill (`github-tracking:track`), load it first, on its own: it has the rules for issues and the board, and the plugin's hook holds back `gh issue` commands until it's loaded. Read PRs with `gh pr view` and `gh pr list`, taking fields with `--json` alone, each as a command on its own: those run without a permission prompt outside plan mode.
+Fix what `show` marks when the user asks, or when the track skill's rules call for it, such as after a merge. Read PRs with `gh pr view` and `gh pr list`, taking fields with `--json` alone, each as a command on its own: those run without a permission prompt outside plan mode.
 
 ## What show prints
 

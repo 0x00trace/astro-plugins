@@ -2,7 +2,7 @@
 name: file
 description: Use when the user asks to file, open or write up an issue in a repo with a GitHub remote. Loads the track skill, writes the issue by its rules - a scoped title, a type label, and a body with Problem, Goal and Acceptance criteria - and files it onto the repo's GitHub Projects board at Todo with board.py file.
 argument-hint: "DESCRIPTION"
-allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *)
+allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *), Skill(github-tracking:track)
 ---
 
 # File an issue
