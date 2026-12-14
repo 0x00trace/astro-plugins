@@ -1312,9 +1312,12 @@ CLOSED_LISTED = 10
 DESCRIPTION_SHOWN = 300
 
 
-def milestones(repo: str) -> str:
+def milestones(repo: str, theirs: str | None = None) -> str:
     """The repo's milestones, the open ones and then the closed ones, last closed first, each
-    with its due date and description, so a new one can be made the way they are."""
+    with its due date and description, so a new one can be made the way they are. theirs, from
+    not_mine: the repo isn't the user's, so its descriptions are left out. They're free text
+    its maintainers wrote, which a pre-approved command would hand Claude with no prompt, and
+    new-milestone makes none there to write like them."""
     found = milestones_of(repo, "all")
     lines = []
     for state in ("open", "closed"):
@@ -1329,7 +1332,7 @@ def milestones(repo: str) -> str:
             if state == "closed" and m.get("closed_at"):
                 about += f", closed {m['closed_at'][:10]}"
             # On one line, and cut where a long one would crowd out the rest.
-            goal = " ".join((m.get("description") or "").split())
+            goal = "" if theirs else " ".join((m.get("description") or "").split())
             if len(goal) > DESCRIPTION_SHOWN:
                 goal = goal[:DESCRIPTION_SHOWN].rstrip() + "…"
             lines.append(f"  {m['title']} ({about})" + (f": {goal}" if goal else ""))
@@ -1344,21 +1347,35 @@ def milestone_for(repo: str, title: str) -> dict:
     milestones = open_milestones(repo)
     title = title.strip()
     m = titled(milestones, title, "you mean")
-    if not m:
+    if m:
+        return m
+    have = ", ".join(m["title"] for m in milestones) or "none"
+    # new-milestone refuses a closed milestone's title, so it isn't the way out of this one.
+    closed = same_title(milestones_of(repo, "closed"), title)
+    if closed:
         raise Fail(
-            no_milestone(repo, milestones, title)
-            + (". Give one of those, or make" if milestones else ". Make")
-            + " it first with board.py new-milestone"
+            f"the milestone {closed['title']} is closed: {closed['html_url']}. Reopen it on "
+            f"GitHub first, or give an open one: {repo} has {have}"
         )
-    return m
+    raise Fail(
+        no_milestone(repo, milestones, title)
+        + (". Give one of those, or make" if milestones else ". Make")
+        + " it first with board.py new-milestone"
+    )
+
+
+# An issue or PR, with the milestone it's in.
+MILESTONE_OF = """query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){
+  issueOrPullRequest(number:$number){__typename ... on Issue{id milestone{title}}
+  ... on PullRequest{id milestone{title}}}}}"""
 
 
 def in_milestone(
     repo: str, refs: list[str], title: str, said: list[str] | None = None
 ) -> list[str]:
-    """Put issues and PRs in the repo's open milestone with that title. Each is found before
-    any changes, so a bad one changes none. said, when given, gets each change as it's made, as
-    in views."""
+    """Put issues and PRs in the repo's open milestone with that title, saying which milestone
+    each one left. Each is found before any changes, so a bad one changes none. said, when
+    given, gets each change as it's made, as in views."""
     said = [] if said is None else said
     m = milestone_for(repo, title)
     # By node id, so an item given twice, by number and by URL, is set once.
@@ -1371,19 +1388,39 @@ def in_milestone(
                 f"{named(repo, where, number)} is in {where}, and the milestone {m['title']} "
                 f"is {repo}'s: a milestone holds only its own repo's issues and PRs"
             )
-        node, _, shown = content(repo, ref)
-        found[node] = (number, shown)
-    for number, shown in found.values():
+        item = graphql(MILESTONE_OF, owner=owner, name=name, number=number)[
+            "repository"
+        ]["issueOrPullRequest"]
+        if not item:
+            raise Fail(f"{where} has no issue or PR #{number}")
+        was = (item.get("milestone") or {}).get("title")
+        found[item["id"]] = (number, named(repo, where, number), was)
+    for number, shown, was in found.values():
+        # A repo's milestones each have their own title.
+        if was == m["title"]:
+            said.append(f"{shown} was in the milestone {m['title']} already")
+            continue
         # Setting it again sets it to the same, so the call is made again after an error.
-        gh(
-            "api",
-            "-X",
-            "PATCH",
-            f"repos/{repo}/issues/{number}",
-            "-F",
-            f"milestone={m['number']}",
+        changed = json.loads(
+            gh(
+                "api",
+                "-X",
+                "PATCH",
+                f"repos/{repo}/issues/{number}",
+                "-F",
+                f"milestone={m['number']}",
+            )
         )
-        said.append(f"{shown} is in the milestone {m['title']}")
+        # GitHub answers 200 and leaves the milestone as it was for someone who can't set it.
+        if (changed.get("milestone") or {}).get("number") != m["number"]:
+            raise Fail(
+                f"GitHub left {shown} out of the milestone {m['title']}, "
+                f"as you can't set milestones in {repo}"
+            )
+        said.append(
+            f"{shown} is in the milestone {m['title']}"
+            + (f", moved from {was}" if was else "")
+        )
     return said
 
 
@@ -1705,7 +1742,7 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "sub":
                 out = "\n".join(sub(repo, args.parent, args.children, said))
             elif args.command == "milestones":
-                out = milestones(repo)
+                out = milestones(repo, theirs)
             elif args.command == "milestone":
                 out = "\n".join(in_milestone(repo, args.items, args.title, said))
             elif args.command == "new-milestone":

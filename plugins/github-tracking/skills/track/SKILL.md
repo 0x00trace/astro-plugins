@@ -79,7 +79,7 @@ Branches, commits and merges follow the user's own rules and the repo's.
 
 ## Milestones
 
-A milestone is a target that ends, with the issues and PRs that get the repo there. `board.py file --milestone` and `board.py milestone` put an item in an open one, by its title in any case. They make none: given a title that no open milestone has, they change nothing and list the open ones, so a mistyped title can't make a milestone.
+A milestone is a target that ends, with the issues and PRs that get the repo there. `board.py file --milestone` and `board.py milestone` put an item in an open one, by its title in any case. They make none: given a title that no open milestone has, they change nothing and list the open ones, so a mistyped title can't make a milestone. Given the title of a closed one, they say it's closed and give its URL: the user reopens it on GitHub, or you give an open one. `milestone` says which milestone an item left, as in `#13 is in the milestone v1.2.0, moved from v1.1.0`, so check the item numbers before you run it.
 
 `board.py new-milestone` makes one. When you make a milestone, make it the way projects on GitHub usually do:
 
