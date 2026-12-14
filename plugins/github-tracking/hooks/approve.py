@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Approve the track skill's commands once the session has loaded the skill, and hold back gh
-issue commands until it has.
+"""Approve the track skill's commands once the session has loaded it or one of the command skills
+that share its allowed-tools, and hold back gh issue commands until it has loaded track.
 
 A skill's allowed-tools approve its commands only in the turn the skill was invoked in, so a later
 turn's board.py show or update stopped for a permission prompt. This PreToolUse hook approves a
@@ -29,6 +29,10 @@ import sys
 from pathlib import Path
 
 SKILL = Path("skills/track/SKILL.md")
+# The skills whose allowed-tools are the track skill's. Once the session has loaded any of them, the
+# hook approves those commands and the gh reads in later turns. Holding back gh issue commands
+# waits for track itself, as its rules are the ones they're for.
+LOADS = ("track", "show", "start", "file", "update")
 # A rule the hook can follow: Bash(PREFIX *), as the track skill writes each of its rules.
 RULE = re.compile(r"Bash\(([^()]+?) \*\)")
 # Characters a word may hold outside quotes, none of which a shell treats as syntax.
@@ -160,11 +164,11 @@ def holds_back(command: str) -> bool:
     return ISSUE.search(head) is not None
 
 
-def loaded(transcript: str, root: str) -> bool:
-    """Whether the session has loaded the track skill: the text block Claude Code adds to the
-    conversation when it does, which starts with the skill's folder. Text Claude reads, such as an
-    issue body, comes back inside a tool result, never as such a block."""
-    mark = f"Base directory for this skill: {root}/skills/track"
+def loaded(transcript: str, root: str, names: tuple[str, ...] = ("track",)) -> bool:
+    """Whether the session has loaded one of the plugin's skills named: the text block Claude Code
+    adds to the conversation when it does, which starts with the skill's folder. Text Claude reads,
+    such as an issue body, comes back inside a tool result, never as such a block."""
+    marks = [f"Base directory for this skill: {root}/skills/{name}" for name in names]
     with open(transcript, encoding="utf-8", errors="replace") as lines:
         for line in lines:
             if "Base directory for this skill: " not in line:
@@ -178,8 +182,8 @@ def loaded(transcript: str, root: str) -> bool:
                 if not isinstance(block, dict) or block.get("type") != "text":
                     continue
                 text = block.get("text")
-                if isinstance(text, str) and (
-                    text == mark or text.startswith(mark + "\n")
+                if isinstance(text, str) and any(
+                    text == mark or text.startswith(mark + "\n") for mark in marks
                 ):
                     return True
     return False
@@ -204,7 +208,7 @@ def decide(event: dict) -> tuple[str, str] | None:
         return None
     skill = (Path(root) / SKILL).read_text(encoding="utf-8")
     prefixes = rules(skill, root) + READS
-    if approves(command, prefixes) and loaded(event["transcript_path"], root):
+    if approves(command, prefixes) and loaded(event["transcript_path"], root, LOADS):
         return "allow", "the github-tracking track skill's commands"
     return None
 

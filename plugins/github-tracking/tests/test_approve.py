@@ -33,9 +33,9 @@ def transcript(*entries):
     return f.name
 
 
-def skill_loaded(root):
+def skill_loaded(root, name="track"):
     # As Claude Code adds the skill to the conversation when the skill is invoked.
-    text = MARK.format(root=root) + "\n\n# Track work on GitHub\n"
+    text = MARK.format(root=root).replace("/track", f"/{name}") + "\n\n# A skill\n"
     return {
         "type": "user",
         "isMeta": True,
@@ -62,7 +62,13 @@ class Rules(unittest.TestCase):
         skill = (PLUGIN / "skills" / "track" / "SKILL.md").read_text()
         line = re.search(r"^allowed-tools: (.*)$", skill, re.MULTILINE)[1]
         written = re.findall(r"Bash\([^)]*\)", line)
-        self.assertEqual(", ".join(written), line.strip())
+        # Its other rules only load the plugin's command skills, which runs nothing.
+        others = [r for r in line.strip().split(", ") if not r.startswith("Bash(")]
+        self.assertEqual(", ".join(written + others), line.strip())
+        for rule in others:
+            self.assertRegex(
+                rule, r"^Skill\(github-tracking:(show|start|file|update)\)$"
+            )
         self.assertEqual(
             [f"Bash({p.replace(ROOT, '$' + '{CLAUDE_PLUGIN_ROOT}')} *)" for p in RULES],
             written,
@@ -493,6 +499,45 @@ class HoldsBackIssueCommands(unittest.TestCase):
         ):
             with self.subTest(event=broken):
                 self.assertEqual(run(broken), (0, "", ""))
+
+
+class CommandSkills(unittest.TestCase):
+    # show, start, file and update share track's allowed-tools, so once one of them is loaded,
+    # the hook approves those commands in later turns. gh issue commands still wait for track.
+    def event(self, command, name):
+        path = transcript(skill_loaded(PLUGIN, name))
+        self.addCleanup(os.unlink, path)
+        return {
+            "tool_name": "Bash",
+            "permission_mode": "default",
+            "transcript_path": path,
+            "tool_input": {"command": command},
+        }
+
+    def test_each_approves_board_py_and_gh_pr_reads_but_holds_back_gh_issue(self):
+        for name in ("show", "start", "file", "update"):
+            with self.subTest(name):
+                self.assertIn(name, approve.LOADS)
+                for command in (
+                    f"python3 {PLUGIN}/scripts/board.py show",
+                    "gh pr view 41 --json baseRefName",
+                ):
+                    _, out, _ = run(self.event(command, name))
+                    decision = json.loads(out)["hookSpecificOutput"]
+                    self.assertEqual(decision["permissionDecision"], "allow", command)
+                _, out, _ = run(self.event("gh issue view 3", name))
+                decision = json.loads(out)["hookSpecificOutput"]
+                self.assertEqual(decision["permissionDecision"], "deny")
+                self.assertIn(
+                    "github-tracking:track", decision["permissionDecisionReason"]
+                )
+
+    def test_a_skill_outside_the_list_approves_nothing(self):
+        # init and migrate have allowed-tools of their own, which last only for their turn.
+        for name in ("init", "migrate", "trackx", "show-x"):
+            with self.subTest(name):
+                command = f"python3 {PLUGIN}/scripts/board.py show"
+                self.assertEqual(run(self.event(command, name)), (0, "", ""))
 
 
 class Readme(unittest.TestCase):
