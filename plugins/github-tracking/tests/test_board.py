@@ -95,10 +95,11 @@ def item(
     linked=(),
     reopened=None,
     repo=None,
+    body=None,
 ):
     """linked: the PRs linked to close an issue, as (number, mergedAt) or (number, mergedAt,
     repo), with None for one not merged. reopened: when the issue was last reopened. repo: the
-    repo an issue or PR is in, when it matters."""
+    repo an issue or PR is in, when it matters. body: an issue's body."""
     content = {"__typename": kind, "title": title}
     if number is not None:
         content |= {"number": number, "state": state}
@@ -117,6 +118,7 @@ def item(
                 ]
             },
             "timelineItems": {"nodes": [{"createdAt": reopened}] if reopened else []},
+            "body": body,
         }
     # Its field values as GitHub lists them: Title's and others as {}, single selects by name.
     values = [{}]
@@ -244,6 +246,7 @@ class FakeGh:
         cant_label=False,
         created="2026-10-01T00:00:00Z",
         in_milestones=None,
+        bodies=None,
     ):
         """priority is the board's Priority field: None for none, its option names for a
         single select, or ("text", name) for a text field with that name."""
@@ -277,6 +280,10 @@ class FakeGh:
         self.made_milestones, self.milestoned = [], []
         # in_milestones: the title of the milestone an issue or PR is in, by its number.
         self.in_milestones = dict(in_milestones or {})
+        # bodies: each issue's body by its number, as the REST API gives it, with None for none.
+        # edited: each body sent, as (number, body), by PATCH.
+        self.bodies = dict(bodies or {})
+        self.edited = []
         self.parents = {}
         # Each board with its own Status field, which updateProjectV2Field changes.
         self.boards = [
@@ -354,6 +361,24 @@ class FakeGh:
         self.calls.append(args)
         if args[:2] == ("repo", "view"):
             return "o/r\n"
+        issue = next(
+            (a for a in args[1:4] if re.fullmatch(r"repos/[^/]+/[^/]+/issues/\d+", a)),
+            None,
+        )
+        if args[0] == "api" and issue and "-F" not in args:
+            number = int(issue.rsplit("/", 1)[1])
+            if "PATCH" in args:
+                body = json.loads(input)["body"]
+                self.edited.append((number, body))
+                self.bodies[number] = body
+            kind = self.contents.get(number, (None, None))[1]
+            if number not in self.bodies and kind != "PullRequest":
+                raise board.Fail("gh: Not Found (HTTP 404)")
+            # The REST API gives a PR as an issue too, with its pull_request.
+            return json.dumps(
+                {"number": number, "body": self.bodies.get(number)}
+                | ({"pull_request": {"url": "u"}} if kind == "PullRequest" else {})
+            )
         if args[0] == "api" and "/labels" in args[1]:
             if "POST" not in args:
                 return "".join(f"{n}\n" for n in self.labels)
@@ -1071,6 +1096,217 @@ class Sub(BoardTest):
         self.assertIn("the issue already has a parent", err)
 
 
+class Tick(BoardTest):
+    CRITERIA = (
+        "### Problem\n\nIt's slow.\n\n### Goal\n\nMake it fast.\n\n### Acceptance criteria\n\n"
+        "- [ ] one\n- [ ] two\n- [ ] three\n- [x] four\n- [ ] five\n"
+    )
+
+    def test_ticks_the_items_named_and_prints_the_checklist(self):
+        fake = self.use(FakeGh(bodies={12: self.CRITERIA}))
+        code, out, err = self.run_main("tick", "12", "1", "3")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out,
+            "Ticked items 1 and 3 of #12's acceptance criteria\n"
+            "#12's acceptance criteria, 3 of 5 ticked:\n"
+            "  1. [x] one\n  2. [ ] two\n  3. [x] three\n  4. [x] four\n  5. [ ] five\n",
+        )
+        self.assertEqual(
+            fake.edited,
+            [
+                (
+                    12,
+                    self.CRITERIA.replace("- [ ] one", "- [x] one").replace(
+                        "- [ ] three", "- [x] three"
+                    ),
+                )
+            ],
+        )
+
+    def test_all_ticks_every_item(self):
+        fake = self.use(FakeGh(bodies={12: self.CRITERIA}))
+        code, out, err = self.run_main("tick", "12", "--all")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out.splitlines()[:3],
+            [
+                "Ticked items 1, 2, 3 and 5 of #12's acceptance criteria",
+                "Item 4 was ticked already",
+                "#12's acceptance criteria, 5 of 5 ticked:",
+            ],
+        )
+        self.assertEqual(fake.edited, [(12, self.CRITERIA.replace("[ ]", "[x]"))])
+
+    def test_the_checklist_is_the_task_list_under_acceptance_criteria(self):
+        # A task list elsewhere in the body, such as steps in the Problem, stays as it is. The
+        # section runs to the next heading of its level, past a smaller one inside it.
+        body = (
+            "### Problem\n\n- [ ] a step in the problem\n\n"
+            "### Acceptance criteria\n\n- [ ] one\n  - [ ] nested\n"
+            "#### Detail\n\n- [ ] under a smaller heading\n\n"
+            "### Notes\n\n- [ ] a later task\n"
+        )
+        fake = self.use(FakeGh(bodies={12: body}))
+        code, out, err = self.run_main("tick", "12", "--all")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out.splitlines()[1:],
+            [
+                "#12's acceptance criteria, 3 of 3 ticked:",
+                "  1. [x] one",
+                "  2. [x] nested",
+                "  3. [x] under a smaller heading",
+            ],
+        )
+        sent = fake.edited[0][1]
+        self.assertIn("- [ ] a step in the problem", sent)
+        self.assertIn("- [ ] a later task", sent)
+        self.assertEqual(sent.count("[x]"), 3)
+
+    def test_with_no_heading_every_task_list_item_is_the_checklist(self):
+        # Each list marker GitHub takes, nested and quoted ones too, but not a box in fenced code
+        # or one that isn't a box.
+        body = (
+            "Steps:\n\n- [ ] dash\n* [ ] star\n+ [x] plus\n1. [ ] ordered\n2) [ ] paren\n"
+            "   - [ ] nested\n> - [ ] quoted\n\n```\n- [ ] in code\n```\n\n"
+            "~~~md\n- [ ] in tildes\n```\n- [ ] still in tildes\n~~~\n\n"
+            "- [] not a box\n- [ ]no space\nsee - [ ] mid-line\n- [y] not a box\n"
+        )
+        fake = self.use(FakeGh(bodies={12: body}))
+        code, out, err = self.run_main("tick", "12", "--all")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "Ticked items 1, 2, 4, 5, 6 and 7 of #12's checklist",
+                "Item 3 was ticked already",
+                "#12's checklist, 7 of 7 ticked:",
+                "  1. [x] dash",
+                "  2. [x] star",
+                "  3. [x] plus",
+                "  4. [x] ordered",
+                "  5. [x] paren",
+                "  6. [x] nested",
+                "  7. [x] quoted",
+            ],
+        )
+        expected = body
+        for task in ("- [ ] dash", "* [ ] star", "1. [ ] ordered", "2) [ ] paren"):
+            expected = expected.replace(task, task.replace("[ ]", "[x]"))
+        expected = expected.replace("   - [ ] nested", "   - [x] nested")
+        expected = expected.replace("> - [ ] quoted", "> - [x] quoted")
+        self.assertEqual(fake.edited, [(12, expected)])
+
+    def test_reads_the_body_just_before_it_writes_and_changes_only_the_boxes_named(
+        self,
+    ):
+        # Line endings, spaces and other text go back as GitHub gave them, and an edit made on
+        # GitHub since Claude read the issue stays, as tick reads it again just before it writes.
+        body = (
+            "### Acceptance criteria\r\n\r\n- [ ] one  \r\n- [ ] two — ünïcode\t\r\n"
+            "- [X] three\r\n\r\n<!-- note -->\r\nend"
+        )
+        fake = self.use(FakeGh(bodies={12: body}))
+        code, out, err = self.run_main("tick", "12", "2")
+        self.assertEqual(code, 0, err)
+        self.assertIn("  3. [x] three", out)
+        [(number, sent)] = fake.edited
+        self.assertEqual(number, 12)
+        self.assertEqual(len(sent), len(body))
+        changed = [i for i, (a, b) in enumerate(zip(body, sent)) if a != b]
+        self.assertEqual(changed, [body.index("[ ] two") + 1])
+        self.assertEqual(sent[changed[0]], "x")
+        # The read is the call just before the write.
+        self.assertEqual(
+            fake.calls[-2:],
+            [
+                ("api", "repos/o/r/issues/12"),
+                ("api", "-X", "PATCH", "repos/o/r/issues/12", "--input", "-"),
+            ],
+        )
+
+    def test_refuses_a_number_the_checklist_lacks_and_changes_nothing(self):
+        for argv, said in (
+            (["2", "6"], "no item 6"),
+            (["0"], "no item 0"),
+            (["7", "9"], "no item 7 and 9"),
+        ):
+            with self.subTest(argv=argv):
+                fake = self.use(FakeGh(bodies={12: self.CRITERIA}))
+                code, out, err = self.run_main("tick", "12", *argv)
+                self.assertEqual((code, out), (1, ""))
+                self.assertEqual(
+                    err,
+                    f"board.py: #12's acceptance criteria have 5 items, so there's {said}. "
+                    "Nothing changed\n",
+                )
+                self.assertEqual(fake.edited, [])
+
+    def test_refuses_an_issue_with_no_checklist_and_changes_nothing(self):
+        for body, why in (
+            ("Fix it.", "no task-list item (- [ ]) in its body"),
+            (None, "no task-list item (- [ ]) in its body"),
+            ("```\n- [ ] in code\n```\n", "no task-list item (- [ ]) in its body"),
+            (
+                "### Acceptance criteria\n\nNone yet.\n\n### Notes\n\n- [ ] later\n",
+                "no task-list item (- [ ]) under its Acceptance criteria heading",
+            ),
+        ):
+            with self.subTest(body=body):
+                fake = self.use(FakeGh(bodies={12: body}))
+                code, _, err = self.run_main("tick", "12", "--all")
+                self.assertEqual(code, 1)
+                self.assertEqual(
+                    err, f"board.py: #12 has no checklist: {why}. Nothing changed\n"
+                )
+                self.assertEqual(fake.edited, [])
+
+    def test_an_item_ticked_already_stays_ticked_and_it_says_so(self):
+        fake = self.use(FakeGh(bodies={12: self.CRITERIA}))
+        code, out, err = self.run_main("tick", "12", "4")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out.splitlines()[:2],
+            ["Item 4 was ticked already", "#12's acceptance criteria, 1 of 5 ticked:"],
+        )
+        # Nothing to tick, so nothing is written.
+        self.assertEqual(fake.edited, [])
+        self.assertFalse(any("PATCH" in c for c in fake.calls))
+
+    def test_refuses_a_pull_request_or_an_issue_that_isn_t_there(self):
+        for ref, said in (
+            ("9", "#9 is a pull request; tick takes an issue"),
+            ("99", "o/r has no issue #99"),
+        ):
+            with self.subTest(ref):
+                fake = self.use(FakeGh(bodies={12: self.CRITERIA}))
+                code, _, err = self.run_main("tick", ref, "1")
+                self.assertEqual((code, err), (1, f"board.py: {said}\n"))
+                self.assertEqual(fake.edited, [])
+
+    def test_takes_the_items_numbers_or_all_but_not_both(self):
+        for argv in (["tick", "12"], ["tick", "12", "1", "--all"]):
+            with self.subTest(argv=argv):
+                fake = self.use(FakeGh(bodies={12: self.CRITERIA}))
+                with self.assertRaises(SystemExit) as stop:
+                    self.run_main(*argv)
+                self.assertEqual(stop.exception.code, 2)
+                self.assertEqual(fake.calls, [])
+
+    def test_an_issue_in_another_repo_by_its_url_or_as_show_names_it(self):
+        for ref in ("https://github.com/x/y/issues/12", "x/y#12"):
+            with self.subTest(ref):
+                fake = self.use(FakeGh(bodies={12: self.CRITERIA}))
+                code, out, err = self.run_main("tick", ref, "1")
+                self.assertEqual(code, 0, err)
+                self.assertTrue(
+                    out.startswith("Ticked item 1 of x/y#12's acceptance criteria\n"),
+                    out,
+                )
+                self.assertIn(("api", "repos/x/y/issues/12"), fake.calls)
+
+
 class Update(BoardTest):
     def test_posts_the_body_given_with_the_status_graphql_spells(self):
         fake = self.use(FakeGh())
@@ -1328,6 +1564,47 @@ class Show(BoardTest):
         self.assertEqual(
             board.show("o/r", None).splitlines()[1:],
             ["Open milestones: none", NO_UPDATE],
+        )
+
+    def test_counts_the_criteria_ticked_after_an_issue_in_review(self):
+        # The user checks an issue in review before its PR merges, so show says how many of its
+        # criteria are left, and nothing for one with them all ticked or with no checklist.
+        criteria = (
+            "### Problem\n\n- [ ] a step\n\n### Acceptance criteria\n\n"
+            "- [x] one\n- [X] two\n- [ ] three\n- [ ] four\n- [ ] five\n"
+        )
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item("In Review", 12, "half", body=criteria),
+                        item("In Review", 13, "all ticked", body="- [x] a\n- [X] b\n"),
+                        item("In Review", 14, "no checklist", body="Fix it."),
+                        item("In Review", 15, "no body"),
+                        item("In Progress", 16, "started", body=criteria),
+                        item(
+                            "In Review",
+                            18,
+                            "merged",
+                            body=criteria,
+                            linked=[(41, "2026-11-01T00:00:00Z")],
+                        ),
+                    ]
+                ]
+            )
+        )
+        self.assertEqual(
+            board.show("o/r", None).splitlines()[2:-1],
+            [
+                "In Progress:",
+                "  #16 started",
+                "In Review:",
+                "  #12 half (2 of 5 ticked)",
+                "  #13 all ticked",
+                "  #14 no checklist",
+                "  #15 no body",
+                "  #18 merged (2 of 5 ticked) (PR #41 merged)",
+            ],
         )
 
     def test_lists_the_board_s_priorities_when_it_has_them(self):
@@ -2560,6 +2837,7 @@ class NotYours(BoardTest):
         ["views"],
         ["close-milestone", "v1"],
         ["milestone", "7", "v1"],
+        ["tick", "7", "1"],
     )
 
     def test_file_refuses_it_even_with_not_mine(self):
@@ -2670,6 +2948,7 @@ class NotYours(BoardTest):
                 self.assertEqual((fake.filed, fake.made_labels), ([], []))
                 self.assertEqual(fake.closed_milestones, [])
                 self.assertEqual(fake.milestoned, [])
+                self.assertEqual(fake.edited, [])
 
     def test_show_leaves_out_its_issues_that_aren_t_on_the_board(self):
         # Which issues go on its board is its maintainers' choice.
@@ -2715,6 +2994,24 @@ class NotYours(BoardTest):
         self.assertEqual(code, 1)
         self.assertIn("x/y belongs to o, and your permission on it is triage", err)
         self.assertEqual(fake.mutations("addSubIssue"), [])
+
+    def test_tick_checks_the_repo_of_the_issue_it_changes(self):
+        # An issue given by URL can be in another repo than the checkout, and that's the one changed.
+        for ref in ("https://github.com/x/y/issues/12", "x/y#12"):
+            with self.subTest(ref):
+                fake = self.use(
+                    FakeGh(permission={"x/y": "TRIAGE"}, bodies={12: "- [ ] one\n"})
+                )
+                code, _, err = self.run_main("tick", ref, "1")
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    "x/y belongs to o, and your permission on it is triage", err
+                )
+                self.assertIn("add --not-mine", err)
+                self.assertEqual(fake.edited, [])
+                code, _, err = self.run_main("tick", ref, "1", "--not-mine")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(fake.edited, [(12, "- [x] one\n")])
 
     def test_sub_checks_the_repo_of_a_parent_named_as_show_names_it(self):
         fake = self.use(FakeGh(permission={"x/y": "TRIAGE"}))

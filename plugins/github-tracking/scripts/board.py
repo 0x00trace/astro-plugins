@@ -4,9 +4,10 @@
 It finds the board linked to the repo and the board's Status and Priority fields itself, so no
 repo needs to keep a project's ids in its CLAUDE.md. Commands: show where the board stands, file an
 issue onto the board, move issues and PRs to a status (adding them to the board first), make
-issues sub-issues of another, set an issue's or PR's priority, post a status update, give the
-board its In Review status and its views, list the repo's milestones, put issues and PRs in one,
-make one, close one whose issues and PRs are closed, and show and set up how the repo merges.
+issues sub-issues of another, set an issue's or PR's priority, tick an issue's acceptance criteria,
+post a status update, give the board its In Review status and its views, list the repo's
+milestones, put issues and PRs in one, make one, close one whose issues and PRs are closed, and
+show and set up how the repo merges.
 Stdlib only, so any python3 runs it.
 """
 
@@ -667,6 +668,114 @@ def parent_of(issue: str) -> str | None:
     return ((found["node"] or {}).get("parent") or {}).get("id")
 
 
+# A task-list item as GitHub renders one: a list marker, in any blockquote, then a box, [ ] or [x],
+# and a space or the line's end. The box is the group box.
+TASK = re.compile(
+    r"(?:[ \t]*>)*[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+(?P<box>\[[ xX]\])(?=[ \t]|\r?$)"
+)
+# An ATX heading: its #s and its text, without any closing #s.
+HEADING = re.compile(r"[ \t]{0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t#]*\r?$")
+# A line that opens or closes fenced code, in any blockquote.
+FENCE = re.compile(r"(?:[ \t]*>)*[ \t]*(`{3,}|~{3,})")
+CRITERIA = "acceptance criteria"
+
+
+def checklist(body: str) -> tuple[list[tuple[int, int, bool, str]], bool]:
+    """An issue's checklist, and whether it's under an Acceptance criteria heading: the task-list
+    items under the first such heading, up to the next heading of its level or above, or every
+    task-list item in the body when it has none. Each item is (its line's index, the box's index in
+    that line, whether it's ticked, its text), with the body split at each newline. A box in fenced code is text, as
+    GitHub shows it."""
+    items, section, fence = [], None, None
+    for at, line in enumerate(body.split("\n")):
+        opened = FENCE.match(line)
+        if fence:
+            if opened and opened[1][0] == fence[0] and len(opened[1]) >= len(fence):
+                fence = None
+            continue
+        if opened:
+            fence = opened[1]
+            continue
+        heading = HEADING.match(line)
+        if heading:
+            level = len(heading[1])
+            if section is None and (heading[2] or "").strip().casefold() == CRITERIA:
+                section, items = level, []
+            elif section is not None and level <= section:
+                break
+            continue
+        task = TASK.match(line)
+        if task:
+            text = line[task.end() :].strip()
+            items.append((at, task.start("box"), task["box"] != "[ ]", text))
+    return items, section is not None
+
+
+def listed(numbers: list[int]) -> str:
+    """Numbers as a sentence lists them: 1, 1 and 3, or 1, 3 and 4."""
+    words = [str(n) for n in numbers]
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def tick(repo: str, ref: str, numbers: list[int] | None) -> str:
+    """Tick items of an issue's checklist by their numbers from 1, or every item when numbers is
+    None, and print the checklist. It reads the body just before it writes and changes nothing in
+    it but the boxes of the items named, so an edit made on GitHub since the issue was last read
+    stays. A number the checklist lacks changes nothing."""
+    owner, name, number = parse(repo, ref)
+    shown = named(repo, f"{owner}/{name}", number)
+    path = f"repos/{owner}/{name}/issues/{number}"
+    issue = unless_missing(lambda: rest(path))
+    if not issue:
+        raise Fail(f"{owner}/{name} has no issue #{number}")
+    if issue.get("pull_request"):
+        raise Fail(f"{shown} is a pull request; tick takes an issue")
+    body = issue.get("body") or ""
+    items, criteria = checklist(body)
+    what = f"{shown}'s " + ("acceptance criteria" if criteria else "checklist")
+    if not items:
+        raise Fail(
+            f"{shown} has no checklist: "
+            + (
+                "no task-list item (- [ ]) under its Acceptance criteria heading"
+                if criteria
+                else "no task-list item (- [ ]) in its body"
+            )
+            + ". Nothing changed"
+        )
+    wanted = range(1, len(items) + 1) if numbers is None else sorted(set(numbers))
+    missing = [n for n in wanted if not 1 <= n <= len(items)]
+    if missing:
+        raise Fail(
+            f"{what} {'has' if not criteria else 'have'} {len(items)} "
+            f"item{'s' if len(items) > 1 else ''}, so there's no item {listed(missing)}. "
+            "Nothing changed"
+        )
+    lines = body.split("\n")
+    new = [n for n in wanted if not items[n - 1][2]]
+    already = [n for n in wanted if items[n - 1][2]]
+    for n in new:
+        at, box, _, _ = items[n - 1]
+        lines[at] = lines[at][: box + 1] + "x" + lines[at][box + 2 :]
+    if new:
+        rest(path, {"body": "\n".join(lines)}, "PATCH")
+    out = []
+    if new:
+        out.append(f"Ticked item{'s' if len(new) > 1 else ''} {listed(new)} of {what}")
+    if already:
+        out.append(
+            f"Item{'s' if len(already) > 1 else ''} {listed(already)} "
+            f"{'were' if len(already) > 1 else 'was'} ticked already"
+        )
+    done = sum(1 for n, i in enumerate(items, 1) if i[2] or n in new)
+    out.append(f"{what}, {done} of {len(items)} ticked:")
+    out += [
+        f"  {n}. [{'x' if i[2] or n in new else ' '}] {i[3]}"
+        for n, i in enumerate(items, 1)
+    ]
+    return "\n".join(out)
+
+
 def update(repo: str, project: int | None, status: str, body: str) -> str:
     if status not in UPDATE_STATUSES:
         raise Fail(
@@ -1029,7 +1138,7 @@ ITEMS = (
   items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
     status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
     fieldValues(first:100){nodes{... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2FieldCommon{name}}}}}
-    content{__typename ... on Issue{number title state repository{nameWithOwner}
+    content{__typename ... on Issue{number title state repository{nameWithOwner} body
       closedByPullRequestsReferences(first:100,includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}}
       timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}
     ... on PullRequest{number title state repository{nameWithOwner}} ... on DraftIssue{title}}}}}}}"""
@@ -1187,6 +1296,12 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         elif status.casefold() in ("in progress", IN_REVIEW[0].casefold()) and (
             c.get("__typename") == "Issue"
         ):
+            # An issue in review with criteria left to tick, which the user checks before it merges.
+            if status.casefold() == IN_REVIEW[0].casefold():
+                criteria, _ = checklist(c.get("body") or "")
+                ticked = sum(1 for _, _, done, _ in criteria if done)
+                if ticked < len(criteria):
+                    label += f" ({ticked} of {len(criteria)} ticked)"
             merged = merged_prs(repo, c)
             if merged:
                 label += f" ({'PR' if len(merged) == 1 else 'PRs'} {', '.join(merged)} merged)"
@@ -2052,6 +2167,21 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="its body, as Markdown text, as for file",
     )
+    t = commands.add_parser(
+        "tick",
+        parents=[options, writes],
+        help="tick items of an issue's acceptance criteria, or of every task list in its body when "
+        "it has no such heading",
+    )
+    t.add_argument("issue", help="its number, OWNER/NAME#N or URL")
+    t.add_argument(
+        "items",
+        nargs="*",
+        type=int,
+        metavar="N",
+        help="each item's number in the checklist, from 1",
+    )
+    t.add_argument("--all", action="store_true", help="tick every item")
     commands.add_parser(
         "milestones",
         parents=[options],
@@ -2114,6 +2244,12 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(text, str) or text == "--":
             # Python 3.11.4's argparse reads --body=-- as [] and later releases as "--".
             parser.error(f"--{name}: a {name} of only -- isn't taken")
+    if args.command == "tick" and bool(args.items) == args.all:
+        parser.error(
+            "tick takes the numbers of the items to tick, or --all, not both"
+            if args.all
+            else "tick needs the numbers of the items to tick, or --all"
+        )
 
     try:
         if args.repo and not re.fullmatch(r"[^/\s]+/[^/\s]+", args.repo):
@@ -2125,6 +2261,9 @@ def main(argv: list[str] | None = None) -> int:
             changed = sorted(
                 {repo_of(repo, ref) for ref in (args.parent, *args.children)}
             )
+        # tick changes the issue, which a URL can put in another repo too.
+        if args.command == "tick":
+            changed = [repo_of(repo, args.issue)]
         theirs = next(filter(None, map(not_mine, changed)), None)
         # file, update and new-milestone post text, and --not-mine is a flag Claude adds
         # itself, so they post only in the user's own repos and on their boards. Anyone can open
@@ -2197,6 +2336,8 @@ def main(argv: list[str] | None = None) -> int:
                 )
             elif args.command == "sub":
                 out = "\n".join(sub(repo, args.parent, args.children, said))
+            elif args.command == "tick":
+                out = tick(repo, args.issue, None if args.all else args.items)
             elif args.command == "milestones":
                 out = milestones(repo, theirs)
             elif args.command == "milestone":
