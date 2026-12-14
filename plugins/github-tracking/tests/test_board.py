@@ -1,5 +1,6 @@
 import base64
 import contextlib
+import html as markup
 import io
 import json
 import re
@@ -96,10 +97,12 @@ def item(
     reopened=None,
     repo=None,
     body=None,
+    html=None,
 ):
     """linked: the PRs linked to close an issue, as (number, mergedAt) or (number, mergedAt,
     repo), with None for one not merged. reopened: when the issue was last reopened. repo: the
-    repo an issue or PR is in, when it matters. body: an issue's body."""
+    repo an issue or PR is in, when it matters. body: an issue's body, which GitHub shows as html,
+    or as html_of gives it."""
     content = {"__typename": kind, "title": title}
     if number is not None:
         content |= {"number": number, "state": state}
@@ -118,7 +121,9 @@ def item(
                 ]
             },
             "timelineItems": {"nodes": [{"createdAt": reopened}] if reopened else []},
-            "body": body,
+            "id": f"I{number}",
+            # Not a field ITEMS asks for: what FakeGh gives as its bodyHTML.
+            "_html": html_of(body) if html is None else html,
         }
     # Its field values as GitHub lists them: Title's and others as {}, single selects by name.
     values = [{}]
@@ -215,29 +220,50 @@ GATEWAY = "gh: HTTP 502: Bad Gateway (https://api.github.com/graphql)"
 TIMEOUT = "gh: HTTP 504: Gateway Timeout (https://api.github.com/graphql)"
 
 
-def render(body):
-    """The boxes GitHub shows in a body, ticked or not, for a body with no HTML, indented code or
-    other Markdown a test about what GitHub shows gives as FakeGh's rendered."""
-    boxes, fence = [], None
-    for line in (body or "").split("\n"):
-        opened = re.match(r"\s*(```|~~~)", line)
-        if opened and (fence is None or fence == opened[1]):
-            fence = None if fence else opened[1]
-            continue
-        task = re.match(r"(?:\s*>)*\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\](?:\s|$)", line)
-        if task and not fence:
-            boxes.append(task[1] != " ")
-    return boxes
-
-
-def box(ticked):
-    """A box as GitHub gives it in an issue's body_html."""
+def box(ticked, text="item"):
+    """A task-list item as GitHub gives it in an issue's body_html."""
     return (
         '<li class="task-list-item"><input type="checkbox" id="" disabled="" '
         'class="task-list-item-checkbox" aria-label="'
         + ('Completed task" checked=""' if ticked else 'Incomplete task"')
-        + "> item</li>\n"
+        + f"> {markup.escape(text)}</li>\n"
     )
+
+
+def html_of(body):
+    """An issue's body as GitHub shows it, its body_html, for Markdown with only # headings, task
+    lists, fenced code, comments and lines of text. A test of other Markdown, such as an underlined
+    heading or indented code, gives FakeGh the html GitHub renders."""
+    out, fence, comment = [], None, False
+    for line in (body or "").split("\n"):
+        line = line.rstrip("\r")
+        if comment:
+            comment = "-->" not in line
+            continue
+        opened = re.match(r"\s*(?:>\s*)*(`{3,}|~{3,})(.*)", line)
+        if opened and opened[1][0] == "`" and "`" in opened[2]:
+            opened = None
+        if fence or opened:
+            if not fence:
+                fence = opened[1]
+            elif opened and opened[1][0] == fence[0] and not opened[2].strip():
+                fence = None
+            continue
+        if re.match(r"\s*<!--", line):
+            comment = "-->" not in line.split("<!--", 1)[1]
+            continue
+        heading = re.match(r" {0,3}(#{1,6})\s+(.*?)[\s#]*$", line)
+        task = re.match(
+            r"(?:\s*>)*\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\](?:\s+(.*)|$)", line
+        )
+        if heading:
+            level = len(heading[1])
+            out.append(f"<h{level}>{markup.escape(heading[2])}</h{level}>")
+        elif task:
+            out.append(box(task[1] != " ", task[2] or ""))
+        elif line.strip():
+            out.append(f"<p>{markup.escape(line.strip())}</p>")
+    return "\n".join(out)
 
 
 class FakeGh:
@@ -272,7 +298,7 @@ class FakeGh:
         created="2026-10-01T00:00:00Z",
         in_milestones=None,
         bodies=None,
-        rendered=None,
+        html=None,
         keeps_body=False,
     ):
         """priority is the board's Priority field: None for none, its option names for a
@@ -311,10 +337,11 @@ class FakeGh:
         # edited: each body sent, as (number, body), by PATCH.
         self.bodies = dict(bodies or {})
         self.edited = []
-        # rendered: the boxes GitHub shows in an issue's body, ticked or not, by its number, when
-        # they aren't those render finds. keeps_body: GitHub answers an edit with the body as it
-        # was and saves nothing, as for someone who can't edit the issue.
-        self.rendered = dict(rendered or {})
+        # html: an issue's body_html by its number, when it isn't what html_of gives. keeps_body:
+        # GitHub answers an edit with the body as it was and saves nothing, as for someone who
+        # can't edit the issue. html_asked: the issues whose bodyHTML show asked for, by node id.
+        self.html = dict(html or {})
+        self.html_asked = []
         self.keeps_body = keeps_body
         self.parents = {}
         # Each board with its own Status field, which updateProjectV2Field changes.
@@ -408,14 +435,14 @@ class FakeGh:
             if number not in self.bodies and kind != "PullRequest":
                 raise board.Fail("gh: Not Found (HTTP 404)")
             body = self.bodies.get(number)
-            boxes = self.rendered.get(number, render(body))
+            shown = self.html.get(number, html_of(body))
             # The REST API gives a PR as an issue too, with its pull_request. Asked for the full
             # media type, it gives the body as GitHub shows it too.
             return json.dumps(
                 {"number": number, "body": body}
                 | ({"pull_request": {"url": "u"}} if kind == "PullRequest" else {})
                 | (
-                    {"body_html": "".join(box(ticked) for ticked in boxes)}
+                    {"body_html": shown}
                     if "Accept: application/vnd.github.full+json" in args
                     else {}
                 )
@@ -543,7 +570,16 @@ class FakeGh:
             return json.dumps(listed[start : start + size])
         query = args[3].removeprefix("query=")
         vars = dict(a.split("=", 1) for a in args[5::2])
-        if "color description" in query:
+        if "bodyHTML" in query:
+            shown = {
+                (i["content"] or {}).get("id"): (i["content"] or {}).get("_html", "")
+                for page in self.pages
+                for i in page
+            }
+            asked = re.findall(r'(i\d+):node\(id:"([^"]+)"\)', query)
+            self.html_asked += [id for _, id in asked]
+            data = {alias: {"bodyHTML": shown.get(id, "")} for alias, id in asked}
+        elif "color description" in query:
             field = next(
                 b["field"]
                 for b in self.boards
@@ -1272,47 +1308,78 @@ class Tick(BoardTest):
             ],
         )
 
-    def test_finds_the_criteria_under_a_heading_of_any_level_with_or_without_a_colon(
-        self,
-    ):
-        # Review of #269: under ### Acceptance criteria: it took every box in the body as the
-        # checklist, so item 1 was a step in the Problem. A criterion's second line over a ---
-        # rule doesn't end them, as GitHub draws a rule there, not a heading.
-        for body, argv, ticked in (
+    def test_finds_the_criteria_under_a_heading_as_github_shows_it(self):
+        # Where the criteria start and end is read from the body as GitHub shows it, so a heading
+        # of any level, with a colon or underlined, starts them, and an underlined one ends them,
+        # but not a criterion's second line over a --- rule, which GitHub shows as a rule
+        # (reviews of #269).
+        for body, html, argv, ticked, said in (
             (
                 "### Problem\n\n- [ ] a step\n\n### Acceptance criteria:\n\n- [ ] one\n- [ ] two\n",
+                None,
                 ["1"],
                 ["one"],
+                "1 of 2 ticked",
             ),
             (
                 "## Problem\n\n- [ ] a step\n\n## **Acceptance Criteria**\n\n- [ ] one\n- [ ] two\n",
+                None,
                 ["1"],
                 ["one"],
+                "1 of 2 ticked",
             ),
             (
                 "### Acceptance criteria\n- [ ] one\nmore\n---\n- [ ] two\n",
+                "<h3>Acceptance criteria</h3>\n"
+                + box(False, "one more")
+                + "<hr>\n"
+                + box(False, "two"),
                 ["2"],
                 ["two"],
+                "1 of 2 ticked",
+            ),
+            (
+                "Acceptance criteria\n===================\n\n- [ ] one\n- [ ] two\n",
+                "<h1>Acceptance criteria</h1>\n"
+                + box(False, "one")
+                + box(False, "two"),
+                ["1"],
+                ["one"],
+                "1 of 2 ticked",
+            ),
+            (
+                "### Acceptance criteria\n\n- [ ] one\n- [ ] two\n\nNotes\n-----\n\n- [ ] later\n",
+                "<h3>Acceptance criteria</h3>\n"
+                + box(False, "one")
+                + box(False, "two")
+                + "<h2>Notes</h2>\n"
+                + box(False, "later"),
+                ["--all"],
+                ["one", "two"],
+                "2 of 2 ticked",
             ),
         ):
             with self.subTest(body=body):
-                fake = self.use(FakeGh(bodies={12: body}))
+                fake = self.use(
+                    FakeGh(bodies={12: body}, html={12: html} if html else {})
+                )
                 code, out, err = self.run_main("tick", "12", *argv)
                 self.assertEqual(code, 0, err)
-                self.assertIn("#12's acceptance criteria, 1 of 2 ticked:\n", out)
+                self.assertIn(f"#12's acceptance criteria, {said}:\n", out)
                 expected = body
                 for name in ticked:
                     expected = expected.replace(f"- [ ] {name}", f"- [x] {name}")
                 self.assertEqual(fake.edited, [(12, expected)])
 
     def test_criteria_named_in_a_line_that_isn_t_a_heading_change_nothing(self):
-        # Under **Acceptance criteria** or one underlined, it can't tell where the criteria end:
-        # a bold line may start the next section or group the criteria (reviews of #269).
+        # Under **Acceptance criteria**, or a line of text that says it, it can't tell where the
+        # criteria end: a bold line may start the next section or group the criteria (reviews of
+        # #269).
         for body in (
             "**Problem**\n- [ ] a step\n\n**Acceptance criteria**\n- [ ] one\n- [ ] two\n",
             "**Acceptance criteria**\n- [ ] one\n**Note** see **this**\n- [ ] two\n",
             "**Acceptance criteria:**\n\n**Backend**\n- [ ] a\n\n**Frontend**\n- [ ] b\n",
-            "Acceptance criteria\n===================\n\n- [ ] one\n- [ ] two\n",
+            "### Goal\nMeet these.\n\nAcceptance criteria:\n- [ ] one\n",
         ):
             with self.subTest(body=body):
                 fake = self.use(FakeGh(bodies={12: body}))
@@ -1320,7 +1387,7 @@ class Tick(BoardTest):
                 self.assertEqual((code, out), (1, ""))
                 self.assertEqual(
                     err,
-                    "board.py: #12 names its acceptance criteria in a line that isn't a # "
+                    "board.py: #12 names its acceptance criteria in a line that isn't a "
                     "heading, so board.py can't tell where they start and end. Nothing "
                     "changed: make it a ### Acceptance criteria heading, or tick them on "
                     "GitHub\n",
@@ -1332,26 +1399,32 @@ class Tick(BoardTest):
     ):
         # Review of #269: a box in a comment, which issue templates use for examples, took item
         # 1, and a line that starts with inline code opened a fence that hid the rest.
-        for body, argv, ticked in (
+        criteria = "<h3>Acceptance criteria</h3>\n"
+        for body, html, argv, ticked in (
             (
                 "### Acceptance criteria\n\n<!--\n- [ ] an example\n-->\n- [ ] one\n- [ ] two\n",
+                criteria + box(False, "one") + box(False, "two"),
                 ["2"],
                 ["two"],
             ),
             (
                 "### Acceptance criteria\n\n<!-- - [ ] an example -->\n- [ ] one\n- [ ] two\n",
+                criteria + box(False, "one") + box(False, "two"),
                 ["2"],
                 ["two"],
             ),
             (
                 "### Acceptance criteria\n\n- [ ] one\n```x``` inline\n- [ ] two\n- [ ] three\n",
+                criteria
+                + box(False, "one x inline")
+                + box(False, "two")
+                + box(False, "three"),
                 ["2", "3"],
                 ["two", "three"],
             ),
         ):
             with self.subTest(body=body):
-                shows = [False] * (3 if "three" in body else 2)
-                fake = self.use(FakeGh(bodies={12: body}, rendered={12: shows}))
+                fake = self.use(FakeGh(bodies={12: body}, html={12: html}))
                 code, _, err = self.run_main("tick", "12", *argv)
                 self.assertEqual(code, 0, err)
                 expected = body
@@ -1362,21 +1435,27 @@ class Tick(BoardTest):
     def test_a_body_whose_boxes_it_reads_unlike_github_changes_nothing(self):
         # Any Markdown it reads otherwise than GitHub, such as indented code, could put a box's
         # number on another box, so it ticks nothing unless it finds the boxes GitHub shows.
-        for body, shows in (
+        for body, html, said in (
             (
                 "### Acceptance criteria\n\nAs:\n\n    - [ ] in code\n\n- [ ] one\n",
-                [False],
+                "<h3>Acceptance criteria</h3>\n<p>As:</p>\n"
+                "<pre><code>- [ ] in code\n</code></pre>\n" + box(False, "one"),
+                "reads 2 boxes, 0 ticked in #12's body, where GitHub shows 1 box, 0 ticked",
             ),
-            ("- [ ] one\n- [ ] two\n", [True, False]),
+            (
+                "- [ ] one\n- [ ] two\n",
+                box(True, "one") + box(False, "two"),
+                "reads 2 boxes, 0 ticked in #12's body, where GitHub shows 2 boxes, 1 ticked",
+            ),
         ):
             with self.subTest(body=body):
-                fake = self.use(FakeGh(bodies={12: body}, rendered={12: shows}))
+                fake = self.use(FakeGh(bodies={12: body}, html={12: html}))
                 code, out, err = self.run_main("tick", "12", "1")
                 self.assertEqual((code, out), (1, ""))
+                self.assertIn(said, err)
                 self.assertIn(
                     "so it can't tell which box is which. Nothing changed", err
                 )
-                self.assertIn(f"where GitHub shows {len(shows)}", err)
                 self.assertEqual(fake.edited, [])
 
     def test_says_when_github_doesn_t_save_the_ticks(self):
@@ -1733,12 +1812,13 @@ class Show(BoardTest):
 
     def test_counts_the_criteria_ticked_after_an_issue_in_review(self):
         # The user checks an issue in review before its PR merges, so show says how many of its
-        # criteria are left, and nothing for one with them all ticked or with no checklist.
+        # criteria are left, and nothing for one with them all ticked or with no checklist. It
+        # reads them from the body as GitHub shows it, as tick does, asked for those issues alone.
         criteria = (
             "### Problem\n\n- [ ] a step\n\n### Acceptance criteria\n\n"
             "- [x] one\n- [X] two\n- [ ] three\n- [ ] four\n- [ ] five\n"
         )
-        self.use(
+        fake = self.use(
             FakeGh(
                 pages=[
                     [
@@ -1754,6 +1834,14 @@ class Show(BoardTest):
                             body=criteria,
                             linked=[(41, "2026-11-01T00:00:00Z")],
                         ),
+                        item(
+                            "In Review",
+                            19,
+                            "bold",
+                            body="**Acceptance criteria**\n- [ ] one\n",
+                        ),
+                        item("In Review", 20, "closed", "CLOSED", body=criteria),
+                        item("In Review", 21, "a pr", kind="PullRequest"),
                     ]
                 ]
             )
@@ -1769,8 +1857,17 @@ class Show(BoardTest):
                 "  #14 no checklist",
                 "  #15 no body",
                 "  #18 merged (2 of 5 ticked) (PR #41 merged)",
+                "  #19 bold (criteria not under a heading)",
+                "  #20 closed (closed)",
+                "  #21 a pr",
             ],
         )
+        self.assertEqual(fake.html_asked, ["I12", "I13", "I14", "I15", "I18", "I19"])
+
+    def test_asks_for_no_bodies_with_no_issue_in_review(self):
+        fake = self.use(FakeGh(pages=[[item("In Progress", 16, "started")]]))
+        board.show("o/r", None)
+        self.assertFalse(any("bodyHTML" in " ".join(c) for c in fake.calls))
 
     def test_lists_the_board_s_priorities_when_it_has_them(self):
         self.use(FakeGh(priority=("P0", "P1", "P2")))

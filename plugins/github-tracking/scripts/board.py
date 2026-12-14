@@ -24,6 +24,7 @@ import sys
 import time
 import urllib.parse
 from collections import defaultdict
+from html.parser import HTMLParser
 
 UPDATE_STATUSES = ("on-track", "at-risk", "off-track", "complete", "inactive")
 # The Priority field `priority` and `views` give a board that has none: each option's name, color and
@@ -673,44 +674,27 @@ def parent_of(issue: str) -> str | None:
 TASK = re.compile(
     r"(?:[ \t]*>)*[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+(?P<box>\[[ xX]\])(?=[ \t]|\r?$)"
 )
-# An ATX heading: its #s and its text, without any closing #s.
-HEADING = re.compile(r"[ \t]{0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t#]*\r?$")
 # A line that opens or closes fenced code, in any blockquote, and the rest of the line. A
 # backtick fence's info string has no backtick, so a line such as ```x``` text is inline code.
 FENCE = re.compile(r"(?:[ \t]*>)*[ \t]*(`{3,}|~{3,})(.*)")
 # A line that starts an HTML comment, which hides the lines up to the one that ends it.
 COMMENT = re.compile(r"[ \t]{0,3}<!--")
 CRITERIA = "acceptance criteria"
-# A box as GitHub shows it in an issue's body_html.
-SHOWN_BOX = re.compile(r'<input\b[^>]*\bclass="task-list-item-checkbox"[^>]*>')
 
 
 def plain(text: str) -> str:
-    """A heading's or line's words, without emphasis, a closing colon or case."""
-    return re.sub(r"[*_`]+", "", text).strip().rstrip(":").strip().casefold()
+    """A heading's or paragraph's words, without emphasis, a closing colon or case."""
+    return re.sub(r"[*_`]+", "", " ".join(text.split())).rstrip(":").strip().casefold()
 
 
-def checklist(body: str) -> tuple[list[tuple[int, int, bool, str]], str, list[bool]]:
-    """An issue's checklist, where it found it, and whether each box in the body is ticked, to
-    check against the boxes GitHub shows. The checklist is the task-list items under the first
-    Acceptance criteria heading, a # heading of any level, up to the next # heading of its level
-    or above ("criteria"), or every task-list item in the body when it names no acceptance
-    criteria ("body"). When it names them only in a line that isn't a # heading, such as
-    **Acceptance criteria**, there's none ("unclear"): a bold or underlined line can start the
-    next section or group the criteria, so where they end can't be told. Each item is (its line's
-    index, the box's index in that line, whether it's ticked, its text), with the body split at
-    each newline. A box in fenced code or an HTML comment is text, as GitHub shows it."""
-    lines = body.split("\n")
-    items, boxes, section, ended, named, fence, comment = (
-        [],
-        [],
-        None,
-        False,
-        False,
-        None,
-        False,
-    )
-    for at, line in enumerate(lines):
+def source_boxes(body: str) -> list[tuple[int, int, bool, str]]:
+    """Every task-list box in an issue's Markdown, as (its line's index, the box's index in that
+    line, whether it's ticked, its item's text), with the body split at each newline. A box in
+    fenced code or an HTML comment is text, as GitHub shows it. tick checks these against the
+    boxes GitHub shows before it writes, as Markdown read otherwise than GitHub reads it, such as
+    indented code, would put a number on another box."""
+    found, fence, comment = [], None, False
+    for at, line in enumerate(body.split("\n")):
         if comment:
             comment = "-->" not in line
             continue
@@ -732,34 +716,66 @@ def checklist(body: str) -> tuple[list[tuple[int, int, bool, str]], str, list[bo
         if COMMENT.match(line):
             comment = "-->" not in line[line.index("<!--") + 4 :]
             continue
-        heading = HEADING.match(line)
-        if heading:
-            level = len(heading[1])
-            if section is None and plain(heading[2] or "") == CRITERIA:
-                section, items = level, []
-            elif section is not None and level <= section:
-                ended = True
-            continue
-        if plain(line.lstrip(" \t>")) == CRITERIA:
-            named = True
         task = TASK.match(line)
         if task:
-            ticked = task["box"] != "[ ]"
-            boxes.append(ticked)
-            if not ended:
-                text = line[task.end() :].strip()
-                items.append((at, task.start("box"), ticked, text))
-    if section is not None:
-        return items, "criteria", boxes
-    return ([], "unclear", boxes) if named else (items, "body", boxes)
+            text = line[task.end() :].strip()
+            found.append((at, task.start("box"), task["box"] != "[ ]", text))
+    return found
 
 
-def shown_boxes(html: str) -> list[bool]:
-    """Whether each box GitHub shows in an issue's body_html is ticked."""
-    return [
-        re.search(r"\schecked(?=[\s=>/])", tag) is not None
-        for tag in SHOWN_BOX.findall(html)
-    ]
+class Shown(HTMLParser):
+    """Reads an issue's body as GitHub shows it, its body_html: each box, whether it's ticked and
+    whether it's under the first Acceptance criteria heading, up to the next heading of its level
+    or above, and whether a paragraph says only Acceptance criteria, as a bold line does."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.boxes: list[tuple[bool, bool]] = []
+        self.section: int | None = None
+        self.ended = self.named = False
+        # The heading or paragraph being read, and its text so far.
+        self.block: str | None = None
+        self.text: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.block is None and re.fullmatch(r"h[1-6]|p", tag):
+            self.block, self.text = tag, []
+        elif tag == "input":
+            found = dict(attrs)
+            if "task-list-item-checkbox" in (found.get("class") or "").split():
+                under = self.section is not None and not self.ended
+                self.boxes.append(("checked" in found, under))
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag != self.block:
+            return
+        text, self.block = plain("".join(self.text)), None
+        if tag == "p":
+            self.named = self.named or text == CRITERIA
+        elif self.section is None and text == CRITERIA:
+            self.section = int(tag[1])
+        elif self.section is not None and int(tag[1]) <= self.section:
+            self.ended = True
+
+    def handle_data(self, data: str) -> None:
+        if self.block:
+            self.text.append(data)
+
+
+def rendered(html: str) -> tuple[list[tuple[bool, bool]], str]:
+    """The boxes GitHub shows in an issue's body_html, each as (ticked, in the checklist), and
+    where the checklist is: under an Acceptance criteria heading ("criteria"), every box in the
+    body when it names no acceptance criteria ("body"), or none when it names them only in a line
+    that isn't a heading, such as **Acceptance criteria** ("unclear"): a bold line can start the
+    next section or group the criteria, so where they end can't be told."""
+    page = Shown()
+    page.feed(html)
+    page.close()
+    if page.section is not None:
+        return page.boxes, "criteria"
+    if page.named:
+        return [(ticked, False) for ticked, _ in page.boxes], "unclear"
+    return [(ticked, True) for ticked, _ in page.boxes], "body"
 
 
 def boxes_said(count: int, ticked: int) -> str:
@@ -774,13 +790,15 @@ def listed(numbers: list[int]) -> str:
 
 def tick(repo: str, ref: str, numbers: list[int] | None) -> str:
     """Tick items of an issue's checklist by their numbers from 1, or every item when numbers is
-    None, and print the checklist. It reads the body just before it writes and changes nothing in
-    it but the boxes of the items named, so an edit made on GitHub since the issue was last read
-    stays. A number the checklist lacks changes nothing."""
+    None, and print the checklist. Where the checklist is comes from the body as GitHub shows it,
+    and where each box is in the Markdown from source_boxes, checked against it. It reads the body
+    just before it writes and changes nothing in it but the boxes of the items named, so an edit
+    made on GitHub since Claude last read the issue stays. A number the checklist lacks changes
+    nothing."""
     owner, name, number = parse(repo, ref)
     shown = named(repo, f"{owner}/{name}", number)
     path = f"repos/{owner}/{name}/issues/{number}"
-    # With the body as GitHub shows it too, to check the boxes board.py finds against.
+    # With the body as GitHub shows it too.
     issue = unless_missing(
         lambda: json.loads(
             gh("api", "-H", "Accept: application/vnd.github.full+json", path)
@@ -791,23 +809,25 @@ def tick(repo: str, ref: str, numbers: list[int] | None) -> str:
     if issue.get("pull_request"):
         raise Fail(f"{shown} is a pull request; tick takes an issue")
     body = issue.get("body") or ""
-    items, kind, boxes = checklist(body)
-    criteria = kind == "criteria"
-    # Markdown board.py reads otherwise than GitHub, such as indented code, would put a number on
-    # another box than the one GitHub shows as that item.
-    shows = shown_boxes(issue.get("body_html") or "")
-    if boxes != shows:
+    found = source_boxes(body)
+    shows, kind = rendered(issue.get("body_html") or "")
+    mine, theirs = [f[2] for f in found], [ticked for ticked, _ in shows]
+    if mine != theirs:
         raise Fail(
-            f"board.py reads {boxes_said(len(boxes), sum(boxes))} in {shown}'s body, where "
-            f"GitHub shows {boxes_said(len(shows), sum(shows))}, so it can't tell which box is "
+            f"board.py reads {boxes_said(len(mine), sum(mine))} in {shown}'s body, where "
+            f"GitHub shows {boxes_said(len(theirs), sum(theirs))}, so it can't tell which box is "
             "which. Nothing changed: tick them on GitHub"
         )
     if kind == "unclear":
         raise Fail(
-            f"{shown} names its acceptance criteria in a line that isn't a # heading, so "
+            f"{shown} names its acceptance criteria in a line that isn't a heading, so "
             "board.py can't tell where they start and end. Nothing changed: make it a "
             "### Acceptance criteria heading, or tick them on GitHub"
         )
+    criteria = kind == "criteria"
+    # Each item's place among the body's boxes.
+    at = [i for i, (_, listed_) in enumerate(shows) if listed_]
+    items = [found[i] for i in at]
     what = f"{shown}'s " + ("acceptance criteria" if criteria else "checklist")
     if not items:
         raise Fail(
@@ -831,13 +851,13 @@ def tick(repo: str, ref: str, numbers: list[int] | None) -> str:
     new = [n for n in wanted if not items[n - 1][2]]
     already = [n for n in wanted if items[n - 1][2]]
     for n in new:
-        at, box, _, _ = items[n - 1]
-        lines[at] = lines[at][: box + 1] + "x" + lines[at][box + 2 :]
+        line, box, _, _ = items[n - 1]
+        lines[line] = lines[line][: box + 1] + "x" + lines[line][box + 2 :]
     if new:
         saved = rest(path, {"body": "\n".join(lines)}, "PATCH")
         # GitHub can answer with the body as it was, as it does a milestone someone can't set.
-        after, _, _ = checklist((saved or {}).get("body") or "")
-        if len(after) != len(items) or any(not after[n - 1][2] for n in new):
+        after = source_boxes((saved or {}).get("body") or "")
+        if len(after) != len(found) or any(not after[at[n - 1]][2] for n in new):
             raise Fail(
                 f"GitHub didn't save the ticks: it gave {shown}'s body back without them, as "
                 "it does for someone who can't edit the issue. Look at "
@@ -1222,11 +1242,27 @@ ITEMS = (
   items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
     status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
     fieldValues(first:100){nodes{... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2FieldCommon{name}}}}}
-    content{__typename ... on Issue{number title state repository{nameWithOwner} body
+    content{__typename ... on Issue{number title state repository{nameWithOwner} id
       closedByPullRequestsReferences(first:100,includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}}
       timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}
     ... on PullRequest{number title state repository{nameWithOwner}} ... on DraftIssue{title}}}}}}}"""
 )
+
+
+def shown_bodies(ids: list[str]) -> dict[str, str]:
+    """Issues' bodies as GitHub shows them, their bodyHTML, by node id. show asks for those of the
+    open issues at In Review alone, as asking ITEMS for every item's slowed it by about 10%."""
+    bodies = {}
+    for start in range(0, len(ids), 50):
+        batch = ids[start : start + 50]
+        query = " ".join(
+            f"i{n}:node(id:{json.dumps(id)}){{... on Issue{{bodyHTML}}}}"
+            for n, id in enumerate(batch)
+        )
+        found = graphql("query{" + query + "}")
+        for n, id in enumerate(batch):
+            bodies[id] = (found.get(f"i{n}") or {}).get("bodyHTML") or ""
+    return bodies
 
 
 def merged_prs(repo: str, issue: dict) -> list[str]:
@@ -1305,6 +1341,19 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
             break
         after = page["items"]["pageInfo"]["endCursor"]
     milestones = open_milestones(repo)
+    # The bodies of the open issues at In Review, as GitHub shows them, to count their criteria.
+    in_review = []
+    for item in items:
+        c = item["content"] or {}
+        status = (item["status"] or {}).get("name") or ""
+        if (
+            c.get("__typename") == "Issue"
+            and c.get("state") == "OPEN"
+            and c.get("id")
+            and status.casefold() == IN_REVIEW[0].casefold()
+        ):
+            in_review.append(c["id"])
+    reviewing = shown_bodies(in_review)
 
     lines = [f"{b['title']} (board {b['number']}, linked to {repo}): {b['url']}"]
     # How the board is set up is its owner's choice, so it's out of step only on the user's own.
@@ -1382,10 +1431,12 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         ):
             # An issue in review with criteria left to tick, which the user checks before it merges.
             if status.casefold() == IN_REVIEW[0].casefold():
-                criteria, _, _ = checklist(c.get("body") or "")
-                ticked = sum(1 for _, _, done, _ in criteria if done)
-                if ticked < len(criteria):
-                    label += f" ({ticked} of {len(criteria)} ticked)"
+                shows, kind = rendered(reviewing.get(c.get("id"), ""))
+                boxes = [ticked for ticked, listed_ in shows if listed_]
+                if kind == "unclear":
+                    label += " (criteria not under a heading)"
+                elif sum(boxes) < len(boxes):
+                    label += f" ({sum(boxes)} of {len(boxes)} ticked)"
             merged = merged_prs(repo, c)
             if merged:
                 label += f" ({'PR' if len(merged) == 1 else 'PRs'} {', '.join(merged)} merged)"
@@ -2254,8 +2305,8 @@ def main(argv: list[str] | None = None) -> int:
     t = commands.add_parser(
         "tick",
         parents=[options, writes],
-        help="tick items of an issue's acceptance criteria, or of every task list in its body when "
-        "it has no such heading",
+        help="tick items of an issue's acceptance criteria, the boxes under its Acceptance criteria "
+        "heading, or every box in its body when it names no acceptance criteria",
     )
     t.add_argument("issue", help="its number, OWNER/NAME#N or URL")
     t.add_argument(
