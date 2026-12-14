@@ -179,9 +179,10 @@ class BoardSkillsTest(unittest.TestCase):
                 "milestone",
                 "new-milestone",
                 "close-milestone",
+                "merging",
             },
         )
-        self.assertEqual(named["init"], {"show", "views", "move"})
+        self.assertEqual(named["init"], {"show", "views", "move", "merging"})
         for command in named["track"] | named["init"]:
             code, _ = help_text(board.main, [command, "--help"])
             self.assertEqual(code, 0, command)

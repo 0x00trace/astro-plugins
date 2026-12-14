@@ -6,12 +6,14 @@ repo needs to keep a project's ids in its CLAUDE.md. Commands: show where the bo
 issue onto the board, move issues and PRs to a status (adding them to the board first), make
 issues sub-issues of another, set an issue's or PR's priority, post a status update, give the
 board its In Review status and its views, list the repo's milestones, put issues and PRs in one,
-make one, and close one whose issues and PRs are closed. Stdlib only, so any python3 runs it.
+make one, close one whose issues and PRs are closed, and show and set up how the repo merges.
+Stdlib only, so any python3 runs it.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime
 import json
 import re
@@ -19,6 +21,7 @@ import shlex
 import subprocess
 import sys
 import time
+import urllib.parse
 from collections import defaultdict
 
 UPDATE_STATUSES = ("on-track", "at-risk", "off-track", "complete", "inactive")
@@ -1494,6 +1497,448 @@ def new_milestone(repo: str, title: str, description: str, due: str | None) -> s
     )
 
 
+# Merging: the repo settings init offers, so that gh pr merge --auto waits for CI to pass.
+RULESET = "CI must pass"
+# The app that posts GitHub Actions' checks, and the repository role of admins, who can bypass
+# the ruleset to push something through in an emergency.
+ACTIONS_APP = 15368
+ADMIN_ROLE = 5
+# CI's gate job: it needs every other job, so the default branch requires this one check, whose
+# name doesn't change when a job is renamed.
+GATE = "CI passed"
+SQUASH_ONLY = {
+    "allow_squash_merge": True,
+    "allow_merge_commit": False,
+    "allow_rebase_merge": False,
+    "squash_merge_commit_title": "PR_TITLE",
+    "squash_merge_commit_message": "PR_BODY",
+}
+MERGING_CHANGES = ("auto-merge", "squash")
+
+
+def rest(path: str, body: dict | None = None, method: str = "GET", once: bool = False):
+    """A REST call: a read, or with a body a change sent as JSON."""
+    if body is None:
+        return json.loads(gh("api", path) or "null")
+    sent = gh(
+        "api", "-X", method, path, "--input", "-", input=json.dumps(body), once=once
+    )
+    return json.loads(sent or "null")
+
+
+def rest_pages(path: str) -> list:
+    """Every page of a REST list whose answer is a list, as a branch's rules are. It asks for each
+    page itself, until one comes back empty, as gh api --paginate --slurp needs gh 2.48 or later."""
+    pages = []
+    for number in range(1, 101):
+        page = rest(f"{path}{'&' if '?' in path else '?'}page={number}")
+        if not page:
+            break
+        pages.append(page)
+    return pages
+
+
+def unless_missing(call):
+    """call's answer, or None when GitHub says what it asked for isn't there (HTTP 404)."""
+    try:
+        return call()
+    except Fail as problem:
+        if "HTTP 404" in str(problem):
+            return None
+        raise
+
+
+def path_filtered(workflow: str) -> bool:
+    """Whether a workflow's pull_request trigger has a paths or paths-ignore filter, so that it
+    skips some pull requests and a check it makes can't be required. Read by indentation, as
+    Python's standard library has no YAML parser."""
+    in_on, pr_indent = False, None
+    for raw in workflow.splitlines():
+        line = re.sub(r"\s#.*", "", raw).rstrip()
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        key = line.strip()
+        if indent == 0:
+            in_on = re.match(r"""["']?(on|true)["']?\s*:""", key) is not None
+            pr_indent = None
+            # A flow mapping on one line, as in on: {pull_request: {paths: [src/**]}}.
+            if in_on and re.search(
+                r"pull_request(_target)?['\"]?\s*:\s*\{[^}]*paths", key
+            ):
+                return True
+            continue
+        if not in_on:
+            continue
+        if pr_indent is not None and indent <= pr_indent:
+            pr_indent = None
+        if pr_indent is None:
+            trigger = re.match(r"""["']?pull_request(_target)?["']?\s*:(.*)""", key)
+            if trigger and "paths" in trigger[2]:
+                # As in pull_request: {paths: [src/**]}.
+                return True
+            if trigger:
+                pr_indent = indent
+        elif re.match(r"""["']?paths(-ignore)?["']?\s*:""", key):
+            return True
+    return False
+
+
+def checks_named(repo: str, sha: str, name: str) -> list[dict]:
+    """The check runs named name on a commit. GitHub finds them by name, and there are a few, one
+    for each time a workflow ran the job, so one page holds them: merging never lists every check
+    run, whose pages GitHub can leave short or empty before the end."""
+    return rest(
+        f"repos/{repo}/commits/{sha}/check-runs?check_name="
+        f"{urllib.parse.quote(name, safe='')}&filter=all&per_page=100"
+    )["check_runs"]
+
+
+def gate_workflow(repo: str, sha: str) -> str | None:
+    """The path of the workflow whose job named GATE ran on a pull request whose head was sha."""
+    for run in checks_named(repo, sha, GATE):
+        suite = (run.get("check_suite") or {}).get("id")
+        if (run.get("app") or {}).get("id") != ACTIONS_APP or suite is None:
+            continue
+        for workflow in rest(f"repos/{repo}/actions/runs?check_suite_id={suite}")[
+            "workflow_runs"
+        ]:
+            if workflow["event"] in ("pull_request", "pull_request_target"):
+                return workflow["path"]
+    return None
+
+
+def reported_on(repo: str, sha: str, names: list[str]) -> set[str]:
+    """Which of names reported on a commit, as a check run or as a commit status."""
+    found = {n for n in names if checks_named(repo, sha, n)}
+    if set(names) - found:
+        found |= set(names) & {
+            s["context"]
+            for page in rest_pages(f"repos/{repo}/commits/{sha}/statuses?per_page=100")
+            for s in page
+        }
+    return found
+
+
+def required_rule(checks: list[str]) -> dict:
+    return {
+        "type": "required_status_checks",
+        "parameters": {
+            "strict_required_status_checks_policy": False,
+            "do_not_enforce_on_create": False,
+            "required_status_checks": [
+                {"context": name, "integration_id": ACTIONS_APP} for name in checks
+            ],
+        },
+    }
+
+
+def required_of(ruleset: dict) -> list[str]:
+    return [
+        c["context"]
+        for r in ruleset.get("rules", [])
+        if r["type"] == "required_status_checks"
+        for c in r["parameters"]["required_status_checks"]
+    ]
+
+
+def no_rules(call):
+    """call's answer, or None when the repo's plan has no branch rules: a private repo on GitHub
+    Free, where GitHub answers HTTP 403 and asks for an upgrade."""
+    try:
+        return call()
+    except Fail as problem:
+        said = str(problem)
+        # Another 403, such as a token without the Administration permission, is an error.
+        if "HTTP 403" in said and re.search(
+            r"Upgrade to GitHub Pro|make this repository public", said
+        ):
+            return None
+        raise
+
+
+def plan_merging(repo: str) -> dict:
+    """What merging needs to know: the repo's settings, the checks its default branch requires
+    and by what, and whether CI's gate job reported on the latest merged pull request."""
+    settings = rest(f"repos/{repo}")
+    branch = settings["default_branch"]
+    where = urllib.parse.quote(branch, safe="")
+    pulls = rest(
+        f"repos/{repo}/pulls?state=closed&base={where}&sort=updated&direction=desc&per_page=100"
+    )
+    merged = sorted(
+        (p for p in pulls if p.get("merged_at")),
+        key=lambda p: p["merged_at"],
+        reverse=True,
+    )[:1]
+    plan = {
+        "repo": repo,
+        "branch": branch,
+        "settings": settings,
+        "latest": merged[0]["number"] if merged else None,
+        # The gate's workflow, and why its check can't be required, if it can't.
+        "gate": None,
+        "gate_why_not": None,
+        "rules": True,
+        "ours": None,
+        "required": {},
+        "stale": [],
+    }
+    sha = merged[0]["head"]["sha"] if merged else None
+    path = gate_workflow(repo, sha) if sha else None
+    if path:
+        plan["gate"] = path
+        found = unless_missing(
+            lambda: rest(
+                f"repos/{repo}/contents/{urllib.parse.quote(path)}?ref={where}"
+            )
+        )
+        if found is None:
+            plan["gate_why_not"] = f"{path} is no longer on {branch}"
+        elif path_filtered(
+            base64.b64decode(found["content"]).decode("utf-8", "replace")
+        ):
+            plan["gate_why_not"] = (
+                f"{path} skips pull requests that change only some paths, so {GATE} "
+                "wouldn't report on them and they'd wait forever"
+            )
+    # Only the repo's own rulesets: an organization's can have the same name.
+    rulesets = no_rules(
+        lambda: rest(f"repos/{repo}/rulesets?per_page=100&includes_parents=false")
+    )
+    rules = no_rules(lambda: rest_pages(f"repos/{repo}/rules/branches/{where}"))
+    if rulesets is None or rules is None:
+        plan["rules"] = False
+        return plan
+    ours = next(
+        (
+            r
+            for r in rulesets
+            if r["name"] == RULESET
+            and r.get("source_type", "Repository") == "Repository"
+        ),
+        None,
+    )
+    if ours:
+        ours = rest(f"repos/{repo}/rulesets/{ours['id']}")
+    # The checks the default branch requires, by our ruleset or by the repo's own rules.
+    required = {}
+    for rule in (r for page in rules for r in page):
+        if rule["type"] == "required_status_checks":
+            source = (
+                "ours" if ours and rule.get("ruleset_id") == ours["id"] else "theirs"
+            )
+            for check in rule["parameters"]["required_status_checks"]:
+                required[check["context"]] = source
+    protection = no_rules(
+        lambda: unless_missing(
+            lambda: rest(
+                f"repos/{repo}/branches/{where}/protection/required_status_checks"
+            )
+        )
+    )
+    for context in (protection or {}).get("contexts", []):
+        required.setdefault(context, "theirs")
+    plan["ours"], plan["required"] = ours, required
+    # Checks required that the latest merged pull request didn't report, as after a job is
+    # renamed: every pull request waits for them.
+    if sha and required:
+        plan["stale"] = sorted(set(required) - reported_on(repo, sha, sorted(required)))
+    return plan
+
+
+def squash_only(settings: dict) -> bool:
+    return all(settings.get(k) == v for k, v in SQUASH_ONLY.items())
+
+
+def active(ruleset: dict) -> bool:
+    return ruleset.get("enforcement", "active") == "active"
+
+
+def theirs_required(p: dict) -> list[str]:
+    return sorted(n for n, s in p["required"].items() if s == "theirs")
+
+
+def gate_ready(p: dict) -> bool:
+    return p["rules"] and p["gate"] is not None and p["gate_why_not"] is None
+
+
+def auto_merge_changes(p: dict) -> list[str]:
+    """What auto-merge would change, as lines."""
+    if not gate_ready(p):
+        return []
+    out = []
+    if not p["settings"].get("allow_auto_merge"):
+        out.append("turn on auto-merge")
+    if not p["ours"]:
+        out.append(
+            f"require {GATE} on {p['branch']} with a ruleset named {RULESET} that repo "
+            "admins can bypass"
+        )
+        return out
+    if not active(p["ours"]):
+        out.append(f"turn the ruleset {RULESET} on")
+    had = sorted(required_of(p["ours"]))
+    if had != [GATE]:
+        out.append(
+            f"have the ruleset {RULESET} require {GATE} instead of "
+            + (", ".join(had) or "nothing")
+        )
+    return out
+
+
+def describe_merging(p: dict) -> str:
+    branch = p["branch"]
+    lines = [f"Merging in {p['repo']}, whose default branch is {branch}:"]
+    lines.append(
+        "  Squash merges only, with the pull request's title and description as the commit "
+        f"message: {'yes' if squash_only(p['settings']) else 'no'}"
+    )
+    lines.append(
+        f"  Auto-merge: {'on' if p['settings'].get('allow_auto_merge') else 'off'}"
+    )
+    if not p["rules"]:
+        lines.append(
+            f"  Branch rules need GitHub Pro, Team or Enterprise, or a public repo, so {branch} "
+            "can't require checks here, and gh pr merge --auto merges at once"
+        )
+    else:
+        ours_now = sorted(n for n, s in p["required"].items() if s == "ours")
+        if p["ours"] and not active(p["ours"]):
+            lines.append(
+                f"  The ruleset {RULESET} is {p['ours'].get('enforcement')}, so it requires "
+                "nothing"
+            )
+        if ours_now:
+            lines.append(
+                f"  {branch} requires {', '.join(ours_now)}, by the ruleset {RULESET}"
+            )
+        if theirs_required(p):
+            lines.append(
+                f"  {branch} requires {', '.join(theirs_required(p))}, by the repo's own branch "
+                "protection or ruleset, which board.py leaves as they are"
+            )
+        if not p["required"]:
+            lines.append(
+                f"  {branch} requires no checks, so gh pr merge --auto merges at once"
+            )
+    if p["latest"] is None:
+        lines.append(
+            f"  No merged pull requests into {branch} yet, so no {GATE} check to require"
+        )
+    elif p["gate"] is None:
+        lines.append(
+            f"  No {GATE} check on #{p['latest']}, the latest merged pull request: add CI's "
+            f"gate job, {GATE}, by a pull request first"
+        )
+    elif p["gate_why_not"]:
+        lines.append(f"  {GATE} can't be required, as {p['gate_why_not']}")
+    else:
+        lines.append(f"  Gate: {GATE}, from {p['gate']}, on #{p['latest']}")
+    if p["stale"]:
+        lines.append(
+            f"  Required but not on #{p['latest']}, the latest merged pull request: "
+            + ", ".join(p["stale"])
+            + ". Every pull request waits for them, as after a job is renamed"
+        )
+    changes = []
+    auto = auto_merge_changes(p)
+    if auto:
+        changes.append("  merging.py auto-merge: " + ", and ".join(auto))
+    if not squash_only(p["settings"]):
+        changes.append(
+            "  merging.py squash: allow only squash merges, with the pull request's title "
+            "and description as the commit message"
+        )
+    lines += ["To change:", *changes] if changes else ["Nothing to change."]
+    return "\n".join(lines)
+
+
+def merging(repo: str, changes: list[str], said: list[str]) -> str:
+    """With no changes, the repo's merge settings and what auto-merge and squash would change.
+    With them, make those changes. merging.py makes them, as board.py's commands are
+    pre-approved and these are an admin's settings, so the user sees each command first."""
+    p = plan_merging(repo)
+    if not changes:
+        return describe_merging(p)
+    if "squash" in changes:
+        if squash_only(p["settings"]):
+            said.append(f"{repo} already allows only squash merges")
+        else:
+            rest(f"repos/{repo}", SQUASH_ONLY, "PATCH")
+            said.append(
+                f"{repo} allows only squash merges now, with the pull request's title and "
+                "description as the commit message"
+            )
+    if "auto-merge" in changes:
+        if not p["rules"]:
+            said.append(
+                f"Branch rules need GitHub Pro, Team or Enterprise, or a public repo, so "
+                f"{p['branch']} can't require checks and auto-merge wouldn't wait for CI. "
+                "Nothing changed for auto-merge"
+            )
+        elif not gate_ready(p):
+            said.append(
+                f"{GATE} didn't report on the latest merged pull request, or can't be "
+                f"required, so auto-merge wouldn't wait for CI. Add CI's gate job, {GATE}, by "
+                "a pull request, and run merging.py auto-merge again once it's merged. "
+                "Nothing changed for auto-merge"
+            )
+        else:
+            # The ruleset first: with auto-merge on and no checks required, gh pr merge --auto
+            # merges at once, so a ruleset that fails leaves auto-merge as it was.
+            apply_ruleset(p, said)
+            if p["settings"].get("allow_auto_merge"):
+                said.append(f"Auto-merge was already on in {repo}")
+            else:
+                rest(f"repos/{repo}", {"allow_auto_merge": True}, "PATCH")
+                said.append(f"Turned on auto-merge in {repo}")
+    out = "\n".join(said)
+    said.clear()
+    return out
+
+
+def apply_ruleset(p: dict, said: list[str]) -> None:
+    """Make or change the ruleset CI must pass, so the default branch requires CI's gate."""
+    repo, branch = p["repo"], p["branch"]
+    if p["ours"]:
+        if sorted(required_of(p["ours"])) == [GATE] and active(p["ours"]):
+            said.append(f"{branch} already requires {GATE}, by {RULESET}")
+            return
+        rules = [r for r in p["ours"]["rules"] if r["type"] != "required_status_checks"]
+        rest(
+            f"repos/{repo}/rulesets/{p['ours']['id']}",
+            {"rules": [*rules, required_rule([GATE])], "enforcement": "active"},
+            "PUT",
+        )
+        said.append(f"{branch} requires {GATE} now, by {RULESET}")
+        return
+    body = {
+        "name": RULESET,
+        "target": "branch",
+        "enforcement": "active",
+        "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+        "bypass_actors": [
+            {
+                "actor_id": ADMIN_ROLE,
+                "actor_type": "RepositoryRole",
+                "bypass_mode": "always",
+            }
+        ],
+        "rules": [required_rule([GATE])],
+    }
+    try:
+        rest(f"repos/{repo}/rulesets", body, "POST", once=True)
+    except Unsure as unsure:
+        raise Fail(
+            f"{str(unsure).rstrip('.')}. Run merging.py auto-merge again, which finds the "
+            f"ruleset {RULESET} by its name if GitHub made it"
+        ) from None
+    said.append(
+        f"{branch} requires {GATE} now, by the ruleset {RULESET}, which repo admins can bypass"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     # --repo and --project go before or after the command. After it, SUPPRESS keeps the
@@ -1653,6 +2098,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     cm.add_argument("title", help="its title, matched in any case")
     commands.add_parser(
+        "merging",
+        parents=[options],
+        help="how the repo merges, and what merging.py auto-merge and squash would change",
+    )
+    commands.add_parser(
         "views",
         parents=[options, writes],
         help="give the board a Priority field, an In Review status, and views of its open work, "
@@ -1695,8 +2145,14 @@ def main(argv: list[str] | None = None) -> int:
                 f"{theirs}, so board.py doesn't make milestones there, even with "
                 "--not-mine. Its maintainers make its milestones"
             )
-        # show and milestones only read.
-        if theirs and args.command not in ("show", "milestones") and not args.not_mine:
+        if theirs and args.command == "merging":
+            raise Fail(
+                f"{theirs}, so board.py reads and sets merge settings only in your own "
+                "repos: GitHub shows them only to admins, and its maintainers set them"
+            )
+        # show, milestones and merging with no changes only read.
+        reads = args.command in ("show", "milestones")
+        if theirs and not reads and not args.not_mine:
             raise Fail(
                 f"{theirs}, so its issues and board follow its own process. Change them only "
                 "when the user asks, and then add --not-mine"
@@ -1749,6 +2205,8 @@ def main(argv: list[str] | None = None) -> int:
                 out = new_milestone(repo, args.title, args.description, args.due)
             elif args.command == "close-milestone":
                 out = close_milestone(repo, args.title)
+            elif args.command == "merging":
+                out = merging(repo, [], said)
             elif args.command == "views":
                 try:
                     out = "\n".join(views(repo, args.project, said))

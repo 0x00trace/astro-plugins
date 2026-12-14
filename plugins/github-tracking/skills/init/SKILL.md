@@ -16,6 +16,8 @@ It makes no labels or milestones. The track skill makes an issue's label when th
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show                    # where the board stands, or that the repo has none
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py views                   # give the board a Priority field, an In Review status and its views
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 31 40 Todo         # issues or PRs, by number, OWNER/NAME#N or URL
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py merging                 # how the repo merges, and what auto-merge and squash would change
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/merging.py auto-merge squash      # make those changes; not pre-approved, so the user sees it first
 ```
 
 If gh says it lacks the `project` scope, ask the user to run `! gh auth refresh -s project`.
@@ -48,10 +50,39 @@ Run `board.py views`, unless the user has said they don't want them. It gives a 
 
 Run `show` again. A new board has its workflows on. If it lists Item closed, Pull request merged or Auto-add sub-issues as off, ask the user to turn them on in the board's Workflows settings, as the API can't turn on a workflow.
 
+Also set the board's Pull request linked to issue workflow to move the issue to In Review. By default it moves an issue to In Progress when a pull request that closes it opens, which undoes the track skill's move to In Review a moment later. The API reads only whether a workflow is on, not what it does, and can't change it, so do it even when `show` lists none as off:
+
+- When this session has a browser tool, such as a Firefox or Chrome MCP server, set it there. Open the board's URL, which `show` prints, followed by `/workflows`, and pick Pull request linked to issue on the left. If its Set value step says a status other than `Status: In Review`, click Edit, pick In Review from that step's menu, and click Save workflow. Reload the page and check that it says `Status: In Review`. GitHub draws this page with React, so a page snapshot can miss the editor: find its buttons by their text with a script. If the page asks to sign in, ask the user to sign in in that browser window. Never ask for or type their password.
+- Without a browser tool, or when that doesn't work, ask the user to set it: in the board's Workflows settings, Pull request linked to issue, Edit, In Review, Save workflow.
+
 ## 5. Put the open issues on it
 
 `show` lists the repo's open issues that aren't on the board under `Not on the board:`. Put them all on it as Todo with one `move`, such as `board.py move 31 40 41 Todo`. Leave the issues already on the board where they are.
 
-## 6. Report
+## 6. Offer to set up merging
+
+Skip this in a repo that isn't the user's. Run `board.py merging`. It says how the repo merges, whether CI's gate job, `CI passed`, reported on the latest merged pull request, and, under `To change:`, what each change would do:
+
+- `auto-merge` turns on auto-merge, and has the default branch require only `CI passed`, with a ruleset named CI must pass that repo admins can bypass in an emergency. `gh pr merge --auto` then merges a pull request once CI passes, even after the session that asked has ended. Without required checks it merges at once, before CI has run. Checks the repo already requires by a ruleset or branch protection of its own stay as they are.
+- `squash` allows only squash merges, with the pull request's title and description as the commit message.
+
+When the repo has CI that runs on pull requests and `merging` finds no `CI passed`, offer to add the gate job by a pull request, by the user's rules for branches and pull requests. It's one job in the workflow that runs on every pull request, that needs every other job in it and fails when one failed or was cancelled, so renaming or adding a job never changes the check the default branch requires:
+
+```yaml
+  ci-passed:
+    name: CI passed
+    if: always()
+    needs: [lint, test]   # every other job in the workflow
+    runs-on: ubuntu-latest
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
+```
+
+A job skipped by its own `if` counts as passed. When that workflow skips pull requests by path (`paths` or `paths-ignore` under `pull_request`), move the filter into its jobs, such as a first job that lists the files changed and an `if` on the others, so `CI passed` reports on every pull request. When CI runs in several workflows on pull requests, ask the user how to gate them. Once the gate's pull request has merged, `board.py merging` offers `auto-merge`: until then, offer only `squash`, and say to run `/github-tracking:init` again after the merge.
+
+If it says `Nothing to change.`, go on to the report. Otherwise ask the user with a question dialog that lets them pick several, one option for each change it lists, saying in a sentence what each does. Run `merging.py` with the ones they picked, such as `merging.py auto-merge squash`, and nothing if they picked none. These are an admin's settings, so `merging.py` isn't pre-approved as `board.py` is: Claude Code asks the user before it runs, in a permission mode that asks. When it lists checks required but not on the latest merged pull request, say that every pull request waits for them: `merging.py auto-merge` has CI must pass require only `CI passed` instead, and the user changes those the repo's own rules require in its settings.
+
+## 7. Report
 
 Say what you added and what was already there, with the board's URL from `show`. Name each issue you put on the board by its number and title, as `show` listed it under `Not on the board:`, so the user knows what it is without opening it.
