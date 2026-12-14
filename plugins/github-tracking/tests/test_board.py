@@ -1959,8 +1959,12 @@ class Milestones(BoardTest):
             FakeGh(
                 milestones=(
                     closed[0],
-                    milestone(3, "v0.3", 1, 1) | {"due_on": "2027-01-31T00:00:00Z"},
-                    milestone(4, "Beta", 0, 0),
+                    milestone(3, "v0.3", 1, 1)
+                    | {
+                        "due_on": "2027-01-31T00:00:00Z",
+                        "description": "What ships\r\nin 0.3.\n",
+                    },
+                    milestone(4, "Beta", 0, 0) | {"description": "x" * 301},
                     closed[1],
                 )
             )
@@ -1971,8 +1975,8 @@ class Milestones(BoardTest):
             out.splitlines(),
             [
                 "Open milestones:",
-                "  v0.3 (1 of 2 closed, due 2027-01-31)",
-                "  Beta (0 of 0 closed)",
+                "  v0.3 (1 of 2 closed, due 2027-01-31): What ships in 0.3.",
+                "  Beta (0 of 0 closed): " + "x" * 300 + "…",
                 "Closed milestones:",
                 "  v0.2 (2 of 2 closed, closed 2026-02-01)",
                 "  v0.1 (2 of 2 closed, closed 2026-01-01)",

@@ -407,6 +407,7 @@ class TrackTest(unittest.TestCase):
             # The repo's other milestones, closed ones too, come from a board.py read, as a gh api
             # call for them asks first.
             "name it the way they're named: `board.py milestones` lists them",
+            "each with its due date and description",
             "An issue that fits no milestone gets none",
             # file and milestone make none, so a mistyped title can't.
             "They make none",

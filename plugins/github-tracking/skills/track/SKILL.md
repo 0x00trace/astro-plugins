@@ -21,7 +21,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 31 40 Todo         # several
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py priority 12 P1         # its priority; a board with no Priority field gets one with P0, P1 and P2
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13         # 11, 12 and 13 become sub-issues of 10
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track --body 'BODY'    # a status update with that body
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py milestones   # the repo's open milestones, and the closed ones, last closed first
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py milestones   # the repo's open milestones and the closed ones, last closed first, with their due dates and descriptions
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py milestone 12 13 'v1.2.0'   # put issues or PRs in an open milestone, by its title; file takes --milestone 'v1.2.0'
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py new-milestone 'v1.2.0' --description 'TEXT' --due 2027-01-31   # make a milestone; leave --due out when no date is set
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py close-milestone 'v1'    # close an open milestone by its title, once its issues and PRs are all closed
@@ -83,7 +83,7 @@ A milestone is a target that ends, with the issues and PRs that get the repo the
 
 `board.py new-milestone` makes one. When you make a milestone, make it the way projects on GitHub usually do:
 
-- Name it for a target that ends: a release by its version with a `v`, as in `v1.2.0`, or `NAME v1.2.0` in a repo that releases several packages, an iteration, as in `Sprint 12`, or a named deliverable, as in `Beta`. When the repo has other milestones, name it the way they're named: `board.py milestones` lists them, the closed ones too.
+- Name it for a target that ends: a release by its version with a `v`, as in `v1.2.0`, or `NAME v1.2.0` in a repo that releases several packages, an iteration, as in `Sprint 12`, or a named deliverable, as in `Beta`. When the repo has other milestones, name it the way they're named: `board.py milestones` lists them, the closed ones too, each with its due date and description.
 - Don't make one for a category. An issue's type, area and priority go in its labels and the board's fields.
 - Say its goal in a sentence or two with `--description`, which `new-milestone` needs. Pass it as text in single quotes, as you pass a body.
 - Give it a due date with `--due`, as `YYYY-MM-DD`, only when the user has set one.

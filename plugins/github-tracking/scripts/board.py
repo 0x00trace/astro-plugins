@@ -1308,11 +1308,13 @@ def close_milestone(repo: str, title: str) -> str:
 
 # The closed milestones that milestones lists: enough to show how the repo names them.
 CLOSED_LISTED = 10
+# How much of a milestone's description milestones shows.
+DESCRIPTION_SHOWN = 300
 
 
 def milestones(repo: str) -> str:
-    """The repo's milestones, the open ones and then the closed ones, last closed first, so a
-    new one can be named the way they are."""
+    """The repo's milestones, the open ones and then the closed ones, last closed first, each
+    with its due date and description, so a new one can be made the way they are."""
     found = milestones_of(repo, "all")
     lines = []
     for state in ("open", "closed"):
@@ -1322,11 +1324,15 @@ def milestones(repo: str) -> str:
         lines.append(f"{state.capitalize()} milestones:" + ("" if listed else " none"))
         for m in listed[: CLOSED_LISTED if state == "closed" else None]:
             about = f"{m['closed_issues']} of {m['open_issues'] + m['closed_issues']} closed"
-            if state == "open" and m.get("due_on"):
+            if m.get("due_on"):
                 about += f", due {m['due_on'][:10]}"
             if state == "closed" and m.get("closed_at"):
                 about += f", closed {m['closed_at'][:10]}"
-            lines.append(f"  {m['title']} ({about})")
+            # On one line, and cut where a long one would crowd out the rest.
+            goal = " ".join((m.get("description") or "").split())
+            if len(goal) > DESCRIPTION_SHOWN:
+                goal = goal[:DESCRIPTION_SHOWN].rstrip() + "…"
+            lines.append(f"  {m['title']} ({about})" + (f": {goal}" if goal else ""))
         if state == "closed" and len(listed) > CLOSED_LISTED:
             lines.append(f"  and {len(listed) - CLOSED_LISTED} closed before those")
     return "\n".join(lines)
