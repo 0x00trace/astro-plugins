@@ -30,7 +30,7 @@ GH_READS = {
     "show": {"gh issue view", "gh issue list", "gh pr view", "gh pr list"},
     "start": {"gh issue view"},
     "file": set(),
-    "update": {"gh issue list", "gh pr list"},
+    "update": {"gh issue list", "gh pr list", "gh pr view"},
     "init": {"gh repo view"},
 }
 INIT_REPO_VIEW = "gh repo view --json nameWithOwner --jq .nameWithOwner"
@@ -236,10 +236,9 @@ class CommandSkillsTest(unittest.TestCase):
         for name in COMMAND_SKILLS:
             with self.subTest(name):
                 front, body = skill(name)
-                extra = ["Skill(github-tracking:show)"] if name == "update" else []
                 self.assertEqual(
                     front["allowed-tools"].split(", "),
-                    [*bash, "Skill(github-tracking:track)", *extra],
+                    [*bash, "Skill(github-tracking:track)"],
                 )
                 self.assertTrue(front["argument-hint"])
                 self.assertEqual(body.count("$ARGUMENTS"), 1)
@@ -427,17 +426,14 @@ class UpdateTest(unittest.TestCase):
     def setUp(self):
         self.front, self.body = skill("update")
 
-    def test_it_has_show_s_rule_for_an_issue_marked_pr_merged(self):
-        # update runs show after a merge, and Claude may have loaded only track and update, so it
-        # loads show for that mark's rule, with no prompt in its own turn (review of #280).
+    def test_it_says_what_to_do_with_an_issue_marked_pr_merged(self):
+        # update runs show after a merge, and Claude may have loaded only track and update, so
+        # the rule for this mark can't live only in the show skill (review of #280). Loading show
+        # for it would also run show's whole report partway through an update.
         flat = " ".join(self.body.split())
-        self.assertIn(
-            "marks `(PR #41 merged)` to the show skill's rule for that mark: "
-            "load the show skill (`github-tracking:show`)",
-            flat,
-        )
-        self.assertIn("Skill(github-tracking:show)", self.front["allowed-tools"])
-        self.assertIn("gh pr view 41 --json baseRefName", skill("show")[1])
+        self.assertIn("`(PR #41 merged)`", flat)
+        self.assertIn("`gh pr view 41 --json baseRefName`", flat)
+        self.assertIn("close the issue with `gh issue close N`", flat)
 
     def test_update_lists_every_pr_merged_since_the_latest_update(self):
         # gh pr list stops at 30 unless given --limit, and GitHub's search at 1000 whatever the
