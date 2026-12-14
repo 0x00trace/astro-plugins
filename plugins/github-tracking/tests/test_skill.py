@@ -395,6 +395,22 @@ class TrackTest(unittest.TestCase):
             "`file`, `update` and `new-milestone` refuse one even with it", refusing
         )
 
+    def test_a_command_the_not_mine_rule_names_takes_the_flag_or_is_said_to_take_none(
+        self,
+    ):
+        # The rule says to add --not-mine to a board.py command the user asked for, so a command
+        # it names that takes no such flag would be run with it, and argparse would refuse it.
+        at = self.body.index("## A repo that isn't the user's")
+        section = self.body[at : self.body.index("\n## ", at + 1)]
+        rule = next(line for line in section.splitlines() if "Add `--not-mine`" in line)
+        commands = re.search(r"\{([\w,-]+)\}", help_text(board.main, ["--help"])[1])
+        named = set(re.findall(r"`([a-z-]+)`", rule)) & set(commands[1].split(","))
+        self.assertIn("milestones", named)
+        for command in sorted(named):
+            with self.subTest(command):
+                if "--not-mine" not in help_text(board.main, [command, "--help"])[1]:
+                    self.assertIn(f"`{command}` takes no `--not-mine`", rule)
+
     def test_it_says_how_to_make_a_milestone_with_the_options_board_py_has(self):
         at = self.body.index("## Milestones")
         section = self.body[at : self.body.index("\n## ", at + 1)].replace("\n", " ")
