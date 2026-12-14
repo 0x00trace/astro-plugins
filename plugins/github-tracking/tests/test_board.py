@@ -269,6 +269,8 @@ class FakeGh:
         self.label_race = set(label_race)
         self.cant_label = cant_label
         self.made_labels, self.filed = [], []
+        # The milestones made, by POST, and the issues and PRs put in one, by PATCH.
+        self.made_milestones, self.milestoned = [], []
         self.parents = {}
         # Each board with its own Status field, which updateProjectV2Field changes.
         self.boards = [
@@ -359,6 +361,19 @@ class FakeGh:
             self.made_labels.append(name)
             self.after_change("POST labels")
             return json.dumps({"name": name})
+        if args[0] == "api" and args[1].endswith("/milestones") and "POST" in args:
+            body = json.loads(input)
+            # GitHub refuses a title one of the repo's milestones has, open or closed.
+            if any(m["title"] == body["title"] for m in self.milestones):
+                raise board.Fail("gh: Validation Failed (HTTP 422)")
+            number = 1 + max((m["number"] for m in self.milestones), default=0)
+            new = milestone(number, body["title"], 0, 0) | {
+                k: body[k] for k in ("description", "due_on") if k in body
+            }
+            self.milestones.append(new)
+            self.made_milestones.append(body)
+            self.after_change("POST milestones")
+            return json.dumps(new)
         if args[0] == "api" and args[1].endswith("/issues"):
             body = json.loads(input)
             number = 50 + len(self.filed)
@@ -372,6 +387,10 @@ class FakeGh:
                     "node_id": f"I{number}",
                     "html_url": f"https://github.com/o/r/issues/{number}",
                     "labels": [{"name": n} for n in labels],
+                    # GitHub leaves off a milestone as it does labels.
+                    "milestone": None
+                    if self.cant_label or "milestone" not in body
+                    else {"number": body["milestone"]},
                 }
             )
         if args[:2] == ("api", "graphql") and "--input" in args:
@@ -422,6 +441,10 @@ class FakeGh:
                     "html_url": f"https://github.com/users/o/projects/20/views/{len(self.posted) + 1}"
                 }
             )
+        if args[:3] == ("api", "-X", "PATCH") and "/issues/" in args[3]:
+            number = int(args[3].rsplit("/", 1)[1])
+            self.milestoned.append((number, args[4:]))
+            return json.dumps({"number": number})
         if args[:3] == ("api", "-X", "PATCH") and "/milestones/" in args[3]:
             number = int(args[3].rsplit("/", 1)[1])
             self.closed_milestones.append((number, args[4:]))
@@ -433,7 +456,12 @@ class FakeGh:
             )
             size = min(int(query.get("per_page", 30)), 100)
             start = (int(query.get("page", 1)) - 1) * size
-            return json.dumps(self.milestones[start : start + size])
+            # GitHub lists the open ones unless asked for another state.
+            state = query.get("state", "open")
+            listed = [
+                m for m in self.milestones if state in ("all", m.get("state", "open"))
+            ]
+            return json.dumps(listed[start : start + size])
         query = args[3].removeprefix("query=")
         vars = dict(a.split("=", 1) for a in args[5::2])
         if "color description" in query:
@@ -1821,8 +1849,314 @@ class CloseMilestone(BoardTest):
         self.assertEqual(fake.closed_milestones, [])
 
 
+class Milestone(BoardTest):
+    """milestone puts issues and PRs in an open milestone. It makes none, so a mistyped title
+    can't make one."""
+
+    MILESTONES = CloseMilestone.MILESTONES
+
+    def test_puts_issues_and_prs_in_an_open_milestone_by_its_title_in_any_case(self):
+        fake = self.use(FakeGh(milestones=self.MILESTONES))
+        code, out, err = self.run_main("milestone", "7", "#9", "slice 4")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out.splitlines(),
+            ["#7 is in the milestone Slice 4", "#9 is in the milestone Slice 4"],
+        )
+        self.assertEqual(
+            fake.milestoned,
+            [(7, ("-F", "milestone=2")), (9, ("-F", "milestone=2"))],
+        )
+        self.assertIn(
+            ("api", "-X", "PATCH", "repos/o/r/issues/7", "-F", "milestone=2"),
+            fake.calls,
+        )
+
+    def test_a_title_with_no_open_milestone_changes_nothing_and_names_the_open_ones(
+        self,
+    ):
+        closed = milestone(4, "v0.9", 0, 3) | {"state": "closed"}
+        fake = self.use(FakeGh(milestones=(*self.MILESTONES, closed)))
+        # A title that is mistyped, and one that only a closed milestone has.
+        for title in ("v9", "v0.9"):
+            with self.subTest(title):
+                code, out, err = self.run_main("milestone", "7", title)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(
+                    f"o/r has no open milestone titled {title!r}; it has v1, Slice 4, Empty. "
+                    "Give one of those, or make it first with board.py new-milestone",
+                    err,
+                )
+        self.assertEqual((fake.milestoned, fake.made_milestones), ([], []))
+        none = self.use(FakeGh())
+        _, _, err = self.run_main("milestone", "7", "v9")
+        self.assertIn(
+            "o/r has no open milestone titled 'v9'; it has none. "
+            "Make it first with board.py new-milestone",
+            err,
+        )
+        self.assertEqual((none.milestoned, none.made_milestones), ([], []))
+
+    def test_an_item_that_isn_t_there_changes_none(self):
+        fake = self.use(FakeGh(milestones=self.MILESTONES))
+        for ref, why in (
+            ("99", "o/r has no issue or PR #99"),
+            ("soon", "soon is neither an issue or PR number nor its URL"),
+        ):
+            with self.subTest(ref):
+                code, out, err = self.run_main("milestone", "7", ref, "v1")
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(why, err)
+        self.assertEqual(fake.milestoned, [])
+
+    def test_an_item_given_twice_is_set_once(self):
+        fake = self.use(FakeGh(milestones=self.MILESTONES))
+        code, out, err = self.run_main(
+            "milestone", "7", "https://github.com/o/r/issues/7", "v1"
+        )
+        self.assertEqual((code, out), (0, "#7 is in the milestone v1\n"), err)
+        self.assertEqual(fake.milestoned, [(7, ("-F", "milestone=1"))])
+
+    def test_an_item_in_another_repo_is_refused(self):
+        # A milestone holds only its own repo's issues and PRs.
+        fake = self.use(FakeGh(milestones=self.MILESTONES))
+        code, out, err = self.run_main("milestone", "7", "x/y#8", "v1")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("x/y#8 is in x/y, and the milestone v1 is o/r's", err)
+        self.assertEqual(fake.milestoned, [])
+
+    def test_the_exact_title_wins_over_one_in_another_case(self):
+        both = (milestone(1, "v1", 0, 1), milestone(2, "V1", 0, 2))
+        for title, number in (("V1", 2), ("v1", 1)):
+            with self.subTest(title):
+                fake = self.use(FakeGh(milestones=both))
+                code, _, err = self.run_main("milestone", "7", title)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(fake.milestoned, [(7, ("-F", f"milestone={number}"))])
+        fake = self.use(
+            FakeGh(milestones=(milestone(1, "Ab", 0, 1), milestone(2, "aB", 0, 1)))
+        )
+        code, _, err = self.run_main("milestone", "7", "ab")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "several open milestones are titled 'ab' in some case: Ab, aB. "
+            "Give the one you mean exactly",
+            err,
+        )
+        self.assertEqual(fake.milestoned, [])
+
+
+class NewMilestone(BoardTest):
+    """new-milestone makes a milestone the way projects usually do: with a description, a due
+    date when one is set, and a title no other milestone has."""
+
+    def test_makes_one_with_its_description_and_due_date(self):
+        fake = self.use(FakeGh())
+        code, out, err = self.run_main(
+            "new-milestone",
+            " v1.2.0 ",
+            "--description",
+            " What ships in 1.2.0.\n",
+            "--due",
+            "2027-01-31",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out,
+            "Made the milestone v1.2.0, due 2027-01-31: https://github.com/o/r/milestone/1\n",
+        )
+        # At noon UTC, which is the same day in Pacific time, where GitHub keeps the day.
+        self.assertEqual(
+            fake.made_milestones,
+            [
+                {
+                    "title": "v1.2.0",
+                    "description": "What ships in 1.2.0.",
+                    "due_on": "2027-01-31T12:00:00Z",
+                }
+            ],
+        )
+
+    def test_with_no_due_date_it_sets_none(self):
+        fake = self.use(FakeGh())
+        code, out, err = self.run_main(
+            "new-milestone", "Beta", "--description", "Goal."
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out, "Made the milestone Beta: https://github.com/o/r/milestone/1\n"
+        )
+        self.assertEqual(
+            fake.made_milestones, [{"title": "Beta", "description": "Goal."}]
+        )
+
+    def test_it_needs_a_title_and_a_description(self):
+        for argv, why in (
+            (
+                ["new-milestone", " ", "--description", "Goal."],
+                "a milestone needs a title",
+            ),
+            (
+                ["new-milestone", "v1", "--description", " \n"],
+                "the milestone's description is empty",
+            ),
+        ):
+            with self.subTest(argv=argv):
+                fake = self.use(FakeGh())
+                code, out, err = self.run_main(*argv)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(why, err)
+                self.assertEqual(fake.made_milestones, [])
+        fake = self.use(FakeGh())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+            board.main(["new-milestone", "v1"])
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("--description", err.getvalue())
+        self.assertEqual(fake.made_milestones, [])
+
+    def test_a_due_date_that_isn_t_a_day_is_refused(self):
+        for due in (
+            "2027-1-31",
+            "31/01/2027",
+            "2027-02-30",
+            "20270131",
+            "tomorrow",
+            "",
+        ):
+            with self.subTest(due):
+                fake = self.use(FakeGh())
+                code, out, err = self.run_main(
+                    "new-milestone", "v1", "--description", "Goal.", "--due", due
+                )
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(
+                    f"a due date is a day as YYYY-MM-DD, such as 2027-01-31, not {due!r}",
+                    err,
+                )
+                self.assertEqual(fake.made_milestones, [])
+
+    def test_a_title_an_open_or_closed_milestone_has_in_any_case_is_refused(self):
+        closed = milestone(4, "v0.9", 0, 3) | {"state": "closed"}
+        for title, has, state, number in (
+            ("V1", "v1", "open", 1),
+            ("v0.9", "v0.9", "closed", 4),
+        ):
+            with self.subTest(title):
+                fake = self.use(FakeGh(milestones=(milestone(1, "v1", 0, 4), closed)))
+                code, out, err = self.run_main(
+                    "new-milestone", title, "--description", "Goal."
+                )
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(
+                    f"o/r already has the milestone {has}, which is {state}: "
+                    f"https://github.com/o/r/milestone/{number}",
+                    err,
+                )
+                self.assertEqual(fake.made_milestones, [])
+                self.assertIn(
+                    ("api", "repos/o/r/milestones?state=all&per_page=100&page=1"),
+                    fake.calls,
+                )
+
+    def test_one_github_made_before_a_gateway_error_counts_as_made(self):
+        # gh makes the call again, which GitHub refuses, as the first one made the milestone.
+        fake = self.through_gh(FakeGh(gateway={"POST milestones"}))
+        code, out, err = self.run_main(
+            "new-milestone", "v1.2.0", "--description", "Goal."
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out,
+            "o/r has the milestone v1.2.0 now: https://github.com/o/r/milestone/1\n",
+        )
+        self.assertEqual(len(fake.made_milestones), 1)
+
+    def test_one_github_refuses_says_why(self):
+        fake = FakeGh()
+
+        def gh(*args, input=None, once=False):
+            if args[1].endswith("/milestones") and "POST" in args:
+                raise board.Fail("gh: Validation Failed (HTTP 422)")
+            return fake(*args, input=input, once=once)
+
+        self.use(gh)
+        code, out, err = self.run_main("new-milestone", "v1", "--description", "Goal.")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("Validation Failed (HTTP 422)", err)
+
+    def test_it_reads_no_file_or_stdin_for_its_description(self):
+        # As for a body: board.py is pre-approved, so a file read here could be posted.
+        fake = self.use(FakeGh())
+        with (
+            mock.patch("builtins.open", side_effect=AssertionError("opened a file")),
+            mock.patch("os.open", side_effect=AssertionError("opened a file")),
+        ):
+            code, _, err = self.run_main(
+                "new-milestone", "v1", "--description", "Goal."
+            )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(fake.made_milestones), 1)
+        secret = str(Path(__file__).resolve())
+        for argv in (["new-milestone", "v2", secret], ["new-milestone", "v2", "-"]):
+            with self.subTest(argv=argv):
+                err = io.StringIO()
+                with (
+                    contextlib.redirect_stderr(err),
+                    self.assertRaises(SystemExit) as stop,
+                ):
+                    board.main(argv)
+                self.assertEqual(stop.exception.code, 2)
+                self.assertIn("--description", err.getvalue())
+        self.assertEqual(len(fake.made_milestones), 1)
+
+
 class File(BoardTest):
     BODY = "### Problem\n\nIt's broken.\n"
+
+    def test_files_it_in_an_open_milestone_by_its_title_in_any_case(self):
+        fake = self.use(FakeGh(milestones=CloseMilestone.MILESTONES))
+        code, out, err = self.run_main(
+            "file", "t", "--body", self.BODY, "--milestone", "slice 4"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "Filed #50: https://github.com/o/r/issues/50",
+                "#50 is in the milestone Slice 4",
+                "#50 is Todo on Printborn",
+            ],
+        )
+        # The call that files it sets its milestone, so a stop after it leaves none to set.
+        self.assertEqual(fake.filed[0]["milestone"], 2)
+        self.assertEqual(fake.milestoned, [])
+
+    def test_a_milestone_that_isn_t_open_files_nothing_and_makes_none(self):
+        fake = self.use(FakeGh(milestones=CloseMilestone.MILESTONES))
+        code, out, err = self.run_main(
+            "file", "t", "--body", self.BODY, "--label", "new", "--milestone", "v9"
+        )
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn(
+            "o/r has no open milestone titled 'v9'; it has v1, Slice 4, Empty. "
+            "Give one of those, or make it first with board.py new-milestone",
+            err,
+        )
+        self.assertEqual(
+            (fake.filed, fake.made_labels, fake.made_milestones), ([], [], [])
+        )
+
+    def test_says_when_github_leaves_its_milestone_off(self):
+        self.use(FakeGh(milestones=CloseMilestone.MILESTONES, cant_label=True))
+        code, out, err = self.run_main(
+            "file", "t", "--body", self.BODY, "--milestone", "v1"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            "GitHub left off #50's milestone v1, as you can't set milestones in o/r",
+            out.splitlines(),
+        )
 
     def test_files_it_with_its_labels_and_puts_it_on_the_board_with_a_priority(self):
         fake = self.use(FakeGh(priority=PRIORITIES))
@@ -2068,6 +2402,7 @@ class NotYours(BoardTest):
         ["priority", "7", "P1"],
         ["views"],
         ["close-milestone", "v1"],
+        ["milestone", "7", "v1"],
     )
 
     def test_file_refuses_it_even_with_not_mine(self):
@@ -2106,6 +2441,24 @@ class NotYours(BoardTest):
                     "doesn't post status updates there, even with --not-mine", err
                 )
                 self.assertEqual(fake.mutations("createProjectV2StatusUpdate"), [])
+
+    def test_new_milestone_refuses_it_even_with_not_mine(self):
+        # new-milestone posts a title and a description, as file posts a body.
+        for argv in (
+            ["new-milestone", "t", "--description", "a secret"],
+            ["new-milestone", "t", "--description", "a secret", "--not-mine"],
+        ):
+            with self.subTest(argv=argv):
+                fake = self.use(FakeGh(permission="READ"))
+                code, _, err = self.run_main(*argv)
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    "o/r belongs to o, and your permission on it is read", err
+                )
+                self.assertIn(
+                    "doesn't make milestones there, even with --not-mine", err
+                )
+                self.assertEqual(fake.made_milestones, [])
 
     def test_show_says_whose_it_is_and_leaves_its_settings_to_its_owner(self):
         self.use(
@@ -2159,6 +2512,7 @@ class NotYours(BoardTest):
                 self.assertEqual(fake.posted, [])
                 self.assertEqual((fake.filed, fake.made_labels), ([], []))
                 self.assertEqual(fake.closed_milestones, [])
+                self.assertEqual(fake.milestoned, [])
 
     def test_show_leaves_out_its_issues_that_aren_t_on_the_board(self):
         # Which issues go on its board is its maintainers' choice.

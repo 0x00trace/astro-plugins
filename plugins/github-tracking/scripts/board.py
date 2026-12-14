@@ -5,12 +5,14 @@ It finds the board linked to the repo and the board's Status and Priority fields
 repo needs to keep a project's ids in its CLAUDE.md. Commands: show where the board stands, file an
 issue onto the board, move issues and PRs to a status (adding them to the board first), make
 issues sub-issues of another, set an issue's or PR's priority, post a status update, give the
-board its In Review status and its views, and close a milestone whose issues and PRs are closed. Stdlib only, so any python3 runs it.
+board its In Review status and its views, put issues and PRs in a milestone, make a milestone,
+and close one whose issues and PRs are closed. Stdlib only, so any python3 runs it.
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import re
 import shlex
@@ -538,11 +540,14 @@ def file_issue(
     status: str,
     said: list[str] | None = None,
     not_mine: bool = False,
+    milestone: str | None = None,
 ) -> list[str]:
     """File an issue with its labels, making any the repo lacks, and put it on the board at a
     status and priority. not_mine: it was given --not-mine, which the commands a stop after
-    filing says to finish with need too. The board, status and priority are checked before anything is made, so
-    a bad one files nothing. said, when given, gets each change as it's made, as in views."""
+    filing says to finish with need too. milestone: the title of the open milestone to file it
+    in, which the call that files it sets, so a stop after it leaves no milestone to set. The
+    board, status, priority and milestone are checked before anything is made, so a bad one files
+    nothing. said, when given, gets each change as it's made, as in views."""
     said = [] if said is None else said
     if not title.strip():
         raise Fail("an issue needs a title")
@@ -557,6 +562,7 @@ def file_issue(
     )
     option = status_option(b, status)
     field = priority_for(b, level) if level else None
+    into = milestone_for(repo, milestone) if milestone is not None else None
     have = labels_of(repo) if labels else {}
     names = []
     for label in labels:
@@ -576,6 +582,7 @@ def file_issue(
                 "-",
                 input=json.dumps(
                     {"title": title.strip(), "body": body, "labels": names}
+                    | ({"milestone": into["number"]} if into else {})
                 ),
                 once=True,
             )
@@ -595,6 +602,15 @@ def file_issue(
             f"GitHub left off #{number}'s labels {', '.join(dropped)}, "
             f"as you can't label issues in {repo}"
         )
+    if into:
+        # As with its labels, GitHub leaves it off without a word.
+        if (made.get("milestone") or {}).get("number") == into["number"]:
+            said.append(f"#{number} is in the milestone {into['title']}")
+        else:
+            said.append(
+                f"GitHub left off #{number}'s milestone {into['title']}, "
+                f"as you can't set milestones in {repo}"
+            )
     try:
         set_status(b, made["node_id"], f"#{number}", option, said)
         if level:
@@ -1214,12 +1230,15 @@ def milestone_done(m: dict) -> bool:
     return m["open_issues"] == 0 and m["closed_issues"] > 0
 
 
-def open_milestones(repo: str) -> list[dict]:
-    """The repo's open milestones, every page of them."""
+def milestones_of(repo: str, state: str) -> list[dict]:
+    """The repo's milestones in a state, open, closed or all, every page of them."""
     found, page = [], 1
     while True:
         batch = json.loads(
-            gh("api", f"repos/{repo}/milestones?state=open&per_page=100&page={page}")
+            gh(
+                "api",
+                f"repos/{repo}/milestones?state={state}&per_page=100&page={page}",
+            )
         )
         found += batch
         if len(batch) < 100:
@@ -1227,26 +1246,39 @@ def open_milestones(repo: str) -> list[dict]:
         page += 1
 
 
+def open_milestones(repo: str) -> list[dict]:
+    return milestones_of(repo, "open")
+
+
+def titled(milestones: list[dict], title: str, which: str) -> dict | None:
+    """The open milestone with that title, the exact one or else the one in another case, or
+    None. which ends what it says when several have it in another case, such as "to close"."""
+    found = [m for m in milestones if m["title"] == title] or [
+        m for m in milestones if m["title"].casefold() == title.casefold()
+    ]
+    if len(found) > 1:
+        raise Fail(
+            f"several open milestones are titled {title!r} in some case: "
+            + ", ".join(m["title"] for m in found)
+            + f". Give the one {which} exactly"
+        )
+    return found[0] if found else None
+
+
+def no_milestone(repo: str, milestones: list[dict], title: str) -> str:
+    return f"{repo} has no open milestone titled {title!r}; it has " + (
+        ", ".join(m["title"] for m in milestones) or "none"
+    )
+
+
 def close_milestone(repo: str, title: str) -> str:
     """Close the repo's open milestone with that title, the exact one or else the one in another
     case, once it's done: it has issues or PRs, as GitHub counts them, and none open."""
     milestones = open_milestones(repo)
     title = title.strip()
-    found = [m for m in milestones if m["title"] == title] or [
-        m for m in milestones if m["title"].casefold() == title.casefold()
-    ]
-    if not found:
-        raise Fail(
-            f"{repo} has no open milestone titled {title!r}; it has "
-            + (", ".join(m["title"] for m in milestones) or "none")
-        )
-    if len(found) > 1:
-        raise Fail(
-            f"several open milestones are titled {title!r} in some case: "
-            + ", ".join(m["title"] for m in found)
-            + ". Give the one to close exactly"
-        )
-    m = found[0]
+    m = titled(milestones, title, "to close")
+    if not m:
+        raise Fail(no_milestone(repo, milestones, title))
     if m["open_issues"]:
         raise Fail(
             f"the milestone {m['title']} has open issues or PRs ({m['open_issues']} of "
@@ -1271,6 +1303,125 @@ def close_milestone(repo: str, title: str) -> str:
     return (
         f"Closed the milestone {m['title']}, with {m['closed_issues']} closed and none open: "
         f"{m['html_url']}"
+    )
+
+
+def milestone_for(repo: str, title: str) -> dict:
+    """The open milestone an item goes in, by its title. file and milestone make none, so a
+    mistyped title can't make one: new-milestone does, with a description."""
+    milestones = open_milestones(repo)
+    title = title.strip()
+    m = titled(milestones, title, "you mean")
+    if not m:
+        raise Fail(
+            no_milestone(repo, milestones, title)
+            + (". Give one of those, or make" if milestones else ". Make")
+            + " it first with board.py new-milestone"
+        )
+    return m
+
+
+def in_milestone(
+    repo: str, refs: list[str], title: str, said: list[str] | None = None
+) -> list[str]:
+    """Put issues and PRs in the repo's open milestone with that title. Each is found before
+    any changes, so a bad one changes none. said, when given, gets each change as it's made, as
+    in views."""
+    said = [] if said is None else said
+    m = milestone_for(repo, title)
+    # By node id, so an item given twice, by number and by URL, is set once.
+    found = {}
+    for ref in refs:
+        owner, name, number = parse(repo, ref)
+        where = f"{owner}/{name}"
+        if where.casefold() != repo.casefold():
+            raise Fail(
+                f"{named(repo, where, number)} is in {where}, and the milestone {m['title']} "
+                f"is {repo}'s: a milestone holds only its own repo's issues and PRs"
+            )
+        node, _, shown = content(repo, ref)
+        found[node] = (number, shown)
+    for number, shown in found.values():
+        # Setting it again sets it to the same, so the call is made again after an error.
+        gh(
+            "api",
+            "-X",
+            "PATCH",
+            f"repos/{repo}/issues/{number}",
+            "-F",
+            f"milestone={m['number']}",
+        )
+        said.append(f"{shown} is in the milestone {m['title']}")
+    return said
+
+
+DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def same_title(milestones: list[dict], title: str) -> dict | None:
+    """The milestone with that title, the exact one first, or else one in another case."""
+    return next((m for m in milestones if m["title"] == title), None) or next(
+        (m for m in milestones if m["title"].casefold() == title.casefold()), None
+    )
+
+
+def new_milestone(repo: str, title: str, description: str, due: str | None) -> str:
+    """Make a milestone with a description, and a due date when one is given. It refuses a
+    title that an open or closed milestone has in any case: GitHub tells two titles apart by
+    their case alone, and file and milestone match one in any case."""
+    title = title.strip()
+    if not title:
+        raise Fail("a milestone needs a title")
+    if not description.strip():
+        raise Fail(
+            "the milestone's description is empty: say its goal in a sentence or two"
+        )
+    if due is not None:
+        try:
+            if not DAY.fullmatch(due):
+                raise ValueError(due)
+            datetime.date.fromisoformat(due)
+        except ValueError:
+            raise Fail(
+                f"a due date is a day as YYYY-MM-DD, such as 2027-01-31, not {due!r}"
+            ) from None
+    taken = same_title(milestones_of(repo, "all"), title)
+    if taken:
+        raise Fail(
+            f"{repo} already has the milestone {taken['title']}, which is "
+            f"{taken['state']}: {taken['html_url']}"
+        )
+    asked = {"title": title, "description": description.strip()}
+    if due:
+        # GitHub keeps a due date as a day in Pacific time, where midnight UTC is still the day
+        # before, so the day is given at noon UTC.
+        asked["due_on"] = f"{due}T12:00:00Z"
+    try:
+        made = json.loads(
+            gh(
+                "api",
+                f"repos/{repo}/milestones",
+                "-X",
+                "POST",
+                "--input",
+                "-",
+                input=json.dumps(asked),
+            )
+        )
+    except Fail as failed:
+        # Another run may have made it meanwhile, or a retried call made it before the retry
+        # failed. If not, say why the make failed.
+        try:
+            made = same_title(milestones_of(repo, "all"), title)
+        except Fail:
+            raise failed from None
+        if not made:
+            raise
+        return f"{repo} has the milestone {made['title']} now: {made['html_url']}"
+    return (
+        f"Made the milestone {made['title']}"
+        + (f", due {due}" if due else "")
+        + f": {made['html_url']}"
     )
 
 
@@ -1341,6 +1492,11 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument(
         "--status", default="Todo", help="its status on the board; Todo by default"
     )
+    f.add_argument(
+        "--milestone",
+        help="the open milestone to file it in, by its title, matched in any case. None is "
+        "made: new-milestone makes one",
+    )
     m = commands.add_parser(
         "move",
         parents=[options, writes],
@@ -1382,6 +1538,39 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="its body, as Markdown text, as for file",
     )
+    ms = commands.add_parser(
+        "milestone",
+        parents=[options, writes],
+        help="put issues or PRs in one of the repo's open milestones",
+    )
+    ms.add_argument(
+        "items",
+        nargs="+",
+        metavar="item",
+        help="each one's number, OWNER/NAME#N or URL",
+    )
+    ms.add_argument(
+        "title",
+        help="the open milestone's title, matched in any case. None is made: new-milestone "
+        "makes one",
+    )
+    nm = commands.add_parser(
+        "new-milestone",
+        parents=[options, writes],
+        help="make a milestone, with a description and, when one is set, a due date",
+    )
+    nm.add_argument(
+        "title",
+        help="its title: the target it names, such as a release's version (v1.2.0), an "
+        "iteration (Sprint 12) or a deliverable (Beta)",
+    )
+    nm.add_argument(
+        "--description",
+        required=True,
+        help="its goal, in a sentence or two, as text. board.py reads no file for it, as for "
+        "an issue's body",
+    )
+    nm.add_argument("--due", help="its due date as YYYY-MM-DD, when one is set")
     cm = commands.add_parser(
         "close-milestone",
         parents=[options, writes],
@@ -1395,10 +1584,11 @@ def main(argv: list[str] | None = None) -> int:
         "milestones and recently done issues",
     )
     args = parser.parse_args(argv)
-    body = getattr(args, "body", "")
-    if not isinstance(body, str) or body == "--":
-        # Python 3.11.4's argparse reads --body=-- as [] and later releases as "--".
-        parser.error("--body: a body of only -- isn't taken")
+    for name in ("body", "description"):
+        text = getattr(args, name, "")
+        if not isinstance(text, str) or text == "--":
+            # Python 3.11.4's argparse reads --body=-- as [] and later releases as "--".
+            parser.error(f"--{name}: a {name} of only -- isn't taken")
 
     try:
         if args.repo and not re.fullmatch(r"[^/\s]+/[^/\s]+", args.repo):
@@ -1411,9 +1601,9 @@ def main(argv: list[str] | None = None) -> int:
                 {repo_of(repo, ref) for ref in (args.parent, *args.children)}
             )
         theirs = next(filter(None, map(not_mine, changed)), None)
-        # file and update post a body's text, and --not-mine is a flag Claude adds itself, so
-        # they post only in the user's own repos and on their boards. Anyone can open an issue in
-        # a public repo, and a board's owner can give the user a say on it.
+        # file, update and new-milestone post text, and --not-mine is a flag Claude adds
+        # itself, so they post only in the user's own repos and on their boards. Anyone can open
+        # an issue in a public repo, and a board's owner can give the user a say on it.
         if theirs and args.command == "file":
             raise Fail(
                 f"{theirs}, so board.py doesn't file issues there, even with --not-mine. "
@@ -1424,6 +1614,11 @@ def main(argv: list[str] | None = None) -> int:
             raise Fail(
                 f"{theirs}, so board.py doesn't post status updates there, even with "
                 "--not-mine. The user can post one on the board's page"
+            )
+        if theirs and args.command == "new-milestone":
+            raise Fail(
+                f"{theirs}, so board.py doesn't make milestones there, even with "
+                "--not-mine. Its maintainers make its milestones"
             )
         if theirs and args.command != "show" and not args.not_mine:
             raise Fail(
@@ -1459,6 +1654,7 @@ def main(argv: list[str] | None = None) -> int:
                         args.status,
                         said,
                         args.not_mine,
+                        args.milestone,
                     )
                 )
             elif args.command == "move":
@@ -1469,6 +1665,10 @@ def main(argv: list[str] | None = None) -> int:
                 )
             elif args.command == "sub":
                 out = "\n".join(sub(repo, args.parent, args.children, said))
+            elif args.command == "milestone":
+                out = "\n".join(in_milestone(repo, args.items, args.title, said))
+            elif args.command == "new-milestone":
+                out = new_milestone(repo, args.title, args.description, args.due)
             elif args.command == "close-milestone":
                 out = close_milestone(repo, args.title)
             elif args.command == "views":
