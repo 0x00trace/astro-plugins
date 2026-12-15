@@ -5840,6 +5840,33 @@ class TypeLabels(BoardTest):
         )
         self.assertIn("Labeled PR #41 feat, as the issue it closes is", out)
 
+    def test_sync_says_when_a_pr_can_t_be_labeled_and_carries_on(self):
+        # Such as a PR that merged between sync's read and its label.
+        fake = self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item("Todo", 12, labels=("fix",)),
+                        item("Todo", 13, labels=("feat",)),
+                    ]
+                ],
+                prs=[[open_pr(41, issues=[12]), open_pr(42, issues=[13])]],
+            )
+        )
+        original = fake.__call__
+
+        def refuse_41(*args, **kwargs):
+            if "repos/o/r/issues/41/labels" in args:
+                raise board.Fail("gh: Unprocessable Entity (HTTP 422)")
+            return original(*args, **kwargs)
+
+        self.use(refuse_41)
+        out = board.sync("o/r", None)
+        self.assertIn(
+            "Couldn't label PR #41 fix: gh: Unprocessable Entity (HTTP 422)", out
+        )
+        self.assertEqual(fake.relabeled, [(42, ["feat"])])
+
     def test_sync_labels_no_pr_in_a_repo_that_isn_t_yours(self):
         fake = self.use(
             FakeGh(

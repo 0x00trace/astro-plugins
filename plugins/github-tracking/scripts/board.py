@@ -2832,7 +2832,12 @@ def sync(
     for node, ref, option in moves:
         set_status(b, node, ref, option, said)
     for number, names in to_label:
-        rest(f"repos/{repo}/issues/{number}/labels", {"labels": names}, "POST")
+        # A PR that merged or closed since sync read it can't be labeled, which stops no move.
+        try:
+            rest(f"repos/{repo}/issues/{number}/labels", {"labels": names}, "POST")
+        except Fail as failed:
+            said.append(f"Couldn't label PR #{number} {', '.join(names)}: {failed}")
+            continue
         said.append(
             f"Labeled PR #{number} {', '.join(names)}, as the issue it closes is"
         )
