@@ -554,9 +554,14 @@ SCOPE = re.compile(r"([a-z0-9][a-z0-9._/-]*):\s")
 
 
 def area_of(title: str) -> str | None:
-    """The area label for an issue's title, from the scope it starts with, or None for none."""
+    """The area label for an issue's title, from the scope it starts with, or None for none: for
+    a title with no scope, one whose scope is a type, as a conventional commit's title starts, or
+    one too long for a label's name, which GitHub caps at 50 characters."""
     found = SCOPE.match(title.strip())
-    return AREA_PREFIX + found[1] if found else None
+    if not found or found[1] in TYPE_LABELS:
+        return None
+    area = AREA_PREFIX + found[1]
+    return area if len(area) <= 50 else None
 
 
 def repo_labels(repo: str) -> list[dict]:

@@ -5797,6 +5797,11 @@ class AreaLabels(BoardTest):
             ("Bug: it crashes", None),
             ("ci:no space", None),
             ("add a switcher", None),
+            # A type, as a conventional commit's title starts, is no area.
+            ("fix: it crashes", None),
+            # GitHub refuses a label name over 50 characters.
+            (f"{'a' * 45}: x", "area/" + "a" * 45),
+            (f"{'a' * 46}: x", None),
         ):
             with self.subTest(title=title):
                 self.assertEqual(board.area_of(title), area)
