@@ -1,7 +1,7 @@
 ---
 name: init
 description: Create the repo's PROJECT.md, a committed file that describes the project's purpose, goals, non-goals and constraints. Drafts the file from the repo and a short interview with the user, and writes it after the user approves the draft. Use when the user asks to start, create, write or set up a PROJECT.md, or to write down a new project's scope or goals. If the repo already has a PROJECT.md, use /project-md:review instead.
-allowed-tools: Bash(git rev-parse *), Bash(git log *)
+allowed-tools: Bash(git rev-parse *)
 ---
 
 # Create PROJECT.md
