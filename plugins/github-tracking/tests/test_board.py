@@ -704,10 +704,24 @@ class FakeGh:
             data = {
                 "updateProjectV2ItemFieldValue": {"projectV2Item": {"id": vars["i"]}}
             }
-        elif "on PullRequest{id number title isDraft" in query:
+        elif "on PullRequest{id number isDraft createdAt body" in query:
             data = {
                 alias: self.others.get(id)
-                for alias, id in re.findall(r'(p\d+):node\(id:"([^"]+)"\)', query)
+                for alias, id in re.findall(r'(n\d+):node\(id:"([^"]+)"\)', query)
+            }
+        elif "closedByPullRequestsReferences(first:100,userLinkedOnly:true)" in query:
+            # The PRs linked to each issue by hand, from the others that list it in byHand.
+            data = {
+                alias: {
+                    "closedByPullRequestsReferences": {
+                        "nodes": [
+                            {"id": pr["id"]}
+                            for pr in self.others.values()
+                            if id in {i["id"] for i in pr["byHand"]["nodes"]}
+                        ]
+                    }
+                }
+                for alias, id in re.findall(r'(n\d+):node\(id:"([^"]+)"\)', query)
             }
         elif "pullRequests(states:OPEN" in query:
             index = 0 if "after" not in vars else int(vars["after"])
@@ -2972,6 +2986,54 @@ class Sync(BoardTest):
                         [closes(n, repo="o/other") for n in range(100, 150)],
                         body="".join(f"Closes #{n}\n" for n in range(100, 150))
                         + "Closes o/r#7\n",
+                        repo="o/other",
+                    )
+                ],
+            )
+        )
+        self.assertEqual(board.sync("o/r", None), ["#7 is In Review on Printborn"])
+
+    def test_names_an_issue_past_the_first_fifty_a_pr_in_another_repo_links_by_mistake(
+        self,
+    ):
+        self.use(
+            FakeGh(
+                pages=[[item("Todo", 7, "a", linked=[(5, None, "o/other", "OPEN")])]],
+                others=[
+                    open_pr(
+                        5,
+                        [closes(n, repo="o/other") for n in range(100, 150)],
+                        body="".join(f"Closes #{n}\n" for n in range(100, 150))
+                        + "This fixes o/r#7 too.\n",
+                        repo="o/other",
+                    )
+                ],
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "Nothing to move.",
+                "PR descriptions to reword:",
+                (
+                    "  PR o/other#5 would close o/r#7 a, which its description links in a "
+                    "sentence. If the PR finishes it, put Closes o/r#7 on a line of its own; if "
+                    "not, reword the description so no closing word comes before o/r#7"
+                ),
+            ],
+        )
+
+    def test_moves_an_issue_a_pr_in_another_repo_links_by_hand(self):
+        # Linked in the PR's Development box, with no Closing line, it's linked on purpose.
+        self.use(
+            FakeGh(
+                pages=[[item("Todo", 7, "a", linked=[(5, None, "o/other", "OPEN")])]],
+                others=[
+                    open_pr(
+                        5,
+                        [closes(7)],
+                        body="Work on it.\n",
+                        by_hand=(7,),
                         repo="o/other",
                     )
                 ],
