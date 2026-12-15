@@ -195,7 +195,7 @@ It adds the ones the board lacks, by name, and removes View 1 if no one has chan
 
 `gh pr merge --auto` merges a pull request once the checks its default branch requires pass, so when you say to merge once CI is green, the merge happens even if the session ends first. With no checks required, it merges at once, before CI has run. `/github-tracking:init` sets that up in two steps:
 
-1. A pull request adds a gate job, `CI passed`, to the CI workflow that runs on every pull request. It needs every other job in the workflow and fails when one failed or was cancelled, so the default branch requires one check whose name doesn't change when a job is renamed, added or split. A job skipped by its own `if` counts as passed:
+1. A pull request adds a gate job, `CI passed`, to the CI workflow that runs on every pull request. It needs every other job in the workflow, but for one that runs after it, such as a deploy that needs it, and fails when one failed or was cancelled, so the default branch requires one check whose name doesn't change when a job is renamed, added or split. A job skipped by its own `if` counts as passed:
 
 ```yaml
   ci-passed:
@@ -204,10 +204,11 @@ It adds the ones the board lacks, by name, and removes View 1 if no one has chan
     needs: [lint, test]   # every other job in the workflow
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check that this job needs every other job
+        working-directory: ${{ github.workspace }}
         run: python3 .github/scripts/check_ci_gate.py .github/workflows/ci.yml
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1

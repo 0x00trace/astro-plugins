@@ -5,7 +5,7 @@ or was cancelled, so a job left out of needs can fail while a pull request merge
 pull request /github-tracking:init offers copies this file to .github/scripts/ in the repo, and the
 CI passed job runs it on its own workflow, so it fails whichever job is left out, even the one
 that runs the tests. Every key under jobs counts as a job, written on one line or with an anchor
-too.
+too, but for one that runs after the gate, by needing it or a job that does.
 
 Usage: python3 .github/scripts/check_ci_gate.py [WORKFLOW]
 
@@ -79,7 +79,12 @@ def needs_of(body):
     if value is None:
         return set()
     if value.startswith("["):
-        return {unquote(n) for n in value.strip("[]").split(",") if n.strip()}
+        # A flow list can go on over the lines under it, up to its ].
+        for line in under if "]" not in value else []:
+            value += " " + line
+            if "]" in line:
+                break
+        return {unquote(n) for n in value.strip().strip("[]").split(",") if n.strip()}
     if value:
         return {unquote(value)}
     return {unquote(line[2:]) for line in under if line.startswith("- ")}
@@ -93,7 +98,16 @@ def problems(text):
     if not gates:
         return [f"No job is named {GATE}, the check the default branch requires."]
     gate = gates[0]
-    missing = sorted(set(jobs) - {gate} - needs_of(jobs[gate]))
+    # A job that needs the gate, itself or through others, runs after it, such as a deploy, so the
+    # gate can't need it: GitHub rejects a workflow whose needs go round in a circle.
+    after, grew = {gate}, True
+    while grew:
+        grew = False
+        for job, body in jobs.items():
+            if job not in after and needs_of(body) & after:
+                after.add(job)
+                grew = True
+    missing = sorted(set(jobs) - after - needs_of(jobs[gate]))
     if not missing:
         return []
     them = len(missing) > 1

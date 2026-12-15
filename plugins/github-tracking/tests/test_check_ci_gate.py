@@ -128,6 +128,36 @@ class CheckCiGate(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("doesn't need docs.", out)
 
+    def test_a_job_that_runs_after_the_gate_needn_t_be_in_its_needs(self):
+        # Needing it would make a cycle, which GitHub rejects, so no change could fix the check.
+        text = (
+            WORKFLOW
+            + "  deploy:\n    needs: [ci-passed]\n    runs-on: ubuntu-latest\n"
+            + "  announce:\n    needs: deploy\n    runs-on: ubuntu-latest\n"
+        )
+        self.assertEqual(run(text), (0, ""))
+
+    def test_reads_a_flow_list_of_needs_over_several_lines(self):
+        text = WORKFLOW.replace(
+            "    needs: [python, ruff]\n",
+            "    needs: [\n      python,\n      ruff,\n    ]\n",
+        )
+        self.assertEqual(run(text), (0, ""))
+        code, out = run(text.replace("      ruff,\n", ""))
+        self.assertEqual(code, 1)
+        self.assertIn("doesn't need ruff.", out)
+
+    def test_init_s_check_step_runs_from_the_repo_s_root_with_a_pinned_checkout(self):
+        # A workflow's defaults.run.working-directory would move it into a folder, and a tag can
+        # be moved to another commit.
+        plugin = Path(__file__).resolve().parents[1]
+        for doc in (plugin / "skills" / "init" / "SKILL.md", plugin / "README.md"):
+            with self.subTest(doc.name):
+                text = doc.read_text(encoding="utf-8")
+                gate = re.search(r"```yaml\n(  ci-passed:\n.*?)```", text, re.DOTALL)[1]
+                self.assertIn("working-directory: ${{ github.workspace }}", gate)
+                self.assertRegex(gate, r"uses: actions/checkout@[0-9a-f]{40} # v")
+
     def test_fails_when_no_job_is_named_ci_passed(self):
         code, out = run(WORKFLOW.replace("name: CI passed", "name: Gate"))
         self.assertEqual(code, 1)
