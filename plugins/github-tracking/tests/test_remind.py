@@ -67,80 +67,48 @@ class Reminds(unittest.TestCase):
                 self.assertIn("in the user's own repo", said.lower())
                 self.assertIn("isn't theirs", said)
 
-    def test_after_gh_pr_create_it_says_to_sync_and_tick(self):
+    def test_after_gh_pr_create_or_merge_it_says_what_the_board_needs(self):
+        # One line covers opening, merging and turning auto-merge on, as Claude knows which it ran.
         said = line("gh pr create --title 'T' --body 'Closes #12'")
         self.assertTrue(
-            said.startswith("github-tracking: A pull request was opened."), said
+            said.startswith("github-tracking: gh pr create or gh pr merge ran."), said
         )
-        self.assertIn(
-            f"run {SYNC} now, which moves the issue it closes to In Review", said
-        )
-        self.assertIn(f"`python3 {ROOT}/scripts/board.py tick`", said)
+        for part in (
+            (
+                f"once the pull request is open or merged, run {SYNC}, which moves the issue it "
+                "closes to In Review, or to Done once it merges"
+            ),
+            f"`python3 {ROOT}/scripts/board.py tick`",
+            (
+                "`gh pr merge --auto` only turns auto-merge on: wait for the merge first, as "
+                "with `gh pr checks --watch` and then `gh pr view --json state`"
+            ),
+            (
+                "Once the last merge the user asked for is done, post the board's status update "
+                "by the update skill (`github-tracking:update`)"
+            ),
+        ):
+            self.assertIn(part, said)
         self.assertNotIn("Load the github-tracking:track skill", said)
-
-    def test_after_gh_pr_merge_it_says_to_sync_and_post_the_status_update_after_the_last(
-        self,
-    ):
-        said = line("gh pr merge 12 --squash")
-        self.assertIn("A pull request was merged.", said)
-        self.assertIn(f"run {SYNC} now", said)
-        self.assertIn("once the last merge the user asked for is done", said)
-        self.assertIn(
-            "status update by the update skill (`github-tracking:update`)", said
-        )
-
-    def test_after_gh_pr_merge_auto_it_says_to_wait_for_the_merge_first(self):
-        said = line("gh pr merge 12 --squash --auto")
-        self.assertIn("Auto-merge is on", said)
-        self.assertIn(
-            "Wait for it to merge, as with `gh pr checks --watch` and then "
-            f"`gh pr view --json state` on that pull request, before you run {SYNC}",
-            said,
-        )
-        # Turning auto-merge off merges nothing.
-        self.assertIsNone(line("gh pr merge 12 --disable-auto"))
-
-    def test_it_reads_the_merge_s_options_past_quotes_redirects_and_variables(self):
-        # Code Mode's $ single-quotes each value it splices in, and the shell fills in the rest.
         for command in (
+            "gh pr merge 12 --squash",
             "gh pr merge '12' --squash --auto",
-            'gh pr merge "$PR" --repo="$R" --auto',
-            "gh pr merge --squash --auto 2>&1",
-            "gh pr merge 2>&1 --auto",
-            "gh pr merge --auto >& log",
+            'gh pr merge "$PR" --repo="$R" --auto 2>&1',
+            "gh pr merge 12 --disable-auto",
+            "gh pr create --fill && gh pr merge --squash --auto",
         ):
             with self.subTest(command):
-                said = line(command)
-                self.assertIn("Auto-merge is on", said)
-                self.assertNotIn("$", said)
-        self.assertIsNone(line("gh pr merge '12' --disable-auto"))
-        # --auto in quoted text isn't an option, and nor is one in the next command.
-        for command in (
-            "gh pr merge 12 --body 'merged; use --auto next time'",
-            "gh pr merge 12; echo --auto",
-        ):
-            with self.subTest(command):
-                self.assertIn("A pull request was merged.", line(command))
+                self.assertEqual(line(command), said)
 
-    def test_it_reads_every_pr_command_in_one_call(self):
-        # The most pressing line wins: a merge, then auto-merge, then a PR opened.
-        for command, start in (
-            ("gh pr create --fill && gh pr merge --squash --auto", "Auto-merge is on"),
-            (
-                "gh pr merge 12 --auto; gh pr merge 13 --squash",
-                "A pull request was merged.",
-            ),
-            (
-                "gh pr merge 12 --disable-auto && gh pr merge 12 --squash",
-                "A pull request was merged.",
-            ),
-            (
-                "gh pr create --fill && gh pr merge --squash",
-                "A pull request was merged.",
-            ),
-        ):
-            with self.subTest(command):
-                self.assertIn(start, line(command))
+    def test_a_merge_after_a_quoted_create_or_after_auto_merge_is_read_right(self):
+        # Code Mode's $ quotes the create's title, and || runs the merge only if auto-merge failed.
+        said = line(
+            "gh pr create --title 'Fix x' --body 'Closes #5' && gh pr merge --squash --auto"
+        )
+        self.assertIn("`gh pr checks --watch`", said)
+        said = line("gh pr merge 5 --squash --auto || gh pr merge 5 --squash")
+        self.assertNotIn("A pull request was merged.", said)
+        self.assertIn("`gh pr checks --watch`", said)
 
     def test_without_the_track_skill_it_says_to_load_it_first(self):
         for command in ("gh pr create --fill", "gh pr merge 12 --squash"):
@@ -158,8 +126,10 @@ class Reminds(unittest.TestCase):
             "git push -u origin feat/12-x && gh pr create --head feat/12-x --title "
             "'github-tracking: x' --body 'Closes #12'"
         )
-        self.assertIn("A pull request was opened.", said)
-        self.assertIn("A pull request was merged.", line("GH_PAGER= gh pr merge 12"))
+        self.assertIn("gh pr create or gh pr merge ran.", said)
+        self.assertIn(
+            "gh pr create or gh pr merge ran.", line("GH_PAGER= gh pr merge 12")
+        )
 
     def test_it_adds_nothing_for_other_commands_or_quoted_text(self):
         for command in (

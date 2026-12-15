@@ -9,11 +9,10 @@ that opened a PR never moved its issue to In Review, and about half that merged 
 status update (#273). So this PostToolUse hook reminds Claude right after the command.
 
 It finds gh pr create and gh pr merge as approve.py's hold finds gh issue, in a command's head, up
-to its first quote or heredoc, so one in a commit message or a PR's body doesn't count. It reads
-the merge's own words with their quotes taken off, as Code Mode's $ quotes each value it splices
-in, with its quoted text left out, to tell a merge from one that turns auto-merge on or off. It
-doesn't name the pull request to wait on: only the shell knows what a variable or a redirect in
-the command holds, so Claude, which wrote the command, names it. It adds nothing for a
+to its first quote or heredoc, so one in a commit message or a PR's body doesn't count. It says
+the same line after each, which covers opening, merging and turning on auto-merge: telling them
+apart means reading the shell's words, as in quotes, redirects, variables, && and ||, and Claude,
+which wrote the command, knows already which it ran. It adds nothing for a
 subagent's command or one that failed, and any failure of its own leaves the command's result as
 it was. Stdlib only, as it runs after every Bash call.
 """
@@ -29,64 +28,28 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from approve import HEAD_END, loaded
 
-# gh pr create or gh pr merge where a command starts, as approve.ISSUE finds gh issue, and the
-# rest of that command, up to the next one.
+# gh pr create or gh pr merge where a command starts, as approve.ISSUE finds gh issue.
 PR = re.compile(
     r"(?:^|[;&|(`\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+(create|merge)"
-    r"(?![^\s;&|)`])([^;&|)`\n]*)"
+    r"(?![^\s;&|)`])"
 )
-# Quoted text, which can't hold an option of the command around it, and where a command ends: at
-# ;, |, a parenthesis, a line break, or an & that isn't part of a redirect such as 2>&1.
-QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
-ENDS = re.compile(r"[;|()\n]|(?<![<>])&")
-
-
-def options_of(rest: str) -> list[str]:
-    """The words of a command up to the next one, with its quoted text left out: enough to tell
-    --auto from text that holds it, as in --body 'use --auto', whatever Code Mode's $ quoted."""
-    return ENDS.split(QUOTED.sub(" ", rest), maxsplit=1)[0].split()
 
 
 def reminder(command: str, root: str, has_track: bool) -> str | None:
-    """The line for a command that opened or merged a PR, or None for any other."""
-    joined = command.replace("\\\n", " ")
-    head = HEAD_END.split(joined, maxsplit=1)[0]
-    # One call can hold several PR commands: answer the most pressing, a merge before auto-merge
-    # turned on, and that before a PR opened. Turning auto-merge off does nothing to answer.
-    kinds = []
-    for found in PR.finditer(head):
-        words = options_of(joined[found.end(1) :])
-        if found[1] == "create":
-            kinds.append("create")
-        elif "--auto" in words:
-            kinds.append("auto")
-        elif "--disable-auto" not in words:
-            kinds.append("merge")
-    if not kinds:
+    """The line for a command that ran gh pr create or gh pr merge, or None for any other."""
+    if not PR.search(HEAD_END.split(command.replace("\\\n", " "), maxsplit=1)[0]):
         return None
-    kind = max(kinds, key=("create", "auto", "merge").index)
     board = f"python3 {root}/scripts/board.py"
-    theirs = "In a repo that isn't theirs, change its board only as they asked."
-    if kind == "create":
-        line = (
-            f"A pull request was opened. In the user's own repo, run `{board} sync` now, "
-            "which moves the issue it closes to In Review, and tick the issue's acceptance "
-            f"criteria you've checked with `{board} tick`. {theirs}"
-        )
-    elif kind == "auto":
-        line = (
-            "Auto-merge is on, so the pull request merges once the checks its default branch "
-            "requires pass. Wait for it to merge, as with `gh pr checks --watch` and then "
-            "`gh pr view --json state` on that pull request, before you run "
-            f"`{board} sync` and, in the user's own repo, post the status update. {theirs}"
-        )
-    else:
-        line = (
-            f"A pull request was merged. In the user's own repo, run `{board} sync` now, which "
-            "moves what it closed to Done, and once the last merge the user asked for is done, "
-            "post the board's status update by the update skill (`github-tracking:update`). "
-            + theirs
-        )
+    line = (
+        "gh pr create or gh pr merge ran. In the user's own repo, once the pull request is open "
+        f"or merged, run `{board} sync`, which moves the issue it closes to In Review, or to "
+        "Done once it merges, and tick the issue's acceptance criteria you've checked with "
+        f"`{board} tick`. `gh pr merge --auto` only turns auto-merge on: wait for the merge "
+        "first, as with `gh pr checks --watch` and then `gh pr view --json state` on that pull "
+        "request. Once the last merge the user asked for is done, post the board's status update "
+        "by the update skill (`github-tracking:update`). In a repo that isn't theirs, change its "
+        "board only as they asked."
+    )
     if not has_track:
         line = (
             "Load the github-tracking:track skill first, on its own: it has the rules for the "
