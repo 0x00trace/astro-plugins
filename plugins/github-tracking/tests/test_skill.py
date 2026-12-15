@@ -698,13 +698,24 @@ class StartTest(unittest.TestCase):
         front, body = skill("start")
         body = " ".join(body.split())
         self.assertIn("[ISSUE]", front["argument-hint"])
-        self.assertIn("With no ISSUE, start the first issue under `Todo:`", body)
-        self.assertIn("isn't marked `(blocked by #N)`", body)
+        self.assertIn("With no ISSUE, start the first open issue under `Todo:`", body)
+        self.assertIn("Skip a line marked `(blocked by #N)`", body)
         self.assertIn(
             "nothing at Todo can start and stop there, changing nothing", body
         )
         self.assertIn("saying which issue you started by its number and title", body)
         self.assertNotIn("ask the user which issue to start", body)
+
+    def test_with_no_number_it_skips_what_it_can_t_start(self):
+        # Todo can hold a closed issue, a draft, a PR or another repo's issue, which show names as
+        # o/other#41; gh issue view N and move N can't take the first three, and read the wrong
+        # repo for the last without its repo (review of #337).
+        body = " ".join(skill("start")[1].split())
+        for mark in ("`(closed)`", "`(merged)`", "`(draft)`"):
+            self.assertIn(mark, body)
+        self.assertIn("finds the item is a pull request, skip it", body)
+        self.assertIn("`gh issue view 41 --repo o/other`", body)
+        self.assertIn("`board.py move o/other#41 'In Progress'`", body)
 
 
 class ShowSkillTest(unittest.TestCase):
