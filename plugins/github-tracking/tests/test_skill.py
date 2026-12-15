@@ -212,6 +212,8 @@ class BoardSkillsTest(unittest.TestCase):
                 "unblock",
                 "tick",
                 "comment",
+                "ask",
+                "answered",
                 "threads",
                 "reply",
                 "update",
@@ -352,7 +354,7 @@ class TrackTest(unittest.TestCase):
         _, init = skill("init")
         readme = (PLUGIN / "README.md").read_text()
         for text in (init, readme):
-            self.assertIn(f"an {board.IN_REVIEW[0]} status", text)
+            self.assertIn(f"{board.WAITING[0]} and {board.IN_REVIEW[0]} statuses", text)
 
     def test_its_examples_give_the_body_in_single_quotes(self):
         # Claude copies the examples, and the hook approves no double-quoted text with $, a
@@ -403,7 +405,8 @@ class TrackTest(unittest.TestCase):
         self.assertNotIn("`file`, `move`", refusing)
         self.assertNotIn("`sub`, `update`", refusing)
         self.assertIn(
-            "`file`, `comment`, `reply`, `update` and `new-milestone` refuse one even with it",
+            "`file`, `comment`, `ask`, `reply`, `update` and `new-milestone` refuse one even "
+            "with it",
             refusing,
         )
 
@@ -584,6 +587,18 @@ class BlockedTest(unittest.TestCase):
         body = " ".join(skill("track")[1].split())
         self.assertIn("board.py block", body)
         self.assertIn("when you file an issue that can't start", body)
+
+    def test_track_says_when_to_ask_on_an_issue_and_clear_it(self):
+        _, body = skill("track")
+        self.assertIn("board.py ask 12 --body", body)
+        self.assertIn("board.py answered 12", body)
+        self.assertIn("Waiting on you", body)
+
+    def test_show_says_what_waits_on_the_user(self):
+        _, body = skill("show")
+        self.assertIn("`Waiting on you:` comes first", body)
+        self.assertIn("`(question: URL)`", body)
+        self.assertIn("board.py answered N", body)
 
     def test_show_says_what_its_blocked_mark_means(self):
         body = " ".join(skill("show")[1].split())

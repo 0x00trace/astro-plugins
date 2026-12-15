@@ -44,6 +44,18 @@ API_VERSION = "2026-03-10"
 # The status `views` gives a board between In Progress and Done, for an issue whose PR is open and
 # waiting for review: its name, color and description.
 IN_REVIEW = ("In Review", "BLUE", "Its pull request is open and waiting for review")
+# The status `views` gives a board before Todo, for an issue Claude stopped on to ask the user
+# something, such as a choice that would be hard to undo: its name, color and description. `ask`
+# posts the question on the issue and moves it there, and `answered` moves it on.
+WAITING = (
+    "Waiting on you",
+    "ORANGE",
+    "Claude asked you a question on it and waits for your answer",
+)
+# The statuses views gives a board, in the order show says they're missing.
+STATUSES = (WAITING, IN_REVIEW)
+# The hidden line ask ends its question with, so show can link the latest one.
+ASKED = "<!-- github-tracking: waiting on you -->"
 # The views `views` gives a board. Milestones and Recently done show issues only, as an issue's PR
 # shows in its Linked pull requests. Open work shows the board's PRs too, which sync puts on it
 # only when GitHub links them to no open issue on it, so each PR waiting for review shows at In
@@ -999,6 +1011,79 @@ def comment(repo: str, ref: str, body: str) -> str:
     return f"Commented on {shown}: {made['html_url']}"
 
 
+def waiting_option(b: dict) -> dict:
+    """The board's Waiting on you status, which views adds."""
+    option = pick(b["field"]["options"], WAITING[0])
+    if not option:
+        raise Fail(
+            f"the board {b['title']} has no status {WAITING[0]}: board.py views adds it, "
+            "keeping every item's status"
+        )
+    return option
+
+
+def ask(
+    repo: str, project: int | None, ref: str, body: str, said: list[str]
+) -> list[str]:
+    """Post a question for the user on an issue and move the issue to Waiting on you, so GitHub
+    shows that it waits on them, as In Review shows a PR that does. show links the question.
+    Everything is checked before the comment goes, and said gets each change as it's made."""
+    if not body.strip():
+        raise Fail("the question's body is empty")
+    b = board(repo, project)
+    option = waiting_option(b)
+    node, kind, name = content(repo, ref)
+    if kind != "Issue":
+        raise Fail(
+            f"{name} is a pull request; ask on the issue it closes, or in a review thread's "
+            "reply, as only an issue waits on the user at Waiting on you"
+        )
+    said.append(comment(repo, ref, f"{body.rstrip()}\n\n{ASKED}"))
+    try:
+        set_status(b, node, name, option, said)
+    except Fail as failed:
+        raise Fail(
+            f"{failed}. The question is posted: move the issue with board.py move "
+            f"{shlex.quote(ref)} '{WAITING[0]}', and don't ask again"
+        ) from None
+    return said
+
+
+ITEM_STATUS = """query($i:ID!){node(id:$i){... on Issue{projectItems(first:100){nodes{
+  project{id} status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}}}}}}"""
+
+
+def answered(
+    repo: str, project: int | None, ref: str, status: str, said: list[str]
+) -> list[str]:
+    """Clear an issue's Waiting on you once the user has answered: move it to status, In Progress
+    by default. An issue that isn't at Waiting on you stays where it is."""
+    b = board(repo, project)
+    option = status_option(b, status)
+    if option["name"].casefold() == WAITING[0].casefold():
+        raise Fail(f"answered moves an issue off {WAITING[0]}: give another status")
+    node, kind, name = content(repo, ref)
+    if kind != "Issue":
+        raise Fail(f"{name} is a pull request; only an issue waits on you")
+    found = graphql(ITEM_STATUS, i=node)["node"]["projectItems"]["nodes"]
+    now = next(
+        (
+            ((i.get("status") or {}).get("name") or "")
+            for i in filter(None, found)
+            if (i.get("project") or {}).get("id") == b["id"]
+        ),
+        None,
+    )
+    if (now or "").casefold() != WAITING[0].casefold():
+        where = f"at {now}" if now else "with no status" if now == "" else "off it"
+        said.append(
+            f"{name} isn't waiting on you on {b['title']}: it's {where}, so it stays"
+        )
+        return said
+    set_status(b, node, name, option, said)
+    return said
+
+
 def update(repo: str, project: int | None, status: str, body: str) -> str:
     if status not in UPDATE_STATUSES:
         raise Fail(
@@ -1294,27 +1379,44 @@ STATUS_OPTIONS = """query($f:ID!){node(id:$f){... on ProjectV2SingleSelectField{
   options{id name color description}}}}"""
 
 
-def add_in_review(b: dict, said: list[str]) -> None:
-    """Give the board's Status field IN_REVIEW, after In Progress, or before Done on a board with no
-    In Progress, or last, and say so in said. updateProjectV2Field replaces a field's options, so
-    each option the field has goes back with its id, which keeps it and the items at it as they
-    are. The options go as variables, as their names and descriptions are the board's."""
-    options = graphql(STATUS_OPTIONS, f=b["field"]["id"])["node"]["options"]
-    if pick(options, IN_REVIEW[0]):
-        return
-    names = [o["name"].casefold() for o in options]
+def missing_statuses(b: dict) -> list[str]:
+    """The names of the STATUSES the board's Status field lacks."""
+    return [name for name, *_ in STATUSES if not pick(b["field"]["options"], name)]
+
+
+def status_at(names: list[str], status: tuple) -> int:
+    """Where a status of STATUSES goes among a Status field's options, by their names in lowercase:
+    WAITING before Todo, or first; IN_REVIEW after In Progress, or before Done on a board with no
+    In Progress, or last."""
+    if status is WAITING:
+        return names.index("todo") if "todo" in names else 0
     if "in progress" in names:
-        at = names.index("in progress") + 1
-    else:
-        at = next((i for i, n in enumerate(names) if at_done(n)), len(options))
-    name, color, description = IN_REVIEW
+        return names.index("in progress") + 1
+    return next((i for i, n in enumerate(names) if at_done(n)), len(names))
+
+
+def add_statuses(b: dict, said: list[str]) -> None:
+    """Give the board's Status field the STATUSES it lacks, each where status_at puts it, and say
+    so in said. updateProjectV2Field replaces a field's options, so each option the field has goes
+    back with its id, which keeps it and the items at it as they are. The options go as variables,
+    as their names and descriptions are the board's."""
+    options = graphql(STATUS_OPTIONS, f=b["field"]["id"])["node"]["options"]
     new = [
         {k: o[k] or "" for k in ("id", "name", "color", "description")} for o in options
     ]
-    new.insert(at, {"name": name, "color": color, "description": description})
+    added = []
+    for status in STATUSES:
+        name, color, description = status
+        if pick(new, name):
+            continue
+        at = status_at([o["name"].casefold() for o in new], status)
+        new.insert(at, {"name": name, "color": color, "description": description})
+        added.append(name)
+    if not added:
+        return
     try:
         # Not made again after a gateway error: if GitHub made it first, a second call would
-        # give In Review a new id.
+        # give the new statuses new ids.
         gh(
             "api",
             "graphql",
@@ -1331,7 +1433,7 @@ def add_in_review(b: dict, said: list[str]) -> None:
             once=True,
         )
     except Unsure:
-        # GitHub may have made it before the error. If the field can't be read to see, the
+        # GitHub may have made them before the error. If the field can't be read to see, the
         # error stands, so main says to run views again.
         try:
             there = (graphql(STATUS_OPTIONS, f=b["field"]["id"])["node"] or {}).get(
@@ -1339,16 +1441,22 @@ def add_in_review(b: dict, said: list[str]) -> None:
             ) or []
         except Fail:
             there = []
-        if not pick(there, name):
+        if not all(pick(there, name) for name in added):
             raise
-    after = options[at - 1 : at] if at else []
-    before = options[at : at + 1]
-    where = " and ".join(o["name"] for o in after + before)
-    if where:
-        where = (
-            ", between " if after and before else ", after " if after else ", before "
-        ) + where
-    said.append(f"Added the status {name} to {b['title']}{where}")
+    for name in added:
+        at = next(i for i, o in enumerate(new) if o["name"] == name)
+        after = [o for o in new[at - 1 : at] if at and o["name"] not in added]
+        before = [o for o in new[at + 1 : at + 2] if o["name"] not in added]
+        where = " and ".join(o["name"] for o in after + before)
+        if where:
+            where = (
+                ", between "
+                if after and before
+                else ", after "
+                if after
+                else ", before "
+            ) + where
+        said.append(f"Added the status {name} to {b['title']}{where}")
 
 
 def board_views(b: dict) -> list[dict]:
@@ -1380,7 +1488,7 @@ def views(repo: str, project: int | None, said: list[str] | None = None) -> list
     said = [] if said is None else said
     if not priority_field(graphql(FIELDS_QUERY, id=b["id"])["node"]["fields"]["nodes"]):
         add_priority_field(b, said)
-    add_in_review(b, said)
+    add_statuses(b, said)
     found = graphql(VIEWS_QUERY, id=b["id"])["node"]
     ids = {
         canon(f["name"]): f["databaseId"]
@@ -1491,6 +1599,24 @@ ITEMS = (
       blockedBy(first:20){pageInfo{hasNextPage endCursor} nodes{number state repository{nameWithOwner}}}}
     ... on PullRequest{number title state repository{nameWithOwner} id} ... on DraftIssue{title}}}}}}}"""
 )
+
+
+QUESTIONS = "... on Issue{id comments(last:100){nodes{url body}}}"
+
+
+def questions(ids: list[str]) -> dict[str, str]:
+    """The URL of the latest question ask posted on each of these issues, by node id, among the
+    issue's last 100 comments. An issue moved to Waiting on you by hand has none."""
+    found = {}
+    for issue in filter(None, nodes(ids, QUESTIONS) if ids else []):
+        marked = [
+            c["url"]
+            for c in filter(None, issue["comments"]["nodes"])
+            if ASKED in (c.get("body") or "")
+        ]
+        if marked:
+            found[issue["id"]] = marked[-1]
+    return found
 
 
 def shown_bodies(ids: list[str]) -> dict[str, str]:
@@ -1941,6 +2067,18 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         == IN_REVIEW[0].casefold()
     ]
     answering = threads_left(in_review + in_review_prs)
+    # The questions asked on the open issues that wait on the user's answer.
+    asked = questions(
+        [
+            (item["content"] or {})["id"]
+            for item in items
+            if (item["content"] or {}).get("__typename") == "Issue"
+            and (item["content"] or {}).get("state") == "OPEN"
+            and (item["content"] or {}).get("id")
+            and ((item["status"] or {}).get("name") or "").casefold()
+            == WAITING[0].casefold()
+        ]
+    )
 
     lines = [f"{b['title']} (board {b['number']}, linked to {repo}): {b['url']}"]
     # How the board is set up is its owner's choice, so it's out of step only on the user's own.
@@ -1955,9 +2093,11 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
     stale = views_to_update(page)
     if stale and not theirs:
         lines.append("Views to update: " + ", ".join(stale))
-    # The status views gives a board, for an issue whose PR waits for review.
-    if not pick(b["field"]["options"], IN_REVIEW[0]) and not theirs:
-        lines.append(f"Statuses missing: {IN_REVIEW[0]}")
+    # The statuses views gives a board: for an issue that waits on the user's answer, and for one
+    # whose PR waits for review.
+    lacking = missing_statuses(b)
+    if lacking and not theirs:
+        lines.append("Statuses missing: " + ", ".join(lacking))
     lines.append(
         "Open milestones: "
         + (
@@ -2041,6 +2181,9 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         )
         if blockers:
             label += f" (blocked by {', '.join(blockers)})"
+        # The question an issue that waits on the user asks them, as ask posted it.
+        if not closed and asked.get(c.get("id")):
+            label += f" (question: {asked[c['id']]})"
         # The review threads left to answer on an item in review, which the user left on its PR.
         if not closed and answering.get(c.get("id")):
             label += f" ({threads_said(answering[c['id']])})"
@@ -2054,9 +2197,14 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
             levels.index(level) if level in levels else len(levels),
         )
         by_status[status].append((rank, label))
+    # What waits on the user's answer comes first, wherever the board puts its status.
     order = [o["name"] for o in b["field"]["options"]] + ["No status"]
     for status in sorted(
-        by_status, key=lambda s: order.index(s) if s in order else len(order)
+        by_status,
+        key=lambda s: (
+            s.casefold() != WAITING[0].casefold(),
+            order.index(s) if s in order else len(order),
+        ),
     ):
         lines.append(f"{status}:")
         lines += [
@@ -3342,6 +3490,30 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="its body, as Markdown text, as for file",
     )
+    ak = commands.add_parser(
+        "ask",
+        parents=[options, writes],
+        help="post a question for the user on an issue and move it to Waiting on you, which "
+        "show lists first with a link to the question",
+    )
+    ak.add_argument("issue", help="its number, OWNER/NAME#N or URL")
+    ak.add_argument(
+        "--body",
+        required=True,
+        help="the question, as Markdown text, as for file",
+    )
+    an = commands.add_parser(
+        "answered",
+        parents=[options, writes],
+        help="move an issue at Waiting on you on, once the user has answered: to In Progress, "
+        "or --status",
+    )
+    an.add_argument("issue", help="its number, OWNER/NAME#N or URL")
+    an.add_argument(
+        "--status",
+        default="In Progress",
+        help="the status it goes to; In Progress by default",
+    )
     th = commands.add_parser(
         "threads",
         parents=[options],
@@ -3428,8 +3600,8 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser(
         "views",
         parents=[options, writes],
-        help="give the board a Priority field, an In Review status, and views of its open work, "
-        "milestones and recently done issues",
+        help="give the board a Priority field, Waiting on you and In Review statuses, and views "
+        "of its open work, milestones and recently done issues",
     )
     args = parser.parse_args(argv)
     for name in ("body", "description"):
@@ -3463,6 +3635,9 @@ def main(argv: list[str] | None = None) -> int:
             changed = [repo_of(repo, args.issue)]
         if args.command == "comment":
             changed = [repo_of(repo, args.item)]
+        # ask comments on the issue, and both move it on the board.
+        if args.command in ("ask", "answered"):
+            changed = sorted({repo, repo_of(repo, args.issue)})
         # threads reads, and reply changes, the PR a URL or a thread's id can put in another repo.
         if args.command == "threads":
             changed = [repo_of(repo, args.pr)]
@@ -3484,6 +3659,11 @@ def main(argv: list[str] | None = None) -> int:
                 f"{theirs}, so board.py doesn't comment there, even with --not-mine. "
                 "Comment by the repo's own process with gh issue comment, which the skills "
                 "don't pre-approve, so the user sees it first"
+            )
+        if theirs and args.command == "ask":
+            raise Fail(
+                f"{theirs}, so board.py doesn't ask there, even with --not-mine, as it posts "
+                "the question as a comment. Ask the user in your reply instead"
             )
         if theirs and args.command == "reply":
             raise Fail(
@@ -3568,6 +3748,12 @@ def main(argv: list[str] | None = None) -> int:
                 out = tick(repo, args.issue, None if args.all else args.items)
             elif args.command == "comment":
                 out = comment(repo, args.item, args.body)
+            elif args.command == "ask":
+                out = "\n".join(ask(repo, args.project, args.issue, args.body, said))
+            elif args.command == "answered":
+                out = "\n".join(
+                    answered(repo, args.project, args.issue, args.status, said)
+                )
             elif args.command == "threads":
                 out = threads(repo, args.pr)
             elif args.command == "reply":

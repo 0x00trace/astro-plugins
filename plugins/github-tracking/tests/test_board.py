@@ -19,6 +19,7 @@ import merging as merging_py
 STATUS = {
     "id": "FIELD",
     "options": [
+        {"id": "W", "name": "Waiting on you"},
         {"id": "T", "name": "Todo"},
         {"id": "P", "name": "In Progress"},
         {"id": "R", "name": "In Review"},
@@ -685,7 +686,47 @@ class FakeGh:
         for part, message in self.fail_on.items():
             if part in query:
                 raise board.Fail(message)
-        if "addPullRequestReviewThreadReply" in query:
+        if "comments(last:100)" in query:
+            # The comments on each issue asked for, from those posted, with their URLs as POST
+            # gave them.
+            data = {}
+            for alias, id in re.findall(r'(n\d+):node\(id:"([^"]+)"\)', query):
+                data[alias] = {
+                    "id": id,
+                    "comments": {
+                        "nodes": [
+                            {
+                                "url": f"https://github.com/{w}/issues/{n}"
+                                f"#issuecomment-{k + 1}",
+                                "body": body,
+                            }
+                            for k, (w, n, body) in enumerate(self.comments)
+                            if f"I{n}" == id
+                        ]
+                    },
+                }
+        elif "projectItems(first:100){nodes{\n  project{id} status" in query:
+            # The boards an issue is on, with its status on each: those on the board's pages.
+            found = [
+                i
+                for page in self.pages
+                for i in page
+                if (i["content"] or {}).get("id") == vars["i"]
+            ]
+            data = {
+                "node": {
+                    "projectItems": {
+                        "nodes": [
+                            {
+                                "project": {"id": "PVT20"},
+                                "status": i["status"] or {},
+                            }
+                            for i in found
+                        ]
+                    }
+                }
+            }
+        elif "addPullRequestReviewThreadReply" in query:
             self.replies.append((vars["t"], vars["b"]))
             data = {
                 "addPullRequestReviewThreadReply": {
@@ -1315,7 +1356,8 @@ class Move(BoardTest):
     def test_an_unknown_status_names_the_board_s_and_changes_nothing(self):
         fake = self.use(FakeGh())
         with self.assertRaisesRegex(
-            board.Fail, "no status 'Doing'; it has Todo, In Progress, In Review, Done"
+            board.Fail,
+            "no status 'Doing'; it has Waiting on you, Todo, In Progress, In Review, Done",
         ):
             board.move("o/r", None, ["7"], "Doing")
         self.assertEqual(fake.mutations("addProjectV2ItemById"), [])
@@ -2939,6 +2981,58 @@ class Show(BoardTest):
         self.use(FakeGh(priority=("text", "Priority")))
         self.assertNotIn("Priorities", board.show("o/r", None))
 
+    def test_lists_what_waits_on_the_user_first_with_a_link_to_each_question(self):
+        # Before Todo even on a board that puts its status last, and without a link for an issue
+        # moved there by hand, with no question ask posted.
+        status = {
+            "id": "FIELD",
+            "options": [
+                {"id": "T", "name": "Todo"},
+                {"id": "R", "name": "In Review"},
+                {"id": "W", "name": "Waiting on you"},
+                {"id": "D", "name": "Done"},
+            ],
+        }
+        fake = self.use(
+            FakeGh(
+                boards=[project(field=status)],
+                pages=[
+                    [
+                        item("Todo", 5, "next"),
+                        item("Waiting on you", 7, "parser"),
+                        item("Waiting on you", 8, "moved by hand"),
+                        item("Waiting on you", 9, "answered", "CLOSED"),
+                    ]
+                ],
+            )
+        )
+        fake.comments = [
+            ("o/r", 7, f"First question\n\n{board.ASKED}"),
+            ("o/r", 7, "A note, not a question"),
+            ("o/r", 7, f"Drop the old format?\n\n{board.ASKED}"),
+            ("o/r", 8, "A note"),
+        ]
+        self.assertEqual(
+            board.show("o/r", None).splitlines()[1:],
+            [
+                "Open milestones: none",
+                "Waiting on you:",
+                "  #7 parser (question: https://github.com/o/r/issues/7#issuecomment-3)",
+                "  #8 moved by hand",
+                "  #9 answered (closed)",
+                "Todo:",
+                "  #5 next",
+                NO_UPDATE,
+            ],
+        )
+
+    def test_reads_no_comments_when_nothing_waits_on_the_user(self):
+        fake = self.use(FakeGh(pages=[[item("Todo", 5, "next")]]))
+        board.show("o/r", None)
+        self.assertFalse(
+            any("comments(last:100)" in " ".join(c) for c in fake.calls), fake.calls
+        )
+
     def test_lists_each_status_s_items_by_priority_and_names_it(self):
         self.use(
             FakeGh(
@@ -3255,12 +3349,16 @@ class Show(BoardTest):
         self.use(FakeGh(boards=[project(field=OLD_STATUS)]))
         self.assertEqual(
             board.show("o/r", None).splitlines()[1:3],
-            ["Statuses missing: In Review", "Open milestones: none"],
+            ["Statuses missing: Waiting on you, In Review", "Open milestones: none"],
         )
         # In any case, as move matches it.
         spelled = {
             "id": "FIELD",
-            "options": [{"id": "T", "name": "Todo"}, {"id": "R", "name": "in review"}],
+            "options": [
+                {"id": "W", "name": "waiting on You"},
+                {"id": "T", "name": "Todo"},
+                {"id": "R", "name": "in review"},
+            ],
         }
         self.use(FakeGh(boards=[project(field=spelled)]))
         self.assertNotIn("Statuses missing", board.show("o/r", None))
@@ -3270,6 +3368,7 @@ class Show(BoardTest):
         status = {
             "id": "FIELD",
             "options": [
+                {"id": "W", "name": "Waiting on you"},
                 {"id": "T", "name": "Todo"},
                 {"id": "P", "name": "In Progress"},
                 {"id": "R", "name": "In Review"},
@@ -3551,6 +3650,29 @@ class Sync(BoardTest):
                 "#13 is Todo on Printborn",
             ],
         )
+
+    def test_leaves_an_issue_waiting_on_you_there_while_its_pr_is_open(self):
+        # Its PR is open, ready for review or a draft, so it still waits on the user's answer.
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item("Waiting on you", 7, "asked"),
+                        item("Waiting on you", 8, "asked too"),
+                        item("Waiting on you", 9, "no pr"),
+                    ]
+                ],
+                contents={n: (f"I{n}", "Issue") for n in (7, 8, 9)},
+                issues=[[open_issue(n) for n in (7, 8, 9)]],
+                prs=[[open_pr(20, [7]), open_pr(21, [8], draft=True)]],
+            )
+        )
+        self.assertEqual(board.sync("o/r", None), ["Nothing to move."])
+        self.assertEqual(self.moved(), [])
+
+    def test_moves_an_issue_waiting_on_you_to_done_once_it_closes(self):
+        self.use(FakeGh(pages=[[item("Waiting on you", 7, "asked", "CLOSED")]]))
+        self.assertEqual(board.sync("o/r", None), ["#7 is Done on Printborn"])
 
     def test_moves_an_open_issue_an_open_pr_closes_to_in_review(self):
         # A draft PR isn't waiting for review, and an issue already at In Review stays.
@@ -5285,7 +5407,7 @@ class File(BoardTest):
         for argv, problem in (
             (
                 ("t", "--body", self.BODY, "--status", "Doing"),
-                "no status 'Doing'; it has Todo, In Progress, In Review, Done",
+                "no status 'Doing'; it has Waiting on you, Todo, In Progress, In Review, Done",
             ),
             (
                 ("t", "--body", self.BODY, "--priority", "P5"),
@@ -5774,22 +5896,29 @@ class Views(BoardTest):
         )
         self.assertEqual((fake.posted, fake.mutations("deleteProjectV2View")), ([], []))
 
-    def test_gives_a_board_with_no_in_review_one_between_in_progress_and_done(self):
+    def test_gives_a_board_waiting_on_you_before_todo_and_in_review_before_done(self):
         fake = self.use(FakeGh(boards=[project(field=OLD_STATUS)], priority=PRIORITIES))
         code, out, err = self.run_main("views")
         self.assertEqual(code, 0, err)
         self.assertEqual(
             out,
+            "Added the status Waiting on you to Printborn, before Todo\n"
             "Added the status In Review to Printborn, between In Progress and Done\n",
         )
         todo, progress, done = OLD_STATUS["options"]
-        # Each option goes back with its id, so no item loses its status.
+        # Each option goes back with its id, so no item loses its status, in one call.
         self.assertEqual(
             fake.option_updates,
             [
                 {
                     "f": "FIELD",
                     "o": [
+                        {
+                            "name": "Waiting on you",
+                            "color": "ORANGE",
+                            "description": "Claude asked you a question on it and waits "
+                            "for your answer",
+                        },
                         todo,
                         progress,
                         {
@@ -5821,6 +5950,7 @@ class Views(BoardTest):
         self.assertEqual(code, 0, err)
         self.assertEqual(
             out,
+            "Added the status Waiting on you to Printborn, before Todo\n"
             "Added the status In Review to Printborn, between In Progress and Done\n",
         )
         self.assertEqual(len(fake.option_updates), 1)
@@ -5900,24 +6030,32 @@ class Views(BoardTest):
                 fake = self.use(
                     FakeGh(boards=[project(field=status)], priority=PRIORITIES)
                 )
+                # With no Todo, Waiting on you goes first.
                 self.assertEqual(
                     board.views("o/r", None),
-                    [f"Added the status In Review to Printborn, {said}"],
+                    [
+                        f"Added the status Waiting on you to Printborn, before {names[0]}",
+                        f"Added the status In Review to Printborn, {said}",
+                    ],
                 )
                 given = fake.option_updates[0]["o"]
                 self.assertEqual(
                     [o["name"] for o in given],
-                    names[:at] + ["In Review"] + names[at:],
+                    ["Waiting on you"] + names[:at] + ["In Review"] + names[at:],
                 )
                 self.assertEqual(
-                    [o.get("id") for o in given if o["name"] != "In Review"],
+                    [o.get("id") for o in given if "id" in o],
                     [f"S{n}" for n in range(len(names))],
                 )
 
     def test_a_board_with_in_review_in_any_case_keeps_its_statuses(self):
         status = {
             "id": "FIELD",
-            "options": [{"id": "T", "name": "Todo"}, {"id": "R", "name": "IN REVIEW"}],
+            "options": [
+                {"id": "W", "name": "WAITING ON YOU"},
+                {"id": "T", "name": "Todo"},
+                {"id": "R", "name": "IN REVIEW"},
+            ],
         }
         fake = self.use(FakeGh(boards=[project(field=status)], priority=PRIORITIES))
         board.views("o/r", None)
@@ -7182,6 +7320,133 @@ class Merging(MergingTest):
                             front["allowed-tools"], command.strip()
                         )
                     )
+
+
+class Ask(BoardTest):
+    def moved(self):
+        return [
+            (m["i"].removeprefix("ITEM-"), m["o"])
+            for m in self.fake.mutations("updateProjectV2ItemFieldValue")
+        ]
+
+    def test_posts_the_question_and_moves_the_issue_to_waiting_on_you(self):
+        fake = self.use(FakeGh(pages=[[item("In Progress", 7, "parser")]]))
+        question = (
+            "Drop the old format, or keep reading it? Dropping it can't be undone."
+        )
+        code, out, err = self.run_main("ask", "7", "--body", question)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out,
+            "Commented on #7: https://github.com/o/r/issues/7#issuecomment-1\n"
+            "#7 is Waiting on you on Printborn\n",
+        )
+        self.assertEqual(fake.comments, [("o/r", 7, f"{question}\n\n{board.ASKED}")])
+        self.assertEqual(self.moved(), [("I7", "W")])
+
+    def test_checks_the_board_and_the_issue_before_it_posts(self):
+        for argv, field, problem in (
+            (
+                ("7",),
+                OLD_STATUS,
+                "the board Printborn has no status Waiting on you: board.py views adds it",
+            ),
+            (("9",), STATUS, "#9 is a pull request; ask on the issue it closes"),
+            (("99",), STATUS, "o/r has no issue or PR #99"),
+        ):
+            with self.subTest(problem=problem):
+                fake = self.use(FakeGh(boards=[project(field=field)]))
+                code, out, err = self.run_main("ask", *argv, "--body", "Which one?")
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(problem, err)
+                self.assertEqual(fake.comments, [])
+                self.assertEqual(self.moved(), [])
+
+    def test_refuses_an_empty_question(self):
+        fake = self.use(FakeGh())
+        code, _, err = self.run_main("ask", "7", "--body", " \n")
+        self.assertEqual(code, 1)
+        self.assertIn("the question's body is empty", err)
+        self.assertEqual(fake.comments, [])
+
+    def test_says_the_question_is_posted_when_the_move_fails(self):
+        # Asking again would post the question twice.
+        fake = self.use(
+            FakeGh(
+                fail_on={"updateProjectV2ItemFieldValue": "gh: Something went wrong"}
+            )
+        )
+        code, out, err = self.run_main("ask", "7", "--body", "Which one?")
+        self.assertEqual(code, 1)
+        self.assertIn("Commented on #7: ", out)
+        self.assertIn(
+            "The question is posted: move the issue with board.py move 7 'Waiting on you', "
+            "and don't ask again",
+            err,
+        )
+        self.assertEqual(len(fake.comments), 1)
+
+    def test_refuses_a_repo_that_isn_t_the_user_s_even_with_not_mine(self):
+        for flags in ((), ("--not-mine",)):
+            with self.subTest(flags=flags):
+                fake = self.use(FakeGh(permission="WRITE"))
+                code, _, err = self.run_main("ask", "7", "--body", "Which?", *flags)
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    "so board.py doesn't ask there, even with --not-mine", err
+                )
+                self.assertEqual(fake.comments, [])
+
+
+class Answered(BoardTest):
+    def moved(self):
+        return [
+            (m["i"].removeprefix("ITEM-"), m["o"])
+            for m in self.fake.mutations("updateProjectV2ItemFieldValue")
+        ]
+
+    def test_moves_an_issue_waiting_on_you_to_in_progress(self):
+        self.use(FakeGh(pages=[[item("Waiting on you", 7, "parser")]]))
+        code, out, err = self.run_main("answered", "7")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "#7 is In Progress on Printborn\n")
+        self.assertEqual(self.moved(), [("I7", "P")])
+
+    def test_moves_it_to_the_status_given(self):
+        self.use(FakeGh(pages=[[item("Waiting on you", 7, "parser")]]))
+        code, out, err = self.run_main("answered", "7", "--status", "todo")
+        self.assertEqual((code, out), (0, "#7 is Todo on Printborn\n"), err)
+        self.assertEqual(self.moved(), [("I7", "T")])
+
+    def test_leaves_an_issue_that_isn_t_waiting_on_you_where_it_is(self):
+        for page, said in (
+            ([item("Todo", 7, "parser")], "it's at Todo"),
+            ([item(None, 7, "parser")], "it's with no status"),
+            ([], "it's off it"),
+        ):
+            with self.subTest(said=said):
+                self.use(FakeGh(pages=[page]))
+                code, out, err = self.run_main("answered", "7")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(
+                    out, f"#7 isn't waiting on you on Printborn: {said}, so it stays\n"
+                )
+                self.assertEqual(self.moved(), [])
+
+    def test_refuses_a_pr_and_waiting_on_you_as_where_it_goes(self):
+        for argv, problem in (
+            (("9",), "#9 is a pull request; only an issue waits on you"),
+            (
+                ("7", "--status", "waiting on you"),
+                "answered moves an issue off Waiting on you",
+            ),
+        ):
+            with self.subTest(problem=problem):
+                self.use(FakeGh(pages=[[item("Waiting on you", 7, "parser")]]))
+                code, _, err = self.run_main("answered", *argv)
+                self.assertEqual(code, 1)
+                self.assertIn(problem, err)
+                self.assertEqual(self.moved(), [])
 
 
 if __name__ == "__main__":
