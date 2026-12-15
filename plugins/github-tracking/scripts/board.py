@@ -47,8 +47,9 @@ IN_REVIEW = ("In Review", "BLUE", "Its pull request is open and waiting for revi
 # The views `views` gives a board. Milestones and Recently done show issues only, as an issue's PR
 # shows in its Linked pull requests. Open work shows the board's PRs too, which sync puts on it
 # only when they close no issue, so each PR waiting for review shows at In Review once: in its
-# issue's row, or as its own item. Open work and Milestones show each issue's priority and list P0
-# first. The API
+# issue's row, or as its own item. GitHub's filter can't tell which PRs close an issue, so a PR put
+# on the board otherwise, such as by its Auto-add workflow, shows too. Open work and Milestones
+# show each issue's priority and list P0 first. The API
 # can neither show nor sort by Created, Updated or Closed, so the done views keep to the last two
 # weeks instead of sorting by when each issue closed. Open work shows the open issues and those
 # closed since then, but for those closed as not planned, so its Done column holds the issues done
@@ -1732,7 +1733,7 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
     found before any is made. Then name what needs a decision, and the PRs whose descriptions link
     an issue by mistake.
 
-    A PR that closes an issue shows in the issue's row, so it goes on the board only by hand.
+    A PR that closes an open issue shows in the issue's row, so it goes on the board only by hand.
     GitHub links an issue to a PR only when the PR merges into the default branch, so for a PR
     into another branch, such as one stacked on another PR's branch, the issues it closes are
     those its description names on lines that start with a closing word."""
@@ -1761,19 +1762,28 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
             known[(where.casefold(), c["number"])] = c["id"]
 
     # The open issues each open PR closes, by node id, with the PRs' numbers: those that aren't
-    # drafts in closing, and drafts in drafted. alone: the open PRs that close no issue, by node
-    # id.
+    # drafts in closing, and drafts in drafted. alone: the open PRs that close no open issue, by
+    # node id.
     closing, drafted, reword, alone = defaultdict(list), defaultdict(list), [], {}
     for pr in open_prs(repo):
         wrong = mislinked(repo, pr)
         reword += wrong.values()
-        linked = [i["id"] for i in filter(None, pr["closes"]["nodes"])]
-        named_ = [] if pr["into_default"] else closing_refs(pr["body"] or "", repo)
-        if not linked and not named_:
-            alone[pr["id"]] = pr
-        ids = [i for i in linked if i not in wrong] + [
-            known[(w.casefold(), n)] for w, n in named_ if (w.casefold(), n) in known
+        # The open issues it closes. One that closes none, such as one whose issues are all
+        # closed or one into another branch whose description names no open issue sync can
+        # find, shows in no issue's row at In Review, so it waits for review on its own.
+        ids = [
+            i["id"]
+            for i in filter(None, pr["closes"]["nodes"])
+            if i["id"] not in wrong and i["state"] == "OPEN"
         ]
+        if not pr["into_default"]:
+            ids += [
+                known[(w.casefold(), n)]
+                for w, n in closing_refs(pr["body"] or "", repo)
+                if (w.casefold(), n) in known
+            ]
+        if not ids:
+            alone[pr["id"]] = pr
         for id in dict.fromkeys(ids):
             (drafted if pr["isDraft"] else closing)[id].append(f"#{pr['number']}")
 

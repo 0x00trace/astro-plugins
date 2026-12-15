@@ -3095,7 +3095,8 @@ class Sync(BoardTest):
     ):
         # GitHub links an issue only to a PR into the default branch. PR #297, stacked on #296's
         # branch, said Closes #272, but closed no issue for GitHub, so #272 stayed at In
-        # Progress (#301). A PR that only mentions an issue closes none.
+        # Progress (#301). A PR that only mentions an issue closes none, and one that names no
+        # open issue sync can find, such as #275, which isn't there, waits for review on its own.
         self.use(
             FakeGh(
                 pages=[
@@ -3137,10 +3138,54 @@ class Sync(BoardTest):
                 "#272 is In Review on Printborn",
                 "#274 is In Review on Printborn",
                 "#299 is In Review on Printborn",
+                "#300 is In Review on Printborn",
                 "Left for you to decide:",
                 (
                     "  #273 drafted: PR #298 closes it, but it's a draft, so it stays at "
                     "Todo. Run sync again once the PR is ready for review"
+                ),
+            ],
+        )
+
+    def test_a_pr_whose_only_linked_issues_are_closed_waits_for_review_on_its_own(self):
+        # Its issues' rows are at Done, so without its own item it would show nowhere.
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item("Done", 270, "old", "CLOSED"),
+                        item("Done", 271, "done since", "CLOSED"),
+                    ]
+                ],
+                prs=[
+                    [
+                        open_pr(
+                            276,
+                            [closes(270, "old", "CLOSED", "2026-11-01T00:00:00Z")],
+                            title="quotes an update",
+                        ),
+                        open_pr(
+                            277,
+                            [
+                                closes(
+                                    271, "done since", "CLOSED", "2026-12-05T00:00:00Z"
+                                )
+                            ],
+                            title="late",
+                        ),
+                    ]
+                ],
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "#276 is In Review on Printborn",
+                "#277 is In Review on Printborn",
+                "PR descriptions to reword:",
+                (
+                    "  PR #276 would close #270 old, which was closed before the PR opened. "
+                    "Reword the PR's description so no closing word comes before #270"
                 ),
             ],
         )
