@@ -33,7 +33,7 @@ class FakeGitHub:
         self.views = {v["name"] for v in board.VIEWS}
         self.views_to_update = []
         # The board's Status options.
-        self.statuses = ["Todo", "In Progress", "In Review", "Done"]
+        self.statuses = ["Waiting on you", "Todo", "In Progress", "In Review", "Done"]
         self.workflows_off = []
         self.latest_update = None
         self.linked = linked
@@ -101,7 +101,7 @@ class FakeGitHub:
         self.log("add_views")
         self.views = {v["name"] for v in board.VIEWS}
         self.views_to_update = []
-        self.statuses = ["Todo", "In Progress", "In Review", "Done"]
+        self.statuses = ["Waiting on you", "Todo", "In Progress", "In Review", "Done"]
         return []
 
     def create_milestone(self, title, description):
@@ -927,11 +927,21 @@ class BoardTest(RepoTest):
         )
 
     def test_a_linked_board_with_no_in_review_status_gets_one(self):
-        self.gh.statuses = ["Todo", "In Progress", "Done"]
+        self.gh.statuses = ["Waiting on you", "Todo", "In Progress", "Done"]
         _, scan, _ = self.run_migrate("scan")
         self.assertIn(
             "add the status In Review to the board, with board.py views, which also gives "
             "the board a Priority field if it has none",
+            scan,
+        )
+        self.run_migrate("run")
+        self.assertEqual(self.gh.calls, [("add_views",)])
+
+    def test_a_linked_board_with_neither_status_gets_both(self):
+        self.gh.statuses = ["Todo", "In Progress", "Done"]
+        _, scan, _ = self.run_migrate("scan")
+        self.assertIn(
+            "add the statuses Waiting on you and In Review to the board, with board.py views",
             scan,
         )
         self.run_migrate("run")
