@@ -573,6 +573,19 @@ class UpdateTest(unittest.TestCase):
         self.assertNotIn("after PRs merge", skill("track")[0]["description"])
 
 
+class MergedMarkTest(unittest.TestCase):
+    def test_each_copy_of_the_rule_says_which_repo_each_gh_command_takes(self):
+        # show names the PR in its (PR #41 merged) mark by the board's repo, and the issue by its
+        # own, so gh needs --repo for each one in another repo (#291).
+        for name in ("show", "update"):
+            with self.subTest(skill=name):
+                body = " ".join(skill(name)[1].split())
+                rule = body[body.index("(PR #41 merged)") :]
+                self.assertIn("a bare `#41` is in the board's repo", rule)
+                self.assertIn("`gh pr view 41 --repo o/other --json baseRefName`", rule)
+                self.assertIn("`gh issue close 7 --repo o/other`", rule)
+
+
 class MigrateTest(unittest.TestCase):
     def setUp(self):
         self.front, self.body = skill("migrate")

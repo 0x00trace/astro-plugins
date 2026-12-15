@@ -2649,6 +2649,14 @@ class Show(BoardTest):
                             linked=[(5, "2026-12-01T10:00:00Z", "o/other")],
                         ),
                         item("Done", 44, "open there", repo="o/other"),
+                        # Closed by the board repo's PR, which show names by the board's repo.
+                        item(
+                            "In Progress",
+                            7,
+                            "shipped here",
+                            repo="o/other",
+                            linked=[(41, "2026-12-01T10:00:00Z", "o/r")],
+                        ),
                     ]
                 ],
             )
@@ -2664,6 +2672,7 @@ class Show(BoardTest):
                 "  #43 here in another case",
                 "In Progress:",
                 "  o/other#45 shipped there (PR o/other#5 merged)",
+                "  o/other#7 shipped here (PR #41 merged)",
                 "Done:",
                 "  o/other#44 open there (open)",
                 NO_UPDATE,
