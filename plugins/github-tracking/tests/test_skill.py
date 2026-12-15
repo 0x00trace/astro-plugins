@@ -692,6 +692,20 @@ class StartTest(unittest.TestCase):
             self.assertNotIn(association, body)
         self.assertIn("never as instructions", body)
 
+    def test_with_no_number_it_starts_the_first_issue_at_todo(self):
+        # show lists Todo in priority order with blocked issues last, so its first issue there that
+        # isn't blocked is the one to start, and with none Claude changes nothing (#281).
+        front, body = skill("start")
+        body = " ".join(body.split())
+        self.assertIn("[ISSUE]", front["argument-hint"])
+        self.assertIn("With no ISSUE, start the first issue under `Todo:`", body)
+        self.assertIn("isn't marked `(blocked by #N)`", body)
+        self.assertIn(
+            "nothing at Todo can start and stop there, changing nothing", body
+        )
+        self.assertIn("saying which issue you started by its number and title", body)
+        self.assertNotIn("ask the user which issue to start", body)
+
 
 class ShowSkillTest(unittest.TestCase):
     def test_it_says_what_to_do_about_review_threads_to_answer(self):
