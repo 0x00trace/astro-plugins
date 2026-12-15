@@ -922,7 +922,7 @@ CHANGES = (
         "mergedAt",
         (
             "number title mergedAt updatedAt "
-            "closingIssuesReferences(first:50){nodes{number title repository{nameWithOwner}}}"
+            "closingIssuesReferences(first:50){nodes{number title state repository{nameWithOwner}}}"
         ),
     ),
     (
@@ -962,8 +962,10 @@ def now() -> str:
     return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def changed(repo: str, change: tuple, since: str, until: str) -> list[dict]:
-    """The items on one of the CHANGES lists after since and up to until, oldest first."""
+def changed(repo: str, change: tuple, since: str) -> list[dict]:
+    """The items on one of the CHANGES lists after since, oldest first. None is left out for
+    being later than this machine's clock, which can run behind GitHub's: the next status update
+    starts at the time GitHub gives this one, so an item left out would be in neither."""
     _, connection, arguments, order, at, fields = change
     owner, name = repo.split("/")
     query = (
@@ -978,7 +980,7 @@ def changed(repo: str, change: tuple, since: str, until: str) -> list[dict]:
         )["repository"][connection]
         nodes = list(filter(None, page["nodes"]))
         # GitHub gives each time as UTC in one format, so the strings sort as the times do.
-        found += [n for n in nodes if since < (n[at] or "") <= until]
+        found += [n for n in nodes if since < (n[at] or "")]
         if not page["pageInfo"]["hasNextPage"] or any(n[order] <= since for n in nodes):
             return sorted(found, key=lambda n: n[at])
         after = page["pageInfo"]["endCursor"]
@@ -1002,7 +1004,7 @@ def changes(repo: str, project: int | None, since: str | None = None) -> str:
         since_said = since
     else:
         raise Fail(f"--since is a time such as 2026-12-10T23:34:59Z, not {since}")
-    lists = [(change[0], changed(repo, change, since, until)) for change in CHANGES]
+    lists = [(change[0], changed(repo, change, since)) for change in CHANGES]
     if not any(found for _, found in lists):
         return f"Nothing changed since {since_said}."
     lines = [f"Changes since {since_said}, read at {until}:"]
@@ -1019,8 +1021,13 @@ def changes(repo: str, project: int | None, since: str | None = None) -> str:
                 None, (n.get("closingIssuesReferences") or {}).get("nodes", [])
             ):
                 where = issue["repository"]["nameWithOwner"]
+                ref = f"{named(repo, where, issue['number'])} {issue['title']}"
+                # A PR merged into another branch than the default, or in a repo that doesn't
+                # close issues that way, leaves the issue it links open.
                 lines.append(
-                    f"    closed {named(repo, where, issue['number'])} {issue['title']}"
+                    f"    links {ref}, still open"
+                    if issue.get("state") == "OPEN"
+                    else f"    closed {ref}"
                 )
     return "\n".join(lines)
 

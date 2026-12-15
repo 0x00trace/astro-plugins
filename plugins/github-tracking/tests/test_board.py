@@ -1742,6 +1742,7 @@ def merged_pr(number, at, title="t", closes=()):
                 {
                     "number": n,
                     "title": f"issue {n}",
+                    "state": "CLOSED",
                     "repository": {"nameWithOwner": repo},
                 }
                 for n, repo in linked
@@ -1930,6 +1931,50 @@ class Changes(BoardTest):
         self.assertEqual(len(out[2:]), 1001)
         self.assertEqual(
             sum("pullRequests(states:MERGED" in " ".join(c) for c in fake.calls), 11
+        )
+
+    def test_lists_an_item_github_timed_after_this_machine_s_clock(self):
+        # This machine's clock can run behind GitHub's. The next update starts at the time
+        # GitHub gives the update posted, so an item dropped here would be in neither.
+        self.use(
+            FakeGh(
+                updates=[
+                    {
+                        "createdAt": "2026-12-10T23:34:59Z",
+                        "status": "ON_TRACK",
+                        "body": "b",
+                    }
+                ],
+                changes={"PRs merged": [merged_pr(41, "2026-12-12T12:01:00Z", "late")]},
+            )
+        )
+        self.assertIn("  #41 late", board.changes("o/r", None).splitlines())
+
+    def test_says_a_merged_pr_closed_an_issue_only_when_the_issue_is_closed(self):
+        # A PR merged into another branch than the default, or in a repo that doesn't close
+        # issues that way, leaves the issue it links open.
+        pr = merged_pr(41, "2026-12-11T10:00:00Z", "sync", [12, 13])
+        pr["closingIssuesReferences"]["nodes"][1]["state"] = "OPEN"
+        pr["closingIssuesReferences"]["nodes"][0]["state"] = "CLOSED"
+        self.use(
+            FakeGh(
+                updates=[
+                    {
+                        "createdAt": "2026-12-10T23:34:59Z",
+                        "status": "ON_TRACK",
+                        "body": "b",
+                    }
+                ],
+                changes={"PRs merged": [pr]},
+            )
+        )
+        self.assertEqual(
+            board.changes("o/r", None).splitlines()[2:],
+            [
+                "  #41 sync",
+                "    closed #12 issue 12",
+                "    links #13 issue 13, still open",
+            ],
         )
 
     def test_nothing_changed(self):
