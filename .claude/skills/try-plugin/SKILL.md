@@ -1,11 +1,11 @@
 ---
 name: try-plugin
-description: Check a change to one of this repo's plugins in a real Claude Code session - a second session in a detached tmux session with the plugin loaded, driven with keys and read back from its screen and transcript. Use after changing a plugin, before calling the change done, and whenever asked to see a plugin working.
+description: Check a change to one of this repo's plugins in a real Claude Code session - a second session in a detached tmux session with the plugin loaded, driven with keys and read back from its screen and transcript. Use when asked to see a plugin working, or when a change can only be checked in a real session. It's optional: not every change needs one.
 ---
 
 # Try a plugin in a real session
 
-A plugin ships only after it's seen working in a real session. Run a second Claude Code session with the plugin loaded in a detached tmux session, drive it with keys and read the screen back. Never drive the user's own session.
+Run a second Claude Code session with the plugin loaded in a detached tmux session, drive it with keys and read the screen back. Never drive the user's own session.
 
 ## Start it
 
