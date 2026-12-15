@@ -122,6 +122,26 @@ class Reminds(unittest.TestCase):
             with self.subTest(command):
                 self.assertIn("A pull request was merged.", line(command))
 
+    def test_it_reads_every_pr_command_in_one_call(self):
+        # The most pressing line wins: a merge, then auto-merge, then a PR opened.
+        for command, start in (
+            ("gh pr create --fill && gh pr merge --squash --auto", "Auto-merge is on"),
+            (
+                "gh pr merge 12 --auto; gh pr merge 13 --squash",
+                "A pull request was merged.",
+            ),
+            (
+                "gh pr merge 12 --disable-auto && gh pr merge 12 --squash",
+                "A pull request was merged.",
+            ),
+            (
+                "gh pr create --fill && gh pr merge --squash",
+                "A pull request was merged.",
+            ),
+        ):
+            with self.subTest(command):
+                self.assertIn(start, line(command))
+
     def test_without_the_track_skill_it_says_to_load_it_first(self):
         for command in ("gh pr create --fill", "gh pr merge 12 --squash"):
             with self.subTest(command):

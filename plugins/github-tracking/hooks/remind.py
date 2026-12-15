@@ -51,21 +51,29 @@ def reminder(command: str, root: str, has_track: bool) -> str | None:
     """The line for a command that opened or merged a PR, or None for any other."""
     joined = command.replace("\\\n", " ")
     head = HEAD_END.split(joined, maxsplit=1)[0]
-    found = PR.search(head)
-    if not found:
+    # One call can hold several PR commands: answer the most pressing, a merge before auto-merge
+    # turned on, and that before a PR opened. Turning auto-merge off does nothing to answer.
+    kinds = []
+    for found in PR.finditer(head):
+        words = options_of(joined[found.end(1) :])
+        if found[1] == "create":
+            kinds.append("create")
+        elif "--auto" in words:
+            kinds.append("auto")
+        elif "--disable-auto" not in words:
+            kinds.append("merge")
+    if not kinds:
         return None
-    verb, words = found[1], options_of(joined[found.end(1) :])
+    kind = max(kinds, key=("create", "auto", "merge").index)
     board = f"python3 {root}/scripts/board.py"
     theirs = "In a repo that isn't theirs, change its board only as they asked."
-    if verb == "create":
+    if kind == "create":
         line = (
             f"A pull request was opened. In the user's own repo, run `{board} sync` now, "
             "which moves the issue it closes to In Review, and tick the issue's acceptance "
             f"criteria you've checked with `{board} tick`. {theirs}"
         )
-    elif "--disable-auto" in words:
-        return None
-    elif "--auto" in words:
+    elif kind == "auto":
         line = (
             "Auto-merge is on, so the pull request merges once the checks its default branch "
             "requires pass. Wait for it to merge, as with `gh pr checks --watch` and then "
