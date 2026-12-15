@@ -1413,13 +1413,7 @@ def merged_prs(repo: str, issue: dict) -> list[str]:
     another branch, was linked after it merged, or merged in such a repo. A PR that only mentions
     the issue isn't linked: it may be other work, such as the PR that filed the issue as a
     follow-up."""
-    reopened = max(
-        (
-            e["createdAt"]
-            for e in filter(None, (issue["timelineItems"] or {}).get("nodes", []))
-        ),
-        default="",
-    )
+    reopened = reopened_at(issue)
     prs = []
     for pr in filter(
         None, (issue["closedByPullRequestsReferences"] or {}).get("nodes", [])
@@ -1428,6 +1422,90 @@ def merged_prs(repo: str, issue: dict) -> list[str]:
         if pr["mergedAt"] and pr["mergedAt"] > reopened:
             prs.append(named(repo, pr["repository"]["nameWithOwner"], pr["number"]))
     return prs
+
+
+# The PRs that cross-reference an issue, 100 at a time, with what says whether each closes it.
+CROSS_REFS = (
+    "... on Issue{timelineItems(first:100,itemTypes:[CROSS_REFERENCED_EVENT]){"
+    "pageInfo{hasNextPage endCursor} nodes{... on CrossReferencedEvent{"
+    "source{... on PullRequest{number mergedAt body repository{nameWithOwner}}}}}}}"
+)
+MORE_CROSS_REFS = (
+    "query($i:ID!,$after:String!){node(id:$i){... on Issue{"
+    "timelineItems(first:100,after:$after,itemTypes:[CROSS_REFERENCED_EVENT]){"
+    "pageInfo{hasNextPage endCursor} nodes{... on CrossReferencedEvent{"
+    "source{... on PullRequest{number mergedAt body repository{nameWithOwner}}}}}}}}}"
+)
+
+
+def reopened_at(issue: dict) -> str:
+    """When an issue was last reopened, as ITEMS gives it, or "" when it never was."""
+    return max(
+        (
+            e["createdAt"]
+            for e in filter(None, (issue["timelineItems"] or {}).get("nodes", []))
+        ),
+        default="",
+    )
+
+
+def branch_merges(repo: str, issues: list[dict]) -> dict[str, list[str]]:
+    """The merged PRs whose descriptions close each issue, on a line of its own that starts with a
+    closing word, that merged since it was last reopened, by node id, as merged_prs names them.
+    GitHub links an issue to no PR into another branch than the default, such as one stacked on
+    another PR's branch, so such a PR shows only among the issue's cross-references. show and sync
+    ask for the open issues at In Progress and In Review alone."""
+    found = {}
+    for start in range(0, len(issues), 50):
+        batch = issues[start : start + 50]
+        query = " ".join(
+            f"i{n}:node(id:{json.dumps(issue['id'])}){{{CROSS_REFS}}}"
+            for n, issue in enumerate(batch)
+        )
+        got = graphql("query{" + query + "}")
+        for n, issue in enumerate(batch):
+            page = (got.get(f"i{n}") or {}).get("timelineItems") or {}
+            events = []
+            while True:
+                events += filter(None, page.get("nodes") or [])
+                if not (page.get("pageInfo") or {}).get("hasNextPage"):
+                    break
+                page = graphql(
+                    MORE_CROSS_REFS, i=issue["id"], after=page["pageInfo"]["endCursor"]
+                )["node"]["timelineItems"]
+            where = (issue.get("repository") or {}).get("nameWithOwner") or repo
+            since = reopened_at(issue)
+            found[issue["id"]] = [
+                named(repo, pr["repository"]["nameWithOwner"], pr["number"])
+                for pr in (e.get("source") or {} for e in events)
+                # GitHub gives each time as UTC in one format, so the strings sort as the
+                # times do.
+                if pr.get("mergedAt")
+                and pr["mergedAt"] > since
+                and closing_line(
+                    pr.get("body") or "",
+                    pr["repository"]["nameWithOwner"],
+                    where,
+                    issue["number"],
+                )
+            ]
+    return found
+
+
+def active_issues(items: list[dict]) -> list[dict]:
+    """The open issues among a board's items at In Progress or In Review."""
+    found = []
+    for item in items:
+        c = (item or {}).get("content") or {}
+        status = ((item or {}).get("status") or {}).get("name") or ""
+        if (
+            c.get("__typename") == "Issue"
+            and c.get("state") == "OPEN"
+            and c.get("id")
+            and status.casefold() in ("in progress", IN_REVIEW[0].casefold())
+        ):
+            found.append(c)
+    return found
 
 
 # The repo's open issues, oldest first, with the boards each is on. An issue archived on a board
@@ -1500,6 +1578,8 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         ):
             in_review.append(c["id"])
     reviewing = shown_bodies(in_review)
+    # The open issues at In Progress and In Review, whose PRs into another branch may have merged.
+    branched = branch_merges(repo, active_issues(items))
 
     lines = [f"{b['title']} (board {b['number']}, linked to {repo}): {b['url']}"]
     # How the board is set up is its owner's choice, so it's out of step only on the user's own.
@@ -1583,7 +1663,9 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
                     label += " (criteria not under a heading)"
                 elif sum(boxes) < len(boxes):
                     label += f" ({sum(boxes)} of {len(boxes)} ticked)"
-            merged = merged_prs(repo, c)
+            merged = list(
+                dict.fromkeys(merged_prs(repo, c) + branched.get(c.get("id"), []))
+            )
             if merged:
                 label += f" ({'PR' if len(merged) == 1 else 'PRs'} {', '.join(merged)} merged)"
         # On a board with priorities: in the order of the field's options (P0 first on the field
@@ -1823,6 +1905,8 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
         return None
 
     moves, decide = [], []
+    # The open issues at In Progress and In Review, whose PRs into another branch may have merged.
+    branched = branch_merges(repo, active_issues(items))
     for item in items:
         c = (item or {}).get("content") or {}
         if c.get("__typename") not in ("Issue", "PullRequest"):
@@ -1844,7 +1928,11 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
             )
             continue
         active = (status or "").casefold() in ("in progress", IN_REVIEW[0].casefold())
-        merged = merged_prs(repo, c) if active else []
+        merged = (
+            list(dict.fromkeys(merged_prs(repo, c) + branched.get(c["id"], [])))
+            if active
+            else []
+        )
         if merged:
             decide.append(
                 f"{label}: open at {status}, but {'PR' if len(merged) == 1 else 'PRs'} "
