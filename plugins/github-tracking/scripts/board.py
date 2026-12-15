@@ -3,7 +3,8 @@
 
 It finds the board linked to the repo and the board's Status and Priority fields itself, so no
 repo needs to keep a project's ids in its CLAUDE.md. Commands: show where the board stands, file an
-issue onto the board, move issues and PRs to a status (adding them to the board first), make
+issue onto the board, move issues and PRs to a status (adding them to the board first), move
+each item to the status GitHub's own state gives it (sync), make
 issues sub-issues of another, set an issue's or PR's priority, tick an issue's acceptance criteria,
 post a status update, give the board its In Review status and its views, list the repo's
 milestones, put issues and PRs in one, make one, close one whose issues and PRs are closed, and
@@ -1294,13 +1295,13 @@ def merged_prs(repo: str, issue: dict) -> list[str]:
 # is still among its projectItems.
 OPEN_ISSUES = """query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
   issues(states:OPEN,first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){
-  pageInfo{hasNextPage endCursor} nodes{number title projectItems(first:100){nodes{project{id}}}}}}}"""
+  pageInfo{hasNextPage endCursor} nodes{id number title projectItems(first:100){nodes{project{id}}}}}}}"""
 
 
-def off_board(repo: str, board_id: str) -> list[str]:
-    """The repo's open issues that aren't on the board, as `#N title`, oldest first. The API can't
-    turn on a board's auto-add workflow, so an issue filed on GitHub's site, by a bot or with gh
-    issue create stays off the board until something puts it there."""
+def issues_off_board(repo: str, board_id: str) -> list[dict]:
+    """The repo's open issues that aren't on the board, oldest first. The API can't turn on a
+    board's auto-add workflow, so an issue filed on GitHub's site, by a bot or with gh issue create
+    stays off the board until something puts it there."""
     owner, name = repo.split("/")
     missing, after = [], None
     while True:
@@ -1313,10 +1314,15 @@ def off_board(repo: str, board_id: str) -> list[str]:
                 for i in issue["projectItems"]["nodes"]
             }
             if board_id not in boards:
-                missing.append(f"#{issue['number']} {issue['title']}")
+                missing.append(issue)
         if not issues["pageInfo"]["hasNextPage"]:
             return missing
         after = issues["pageInfo"]["endCursor"]
+
+
+def off_board(repo: str, board_id: str) -> list[str]:
+    """The repo's open issues that aren't on the board, as `#N title`, oldest first."""
+    return [f"#{i['number']} {i['title']}" for i in issues_off_board(repo, board_id)]
 
 
 def notice(theirs: str) -> str:
@@ -1476,6 +1482,188 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         # The first update covers the PRs merged since the board was made.
         lines.append(f"No status update yet (board made {page['createdAt']})")
     return "\n".join(lines)
+
+
+# The board's items, with what sync needs to settle each one's status.
+SYNC_ITEMS = """query($id:ID!,$after:String){node(id:$id){... on ProjectV2{
+  items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
+    status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
+    content{__typename ... on Issue{number title state repository{nameWithOwner} id
+      closedByPullRequestsReferences(first:100,includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}}
+      timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}
+    ... on PullRequest{number title state repository{nameWithOwner} id}}}}}}}"""
+
+# The repo's open PRs with the issues GitHub says each closes, and those of them linked by hand,
+# in the PR's Development box rather than by its description.
+OPEN_PRS = """query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
+  pullRequests(states:OPEN,first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{
+    number isDraft createdAt body
+    closes:closingIssuesReferences(first:50){nodes{id number title state closedAt repository{nameWithOwner}}}
+    byHand:closingIssuesReferences(first:50,userLinkedOnly:true){nodes{id}}}}}}"""
+
+# GitHub's closing words. One before an issue's reference anywhere in a PR's description links the
+# issue, so the PR closes it when it merges into the default branch.
+CLOSING = r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
+# What can come before a line's first word: indentation, a quote, a list marker or bold.
+LEAD = re.compile(r"(?:\s|>|[-*+](?=\s)|\d+[.)](?=\s)|\*\*|__)*")
+
+
+def open_prs(repo: str) -> list[dict]:
+    owner, name = repo.split("/")
+    prs, after = [], None
+    while True:
+        found = graphql(
+            OPEN_PRS, owner=owner, name=name, **({"after": after} if after else {})
+        )["repository"]["pullRequests"]
+        prs += filter(None, found["nodes"])
+        if not found["pageInfo"]["hasNextPage"]:
+            return prs
+        after = found["pageInfo"]["endCursor"]
+
+
+def closing_line(body: str, repo: str, where: str, number: int) -> bool:
+    """Whether a PR's description in repo names issue number of where on a line of its own that
+    starts with a closing word, as in `Closes #275` or `- Fixes o/other#3`."""
+    forms = [
+        rf"{re.escape(where)}#{number}",
+        rf"https://github\.com/{re.escape(where)}/issues/{number}",
+    ]
+    if where.casefold() == repo.casefold():
+        forms.append(rf"#{number}")
+    ref = re.compile(rf"\b{CLOSING}:?\s+(?:{'|'.join(forms)})(?!\d)", re.IGNORECASE)
+    for line in body.splitlines():
+        text = line[LEAD.match(line).end() :]
+        if re.match(rf"{CLOSING}\b", text, re.IGNORECASE) and ref.search(text):
+            return True
+    return False
+
+
+def mislinked(repo: str, pr: dict) -> dict[str, str]:
+    """The issues an open PR closes by mistake, by node id, each with why: one its description
+    links in a sentence rather than on a line of its own, such as a status update it quotes, or one
+    closed before the PR opened. The board's Pull request linked to issue workflow moves such an
+    issue, and the merge closes it."""
+    by_hand = {i["id"] for i in filter(None, pr["byHand"]["nodes"])}
+    wrong = {}
+    for issue in filter(None, pr["closes"]["nodes"]):
+        where = issue["repository"]["nameWithOwner"]
+        ref = named(repo, where, issue["number"])
+        # GitHub gives each time as UTC in one format, so the strings sort as the times do.
+        if issue["state"] == "CLOSED" and (issue["closedAt"] or "") < pr["createdAt"]:
+            wrong[issue["id"]] = (
+                f"PR #{pr['number']} would close {ref} {issue['title']}, which was closed "
+                f"before the PR opened. Reword the PR's description so no closing word comes "
+                f"before {ref}"
+            )
+        elif issue["id"] not in by_hand and not closing_line(
+            pr["body"] or "", repo, where, issue["number"]
+        ):
+            wrong[issue["id"]] = (
+                f"PR #{pr['number']} would close {ref} {issue['title']}, which its description "
+                f"links in a sentence. If the PR finishes it, put Closes {ref} on a line of its "
+                f"own; if not, reword the description so no closing word comes before {ref}"
+            )
+    return wrong
+
+
+def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[str]:
+    """Move each item whose status GitHub's own state settles: a closed issue or a merged or
+    closed PR to Done, an open issue that an open PR closes to In Review, and the repo's open
+    issues off the board onto it. Every move is found before any is made. Then name what needs a
+    decision, and the PRs whose descriptions link an issue by mistake."""
+    said = [] if said is None else said
+    b = board(repo, project)
+    options = b["field"]["options"]
+    review = pick(options, IN_REVIEW[0])
+
+    # The open issues each open PR that isn't a draft closes, by node id, with the PRs' numbers.
+    closing, reword = defaultdict(list), []
+    for pr in open_prs(repo):
+        wrong = mislinked(repo, pr)
+        reword += wrong.values()
+        for issue in filter(None, pr["closes"]["nodes"]):
+            if not pr["isDraft"] and issue["id"] not in wrong:
+                closing[issue["id"]].append(f"#{pr['number']}")
+
+    def waiting(label: str, status: str | None, prs: list[str]) -> dict | None:
+        """Where an open issue that open PRs close goes: In Review. On a board without it, an
+        issue with no status goes to In Progress, and one with a status stays, said in decide."""
+        if review:
+            return review
+        if not status:
+            return status_option(b, "In Progress")
+        decide.append(
+            f"{label}: {'PR' if len(prs) == 1 else 'PRs'} {', '.join(prs)} "
+            f"{'closes' if len(prs) == 1 else 'close'} it, but the board has no "
+            f"{IN_REVIEW[0]} status, so it stays at {status}. board.py views adds {IN_REVIEW[0]}"
+        )
+        return None
+
+    moves, decide = [], []
+    items, after = [], None
+    while True:
+        page = graphql(SYNC_ITEMS, id=b["id"], **({"after": after} if after else {}))[
+            "node"
+        ]["items"]
+        items += page["nodes"]
+        if not page["pageInfo"]["hasNextPage"]:
+            break
+        after = page["pageInfo"]["endCursor"]
+    for item in items:
+        c = (item or {}).get("content") or {}
+        if c.get("__typename") not in ("Issue", "PullRequest"):
+            continue
+        status = (item["status"] or {}).get("name")
+        where = (c.get("repository") or {}).get("nameWithOwner") or repo
+        ref = named(repo, where, c["number"])
+        label = f"{ref} {c['title']}"
+        if c["state"] in ("CLOSED", "MERGED"):
+            if not at_done(status):
+                moves.append((c["id"], ref, status_option(b, "Done")))
+            continue
+        # An open PR's status is the user's call.
+        if c["__typename"] != "Issue":
+            continue
+        if at_done(status):
+            decide.append(
+                f"{label}: open, but at Done. Move it to Todo if work is left, or close it"
+            )
+            continue
+        active = (status or "").casefold() in ("in progress", IN_REVIEW[0].casefold())
+        merged = merged_prs(repo, c) if active else []
+        if merged:
+            decide.append(
+                f"{label}: open at {status}, but {'PR' if len(merged) == 1 else 'PRs'} "
+                f"{', '.join(merged)} merged. Check where with gh pr view "
+                f"{merged[0].lstrip('#')} --json baseRefName, and close it once the work is on "
+                "the default branch"
+            )
+            continue
+        prs = closing.get(c["id"])
+        if prs and (status or "").casefold() in ("", "todo", "in progress"):
+            option = waiting(label, status, prs)
+            if option:
+                moves.append((c["id"], ref, option))
+        elif not status:
+            moves.append((c["id"], ref, status_option(b, "Todo")))
+    for issue in issues_off_board(repo, b["id"]):
+        ref = f"#{issue['number']}"
+        prs = closing.get(issue["id"])
+        option = (
+            waiting(f"{ref} {issue['title']}", None, prs)
+            if prs
+            else status_option(b, "Todo")
+        )
+        moves.append((issue["id"], ref, option))
+
+    for node, ref, option in moves:
+        set_status(b, node, ref, option, said)
+    lines = list(said) or ["Nothing to move."]
+    if decide:
+        lines += ["Left for you to decide:", *(f"  {line}" for line in decide)]
+    if reword:
+        lines += ["PR descriptions to reword:", *(f"  {line}" for line in reword)]
+    return lines
 
 
 def milestone_done(m: dict) -> bool:
@@ -2277,6 +2465,14 @@ def main(argv: list[str] | None = None) -> int:
         "status",
         help="one of the board's statuses, such as Todo, 'In Progress' or Done",
     )
+    commands.add_parser(
+        "sync",
+        parents=[options, writes],
+        help="move each item to the status GitHub's own state gives it: closed issues and "
+        "merged or closed PRs to Done, an open issue an open PR closes to In Review, and the "
+        "repo's open issues off the board onto it; then name what needs a decision and the PRs "
+        "whose descriptions link an issue by mistake",
+    )
     s = commands.add_parser(
         "sub",
         parents=[options, writes],
@@ -2466,6 +2662,8 @@ def main(argv: list[str] | None = None) -> int:
                 )
             elif args.command == "move":
                 out = "\n".join(move(repo, args.project, args.items, args.status, said))
+            elif args.command == "sync":
+                out = "\n".join(sync(repo, args.project, said))
             elif args.command == "priority":
                 out = "\n".join(
                     priority(repo, args.project, args.item, args.priority, said)
