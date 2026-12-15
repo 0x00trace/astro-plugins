@@ -57,7 +57,7 @@ Also set the board's Pull request linked to issue workflow to move the issue to 
 
 ## 5. Put the open issues on it
 
-`show` lists the repo's open issues that aren't on the board under `Not on the board:`. Put them all on it as Todo with one `move`, such as `board.py move 31 40 41 Todo`. Leave the issues already on the board where they are.
+`show` lists the repo's open issues that aren't on the board under `Not on the board:`. Put them all on it as Todo with one `move`, such as `board.py move 31 40 41 Todo`. It lists there too, as `PR #41 title`, the open PRs that wait for review: put them at In Review, such as `board.py move 41 'In Review'`. Leave the issues already on the board where they are.
 
 ## 6. Offer to set up merging
 

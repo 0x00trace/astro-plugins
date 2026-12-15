@@ -2362,6 +2362,56 @@ class Show(BoardTest):
             self.use(fake)
             self.assertNotIn("Views to update", board.show("o/r", None))
 
+    def test_lists_the_repo_s_open_prs_that_wait_for_review_off_the_board(self):
+        # sync puts such a PR on the board at In Review, but until it runs, the PR shows nowhere
+        # (#305). A draft, and a PR in an open issue's row, aren't waiting there.
+        prs = [
+            [
+                open_pr(40, title="typo"),
+                open_pr(41, draft=True, title="half done"),
+                open_pr(42, [7], title="fixes terrain"),
+            ]
+        ]
+        self.use(FakeGh(pages=[[item("Todo", 7, "terrain")]], prs=prs))
+        self.assertEqual(
+            board.show("o/r", None).splitlines()[1:],
+            [
+                "Open milestones: none",
+                "Todo:",
+                "  #7 terrain",
+                "Not on the board:",
+                "  PR #40 typo",
+                NO_UPDATE,
+            ],
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            ["#7 is In Review on Printborn", "#40 is In Review on Printborn"],
+        )
+        # As sync leaves the board.
+        prs[0][0] = open_pr(40, title="typo", boards=("PVT20",))
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item("In Review", 7, "terrain"),
+                        item("In Review", 40, "typo", kind="PullRequest"),
+                    ]
+                ],
+                prs=prs,
+            )
+        )
+        self.assertEqual(
+            board.show("o/r", None).splitlines()[1:],
+            [
+                "Open milestones: none",
+                "In Review:",
+                "  #7 terrain",
+                "  #40 typo",
+                NO_UPDATE,
+            ],
+        )
+
     def test_lists_the_repo_s_open_issues_that_aren_t_on_the_board(self):
         null = None
         fake = self.use(
@@ -2679,7 +2729,7 @@ class Show(BoardTest):
         )
         self.assertRegex(
             query,
-            r"\.\.\. on PullRequest\{number title state repository\{nameWithOwner\}\}",
+            r"\.\.\. on PullRequest\{number title state repository\{nameWithOwner\} id\}",
         )
 
     def test_a_linked_pr_or_event_github_gives_as_null_is_skipped(self):

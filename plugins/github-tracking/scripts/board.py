@@ -1386,7 +1386,7 @@ ITEMS = (
     content{__typename ... on Issue{number title state repository{nameWithOwner} id
       closedByPullRequestsReferences(first:100,includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}}
       timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}
-    ... on PullRequest{number title state repository{nameWithOwner}} ... on DraftIssue{title}}}}}}}"""
+    ... on PullRequest{number title state repository{nameWithOwner} id} ... on DraftIssue{title}}}}}}}"""
 )
 
 
@@ -1459,9 +1459,21 @@ def issues_off_board(repo: str, board_id: str) -> list[dict]:
         after = issues["pageInfo"]["endCursor"]
 
 
-def off_board(repo: str, board_id: str) -> list[str]:
-    """The repo's open issues that aren't on the board, as `#N title`, oldest first."""
-    return [f"#{i['number']} {i['title']}" for i in issues_off_board(repo, board_id)]
+def waits_off_board(
+    pr: dict, board_id: str, open_issues: set[str], shown: set[str]
+) -> bool:
+    """Whether one of the repo's open PRs waits for review with no place on the board, which sync
+    puts on it at In Review: it isn't a draft, isn't on the board, and GitHub links it to none of
+    open_issues, the open issues on the board and the repo's off it, so it shows in no issue's
+    row. GitHub links only a PR into the default branch, so one into another branch waits on its
+    own. shown: the node ids of the PRs among the board's items."""
+    linked = any(i["id"] in open_issues for i in filter(None, pr["closes"]["nodes"]))
+    # The board is among an archived item's PR's boards, but not among its items.
+    placed = pr["id"] in shown or any(
+        ((i or {}).get("project") or {}).get("id") == board_id
+        for i in (pr["projectItems"] or {}).get("nodes", [])
+    )
+    return not (linked or pr["isDraft"] or placed)
 
 
 def notice(theirs: str) -> str:
@@ -1602,8 +1614,26 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         lines += [
             f"  {label}" for _, label in sorted(by_status[status], key=lambda x: x[0])
         ]
-    # Which issues go on a board is its owner's choice, so they're missing only from the user's own.
-    missing = [] if theirs else off_board(repo, b["id"])
+    # Which issues and PRs go on a board is its owner's choice, so they're missing only from the
+    # user's own: its open issues off the board, and its open PRs that wait for review there, as
+    # sync would put them on it.
+    missing = []
+    if not theirs:
+        loose = issues_off_board(repo, b["id"])
+        contents = [item["content"] or {} for item in items]
+        open_issues = {i["id"] for i in loose} | {
+            c["id"]
+            for c in contents
+            if c.get("__typename") == "Issue"
+            and c.get("state") == "OPEN"
+            and c.get("id")
+        }
+        shown = {c.get("id") for c in contents if c.get("__typename") == "PullRequest"}
+        missing = [f"#{i['number']} {i['title']}" for i in loose] + [
+            f"PR #{pr['number']} {pr['title']}"
+            for pr in open_prs(repo)
+            if waits_off_board(pr, b["id"], open_issues, shown)
+        ]
     if missing:
         lines.append("Not on the board:")
         lines += [f"  {issue}" for issue in missing]
@@ -1798,14 +1828,7 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
         ]
         for id in dict.fromkeys([i for i in linked if i not in wrong] + named_):
             (drafted if pr["isDraft"] else closing)[id].append(f"#{pr['number']}")
-        # The board is among an archived item's PR's boards, but not among its items.
-        placed = pr["id"] in shown or any(
-            ((i or {}).get("project") or {}).get("id") == b["id"]
-            for i in (pr["projectItems"] or {}).get("nodes", [])
-        )
-        # GitHub shows in an issue's row only a PR it links, so one into another branch waits
-        # for review on its own.
-        if not (linked or pr["isDraft"] or placed):
+        if waits_off_board(pr, b["id"], on_board, shown):
             waits.append(pr)
 
     def waiting(label: str, status: str | None, prs: list[str]) -> dict | None:
