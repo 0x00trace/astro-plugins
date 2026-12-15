@@ -23,6 +23,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py priority 12 P1         # its prio
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13         # 11, 12 and 13 become sub-issues of 10
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py tick 12 1 3            # tick the first and third items of issue 12's acceptance criteria; --all ticks every item
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py update on-track --body 'BODY'    # a status update with that body
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py changes                 # what changed since the latest status update: PRs merged and opened, issues filed and closed
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py milestones   # the repo's open milestones and the closed ones, last closed first, with their due dates and, in the user's own repos, their descriptions
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py milestone 12 13 'v1.2.0'   # put issues or PRs in an open milestone, by its title; file takes --milestone 'v1.2.0'
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py new-milestone 'v1.2.0' --description 'TEXT' --due 2027-01-31   # make a milestone; leave --due out when no date is set

@@ -4,7 +4,8 @@
 It finds the board linked to the repo and the board's Status and Priority fields itself, so no
 repo needs to keep a project's ids in its CLAUDE.md. Commands: show where the board stands, file an
 issue onto the board, move issues and PRs to a status (adding them to the board first), move
-each item to the status GitHub's own state gives it (sync), make
+each item to the status GitHub's own state gives it (sync), list what changed since the latest
+status update, make
 issues sub-issues of another, set an issue's or PR's priority, tick an issue's acceptance criteria,
 post a status update, give the board its In Review status and its views, list the repo's
 milestones, put issues and PRs in one, make one, close one whose issues and PRs are closed, and
@@ -905,6 +906,130 @@ def update(repo: str, project: int | None, status: str, body: str) -> str:
             f"Look at {b['url']} before you post it again"
         ) from None
     return f"Posted a status update ({status}) on {b['title']} at {posted['createProjectV2StatusUpdate']['statusUpdate']['createdAt']}"
+
+
+# What changed in a repo, as changes lists it: for each list, the connection, its arguments, the
+# field it's ordered by, newest first, the time that puts an item on the list, and the fields to
+# read. A PR's or issue's updatedAt is at or after the time it merged or closed, so ordering by it
+# finds every one merged or closed since a time, and paging stops at the first older than that.
+# Connections page through every item, where GitHub's search returns at most 1000.
+CHANGES = (
+    (
+        "PRs merged",
+        "pullRequests",
+        "states:MERGED,orderBy:{field:UPDATED_AT,direction:DESC}",
+        "updatedAt",
+        "mergedAt",
+        (
+            "number title mergedAt updatedAt "
+            "closingIssuesReferences(first:50){nodes{number title state repository{nameWithOwner}}}"
+        ),
+    ),
+    (
+        "PRs opened",
+        "pullRequests",
+        "orderBy:{field:CREATED_AT,direction:DESC}",
+        "createdAt",
+        "createdAt",
+        "number title createdAt",
+    ),
+    (
+        "Issues filed",
+        "issues",
+        "orderBy:{field:CREATED_AT,direction:DESC}",
+        "createdAt",
+        "createdAt",
+        "number title createdAt",
+    ),
+    (
+        "Issues closed",
+        "issues",
+        "states:CLOSED,orderBy:{field:UPDATED_AT,direction:DESC}",
+        "updatedAt",
+        "closedAt",
+        "number title closedAt updatedAt stateReason",
+    ),
+)
+# How changes marks an issue closed other than as completed.
+CLOSED_AS = {"NOT_PLANNED": "not planned", "DUPLICATE": "duplicate"}
+INSTANT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+LATEST = """query($id:ID!){node(id:$id){... on ProjectV2{
+  createdAt statusUpdates(first:1,orderBy:{field:CREATED_AT,direction:DESC}){nodes{createdAt}}}}}"""
+
+
+def now() -> str:
+    """The time now, as GitHub gives times."""
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def changed(repo: str, change: tuple, since: str) -> list[dict]:
+    """The items on one of the CHANGES lists after since, oldest first. None is left out for
+    being later than this machine's clock, which can run behind GitHub's: the next status update
+    starts at the time GitHub gives this one, so an item left out would be in neither."""
+    _, connection, arguments, order, at, fields = change
+    owner, name = repo.split("/")
+    query = (
+        "query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){"
+        f"{connection}({arguments},first:100,after:$after){{pageInfo{{hasNextPage endCursor}} "
+        f"nodes{{{fields}}}}}}}}}"
+    )
+    found, after = [], None
+    while True:
+        page = graphql(
+            query, owner=owner, name=name, **({"after": after} if after else {})
+        )["repository"][connection]
+        nodes = list(filter(None, page["nodes"]))
+        # GitHub gives each time as UTC in one format, so the strings sort as the times do.
+        found += [n for n in nodes if since < (n[at] or "")]
+        if not page["pageInfo"]["hasNextPage"] or any(n[order] <= since for n in nodes):
+            return sorted(found, key=lambda n: n[at])
+        after = page["pageInfo"]["endCursor"]
+
+
+def changes(repo: str, project: int | None, since: str | None = None) -> str:
+    """What changed in the repo since a time: the PRs merged with the issues each closed, the PRs
+    opened, and the issues filed and closed. By default since the board's latest status update,
+    or since the board was made when it has none. It only reads."""
+    until = now()
+    if since is None:
+        latest = graphql(LATEST, id=board(repo, project)["id"])["node"]
+        updates = latest["statusUpdates"]["nodes"]
+        since, why = (
+            (updates[0]["createdAt"], "the latest status update")
+            if updates
+            else (latest["createdAt"], "when the board was made")
+        )
+        since_said = f"{since} ({why})"
+    elif INSTANT.fullmatch(since):
+        since_said = since
+    else:
+        raise Fail(f"--since is a time such as 2026-12-10T23:34:59Z, not {since}")
+    lists = [(change[0], changed(repo, change, since)) for change in CHANGES]
+    if not any(found for _, found in lists):
+        return f"Nothing changed since {since_said}."
+    lines = [f"Changes since {since_said}, read at {until}:"]
+    for heading, found in lists:
+        if not found:
+            continue
+        lines.append(f"{heading}:")
+        for n in found:
+            mark = CLOSED_AS.get(n.get("stateReason") or "")
+            lines.append(
+                f"  #{n['number']} {n['title']}" + (f" ({mark})" if mark else "")
+            )
+            for issue in filter(
+                None, (n.get("closingIssuesReferences") or {}).get("nodes", [])
+            ):
+                where = issue["repository"]["nameWithOwner"]
+                ref = f"{named(repo, where, issue['number'])} {issue['title']}"
+                # A PR merged into another branch than the default, or in a repo that doesn't
+                # close issues that way, leaves the issue it links open.
+                lines.append(
+                    f"    links {ref}, still open"
+                    if issue.get("state") == "OPEN"
+                    else f"    closed {ref}"
+                )
+    return "\n".join(lines)
 
 
 # What a view shows, as views and show compare it with VIEWS.
@@ -2516,6 +2641,17 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="its body, as Markdown text, as for file",
     )
+    ch = commands.add_parser(
+        "changes",
+        parents=[options],
+        help="what changed since the board's latest status update: the PRs merged with the "
+        "issues each closed, the PRs opened, and the issues filed and closed",
+    )
+    ch.add_argument(
+        "--since",
+        help="list from this time, such as 2026-12-10T23:34:59Z, in place of the latest status "
+        "update's",
+    )
     t = commands.add_parser(
         "tick",
         parents=[options, writes],
@@ -2639,7 +2775,7 @@ def main(argv: list[str] | None = None) -> int:
                 "repos: GitHub shows them only to admins, and its maintainers set them"
             )
         # show, milestones and merging with no changes only read.
-        reads = args.command in ("show", "milestones")
+        reads = args.command in ("show", "milestones", "changes")
         if theirs and not reads and not args.not_mine:
             raise Fail(
                 f"{theirs}, so its issues and board follow its own process. Change them only "
@@ -2699,6 +2835,8 @@ def main(argv: list[str] | None = None) -> int:
                 out = close_milestone(repo, args.title)
             elif args.command == "merging":
                 out = merging(repo, [], said)
+            elif args.command == "changes":
+                out = changes(repo, args.project, args.since)
             elif args.command == "views":
                 try:
                     out = "\n".join(views(repo, args.project, said))

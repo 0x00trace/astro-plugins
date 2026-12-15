@@ -30,7 +30,7 @@ GH_READS = {
     "show": {"gh issue view", "gh issue list", "gh pr view", "gh pr list"},
     "start": {"gh issue view"},
     "file": set(),
-    "update": {"gh issue list", "gh pr list", "gh pr view"},
+    "update": {"gh pr view"},
     "init": {"gh repo view"},
 }
 INIT_REPO_VIEW = "gh repo view --json nameWithOwner --jq .nameWithOwner"
@@ -183,6 +183,7 @@ class BoardSkillsTest(unittest.TestCase):
                 "sub",
                 "tick",
                 "update",
+                "changes",
                 "milestones",
                 "milestone",
                 "new-milestone",
@@ -193,7 +194,7 @@ class BoardSkillsTest(unittest.TestCase):
         self.assertEqual(named["init"], {"show", "views", "move", "merging"})
         self.assertEqual(named["start"], {"show", "move"})
         self.assertEqual(named["file"], {"show", "file"})
-        self.assertEqual(named["update"], {"update", "sync"})
+        self.assertEqual(named["update"], {"update", "sync", "changes"})
         for command in set().union(*named.values()):
             code, _ = help_text(board.main, [command, "--help"])
             self.assertEqual(code, 0, command)
@@ -455,26 +456,16 @@ class UpdateTest(unittest.TestCase):
         self.assertIn("`gh pr view 41 --json baseRefName`", flat)
         self.assertIn("close the issue with `gh issue close N`", flat)
 
-    def test_update_lists_every_pr_merged_since_the_latest_update(self):
-        # gh pr list stops at 30 unless given --limit, and GitHub's search at 1000 whatever the
-        # limit, so a busy stretch would drop PRs from the update without a word.
-        listed = [
-            c
-            for c in re.findall(r"`(gh pr list [^`]*)`", self.body)
-            + re.findall(r"^(gh pr list .*)$", self.body, re.MULTILINE)
-            if "merged:>" in c
-        ]
-        self.assertTrue(listed)
-        for command in listed:
-            self.assertIn("--state merged", command)
-            self.assertGreater(int(re.search(r"--limit (\d+)", command)[1]), 30)
-        self.assertRegex(self.body, r"comes back with 1000[^.]*split the range")
-        # merged:A..B takes in A, the time of the update that listed the PRs merged then, so
-        # each range starts after its time.
-        self.assertNotRegex(self.body, r"merged:[^\s`\"]*\.\.")
-        self.assertIn("`merged:>TIME merged:<=MIDDLE` and `merged:>MIDDLE`", self.body)
+    def test_update_lists_what_changed_with_board_py_changes(self):
+        # gh's searches stopped at 1000 and needed splitting by hand, and their JSON broke when gh
+        # printed a hint on stderr. board.py changes pages through every item and reads stdout.
+        self.assertIn(
+            "python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py changes", self.body
+        )
+        self.assertNotRegex(self.body, r"gh (pr|issue) list")
+        self.assertNotIn("split the range", self.body)
         # The next update starts at the time this one is posted, after its list.
-        self.assertRegex(self.body, r"Run the four lists again just before you post")
+        self.assertIn("Run `board.py changes` again just before you post", self.body)
 
     def test_it_says_what_the_first_status_update_covers(self):
         self.assertRegex(
@@ -502,8 +493,8 @@ class UpdateTest(unittest.TestCase):
             "`sync` leaves an open issue whose linked PR merged where it is",
             "running `board.py sync` again after a new merge",
             # Every list is run again before posting, as the next update starts then.
-            "Run the four lists again just before you post",
-            "when a list comes back with 1000, split the range",
+            "Run `board.py changes` again just before you post",
+            "post nothing if `changes` says nothing changed",
             # How it picks the status.
             "`on-track` unless",
             "`at-risk`",
@@ -522,23 +513,19 @@ class UpdateTest(unittest.TestCase):
             body,
         )
         self.assertIn(
-            "When no one asked for the update, post nothing if all four", flat
+            "When no one asked for the update, post nothing if `changes` says nothing changed",
+            flat,
         )
         self.assertIn("When no one gave its status, pick it", flat)
         # The description loads the skill at those times.
         for when in ("after PRs merge", "before you end a stretch of work"):
             self.assertIn(when, fields["description"])
-        # Each list it runs is a gh read the hook approves, from the latest update's time.
-        lists = re.findall(r"^gh .*$", section, re.MULTILINE)
-        self.assertEqual(len(lists), 4)
-        for command in lists:
-            self.assertIn(" ".join(command.split()[:3]), GH_READS["track"], command)
-            at = command.replace("TIME", "2026-12-10T23:34:59Z")
-            self.assertTrue(approve.approves(at, approve.READS), command)
-            self.assertRegex(
-                command, r'--search "(merged|created|closed):>TIME" --limit 1000'
-            )
-        self.assertIn("closingIssuesReferences", lists[0])
+        # What changed comes from board.py changes, which its allowed-tools approve, not gh.
+        self.assertEqual(
+            re.findall(r"^python3 .*$", section, re.MULTILINE),
+            ["python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py changes"],
+        )
+        self.assertFalse(re.findall(r"^gh .*$", section, re.MULTILINE))
 
     def test_update_reads_a_file_the_user_names_and_passes_its_text(self):
         self.assertIn(
