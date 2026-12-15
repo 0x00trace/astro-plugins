@@ -362,6 +362,7 @@ class FakeGh:
         label_race=(),
         cant_label=False,
         labeled=None,
+        open_titles=(),
         created="2026-10-01T00:00:00Z",
         in_milestones=None,
         bodies=None,
@@ -411,6 +412,9 @@ class FakeGh:
         # for each PATCH of a label. deleted: the labels deleted.
         self.labeled = dict(labeled or {})
         self.relabeled, self.described, self.deleted = [], [], []
+        # open_titles: the repo's open issues as the REST API lists them, each as (number, title,
+        # its label names).
+        self.open_titles = list(open_titles)
         self.cant_label = cant_label
         self.made_labels, self.filed = [], []
         # The comments posted, as (repo, number, body).
@@ -556,6 +560,13 @@ class FakeGh:
             label.update(change)
             self.described.append((name, change))
             return json.dumps(label)
+        if args[0] == "api" and any(
+            a.startswith("repos/o/r/issues?state=open") for a in args
+        ):
+            return "".join(
+                json.dumps({"number": n, "title": t, "labels": list(names)}) + "\n"
+                for n, t, names in self.open_titles
+            )
         with_label = next(
             (a for a in args if a.startswith("repos/o/r/issues?labels=")), None
         )
@@ -5410,6 +5421,7 @@ class File(BoardTest):
             out.splitlines(),
             [
                 "Made the label Docs in o/r",
+                "Made the label area/scope in o/r",
                 "Filed #50: https://github.com/o/r/issues/50",
                 "#50 is Todo on Printborn",
                 "#50 is P1 on Printborn",
@@ -5421,7 +5433,7 @@ class File(BoardTest):
                 {
                     "title": "scope: fix it",
                     "body": self.BODY,
-                    "labels": ["fix", "Docs", "bug"],
+                    "labels": ["fix", "Docs", "bug", "area/scope"],
                 }
             ],
         )
@@ -5665,7 +5677,7 @@ class Labels(BoardTest):
                 "To make: docs, test, chore, refactor",
                 "To describe: feat, Fix",
                 "To fold in: bug as fix (#3 and #7), enhancement as feat (on no issue or PR)",
-                "board.py labels --apply makes and describes them.",
+                "board.py labels --apply makes and describes the type labels.",
                 (
                     "board.py labels --merge also moves those issues and PRs onto the type "
                     "label and deletes the stock label."
@@ -5773,6 +5785,71 @@ class Labels(BoardTest):
         )
         self.assertNotIn(
             "Labels to set up", board.show("o/r", None, theirs="o/r is a fork of p/r")
+        )
+
+
+class AreaLabels(BoardTest):
+    def test_area_of_a_title_is_its_scope(self):
+        for title, area in (
+            ("ci: pin ruff", "area/ci"),
+            ("  docs-site: add a switcher", "area/docs-site"),
+            ("plugins/x.y: z", "area/plugins/x.y"),
+            ("Bug: it crashes", None),
+            ("ci:no space", None),
+            ("add a switcher", None),
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(board.area_of(title), area)
+
+    def test_file_gives_an_issue_its_area_label_made_with_its_color(self):
+        fake = self.use(FakeGh())
+        code, _, err = self.run_main("file", "ci: pin ruff", "--body", File.BODY)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.filed[0]["labels"], ["area/ci"])
+        self.assertEqual(
+            fake.labels[-1],
+            {"name": "area/ci", "color": "bfd4f2", "description": "Area: ci"},
+        )
+        # One the repo has, in any case, is used as it is.
+        fake = self.use(FakeGh(labels=TYPED + ("Area/CI",)))
+        self.run_main("file", "ci: pin ruff", "--body", File.BODY, "--label", "fix")
+        self.assertEqual(fake.filed[0]["labels"], ["fix", "Area/CI"])
+        self.assertEqual(fake.made_labels, [])
+
+    def test_labels_lists_open_issues_that_lack_their_area_and_apply_adds_it(self):
+        titles = [
+            (3, "ci: pin ruff", ["fix"]),
+            (4, "ci: gate jobs", []),
+            (5, "github-tracking: x", ["area/github-tracking"]),
+            (6, "no scope", []),
+            (7, "github-tracking: y", ["feat"]),
+        ]
+        fake = self.use(
+            FakeGh(labels=TYPED + ("area/github-tracking",), open_titles=titles)
+        )
+        code, out, err = self.run_main("labels")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "Area labels to add: area/ci to #3 and #4, area/github-tracking to #7",
+                "board.py labels --apply adds the area labels.",
+            ],
+        )
+        self.assertEqual(fake.relabeled, [])
+        code, out, err = self.run_main("labels", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "Made the label area/ci in o/r",
+                "Labeled #3 and #4 area/ci",
+                "Labeled #7 area/github-tracking",
+            ],
+        )
+        self.assertEqual(
+            fake.relabeled,
+            [(3, ["area/ci"]), (4, ["area/ci"]), (7, ["area/github-tracking"])],
         )
 
 

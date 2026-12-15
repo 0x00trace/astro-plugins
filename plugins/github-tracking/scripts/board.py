@@ -546,6 +546,17 @@ TYPE_LABELS = {
 STOCK_LABELS = {"bug": "fix", "enhancement": "feat", "documentation": "docs"}
 # The color GitHub gives a label made with none, as make_label did before it gave type labels theirs.
 DEFAULT_COLOR = "ededed"
+# An area label names the scope an issue's title starts with, as area/ci for "ci: …", so the issue
+# list and the board can filter by it. The scope is in lower case, as the track skill writes it.
+AREA_PREFIX = "area/"
+AREA_COLOR = "bfd4f2"
+SCOPE = re.compile(r"([a-z0-9][a-z0-9._/-]*):\s")
+
+
+def area_of(title: str) -> str | None:
+    """The area label for an issue's title, from the scope it starts with, or None for none."""
+    found = SCOPE.match(title.strip())
+    return AREA_PREFIX + found[1] if found else None
 
 
 def repo_labels(repo: str) -> list[dict]:
@@ -569,6 +580,8 @@ def make_label(repo: str, name: str, said: list[str]) -> None:
     """Make a label the repo lacks: a type label with its color and description, any other with
     GitHub's own default color, as gh label create would."""
     look = TYPE_LABELS.get(name.casefold())
+    if name.casefold().startswith(AREA_PREFIX):
+        look = (AREA_COLOR, f"Area: {name[len(AREA_PREFIX) :]}")
     try:
         gh(
             "api",
@@ -650,6 +663,27 @@ def labeled(repo: str, name: str) -> list[int]:
     return [int(n) for n in out.split()]
 
 
+def areas_missing(repo: str) -> list[tuple[int, str]]:
+    """The repo's open issues whose title starts with a scope and that lack its area label, each as
+    (its number, the label)."""
+    out = gh(
+        "api",
+        f"repos/{repo}/issues?state=open&per_page=100",
+        "--paginate",
+        "--jq",
+        ".[] | select(.pull_request | not) | {number, title, labels: [.labels[].name]}",
+    )
+    missing = []
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        issue = json.loads(line)
+        area = area_of(issue["title"])
+        if area and area.casefold() not in {n.casefold() for n in issue["labels"]}:
+            missing.append((issue["number"], area))
+    return sorted(missing)
+
+
 def numbered(numbers: list[int]) -> str:
     """Issue and PR numbers as #1, #3 and #4."""
     return listed([f"#{n}" for n in numbers])
@@ -662,6 +696,9 @@ def set_up_labels(repo: str, apply: bool, merge: bool, said: list[str]) -> str:
     label and deletes the stock label."""
     plan = plan_labels(repo)
     folds = [(stock, into, labeled(repo, stock)) for stock, into in plan["fold"]]
+    areas = defaultdict(list)
+    for number, area in areas_missing(repo):
+        areas[area].append(number)
     if not (apply or merge):
         lines = []
         if plan["make"]:
@@ -678,10 +715,20 @@ def set_up_labels(repo: str, apply: bool, merge: bool, said: list[str]) -> str:
                     for stock, into, numbers in folds
                 )
             )
+        if areas:
+            lines.append(
+                "Area labels to add: "
+                + ", ".join(f"{area} to {numbered(n)}" for area, n in areas.items())
+            )
         if not lines:
             return f"{repo}'s type labels are set up."
-        if plan["make"] or plan["describe"]:
-            lines.append("board.py labels --apply makes and describes them.")
+        does = (
+            ["makes and describes the type labels"]
+            if plan["make"] or plan["describe"]
+            else []
+        ) + (["adds the area labels"] if areas else [])
+        if does:
+            lines.append(f"board.py labels --apply {' and '.join(does)}.")
         if folds:
             lines.append(
                 "board.py labels --merge also moves those issues and PRs onto the type "
@@ -699,6 +746,15 @@ def set_up_labels(repo: str, apply: bool, merge: bool, said: list[str]) -> str:
             change["color"] = color
         rest(f"repos/{repo}/labels/{urllib.parse.quote(name)}", change, "PATCH")
         said.append(f"Described the label {name} in {repo}")
+    if areas:
+        have = labels_of(repo)
+        for area, numbers in areas.items():
+            if area.casefold() not in have:
+                make_label(repo, area, said)
+            name = have.get(area.casefold(), area)
+            for number in numbers:
+                rest(f"repos/{repo}/issues/{number}/labels", {"labels": [name]}, "POST")
+            said.append(f"Labeled {numbered(numbers)} {name}")
     if merge:
         for stock, into, numbers in folds:
             for number in numbers:
@@ -750,6 +806,9 @@ def file_issue(
     option = status_option(b, status)
     field = priority_for(b, level) if level else None
     into = milestone_for(repo, milestone) if milestone is not None else None
+    area = area_of(title)
+    if area:
+        labels = [*labels, area]
     have = labels_of(repo) if labels else {}
     names = []
     for label in labels:
