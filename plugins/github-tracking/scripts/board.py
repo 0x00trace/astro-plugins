@@ -1406,12 +1406,31 @@ def shown_bodies(ids: list[str]) -> dict[str, str]:
     return bodies
 
 
-# The review threads of a PR, or of the PRs that close an issue, and whether each is resolved.
+# The review threads of a PR, or of the open PRs that close an issue, and whether each is
+# resolved, 100 at a time. An issue that more than 20 open PRs close is far from how a board's
+# issues go, so show reads 20.
 THREADS_OPEN = (
-    "... on PullRequest{state reviewThreads(first:100){nodes{isResolved}}} "
-    "... on Issue{closedByPullRequestsReferences(first:20){nodes{state "
-    "reviewThreads(first:100){nodes{isResolved}}}}}"
+    "... on PullRequest{id state reviewThreads(first:100){pageInfo{hasNextPage endCursor} "
+    "nodes{isResolved}}} "
+    "... on Issue{closedByPullRequestsReferences(first:20){nodes{id state "
+    "reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}"
 )
+MORE_THREADS = """query($id:ID!,$after:String!){node(id:$id){... on PullRequest{
+  reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}"""
+
+
+def unresolved(pr: dict) -> int:
+    """How many of an open PR's review threads, as THREADS_OPEN gives them, aren't resolved,
+    reading the pages after the first. GitHub gives the oldest first, so the newest come after."""
+    page = pr.get("reviewThreads") or {}
+    count = 0
+    while True:
+        count += sum(not t["isResolved"] for t in page.get("nodes", []))
+        if not (page.get("pageInfo") or {}).get("hasNextPage"):
+            return count
+        page = graphql(MORE_THREADS, id=pr["id"], after=page["pageInfo"]["endCursor"])[
+            "node"
+        ]["reviewThreads"]
 
 
 def threads_left(ids: list[str]) -> dict[str, int]:
@@ -1433,10 +1452,7 @@ def threads_left(ids: list[str]) -> dict[str, int]:
             prs = (node.get("closedByPullRequestsReferences") or {}).get("nodes")
             prs = [node] if prs is None else prs
             left[id] = sum(
-                not t["isResolved"]
-                for pr in filter(None, prs)
-                if pr.get("state") == "OPEN"
-                for t in (pr.get("reviewThreads") or {}).get("nodes", [])
+                unresolved(pr) for pr in filter(None, prs) if pr.get("state") == "OPEN"
             )
     return left
 
@@ -1463,12 +1479,13 @@ THREADS = """query($owner:String!,$name:String!,$number:Int!,$after:String){
   repository(owner:$owner,name:$name){pullRequest(number:$number){
   reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
     id isResolved isOutdated path line
-    comments(first:100){nodes{author{login} body viewerDidAuthor}}}}}}}"""
+    comments(first:100){totalCount nodes{author{login} body viewerDidAuthor state}}}}}}}"""
 
 
 def threads(repo: str, ref: str) -> str:
     """A PR's review threads not resolved yet, each with its file and line, its id for reply, and
-    its comments, each by you, when the viewer wrote it, or by its author's login."""
+    its comments, each by you, when the viewer wrote it, or by its author's login. A thread in the
+    viewer's review not submitted yet, which only they see, is marked."""
     owner, name, number = parse(repo, ref)
     shown = named(repo, f"{owner}/{name}", number)
     found, after = [], None
@@ -1496,27 +1513,38 @@ def threads(repo: str, ref: str) -> str:
         marks = " (outdated)" if t["isOutdated"] else ""
         if said and not said[0]["viewerDidAuthor"]:
             marks += f" (started by {author(said[0])})"
+        if said and said[0].get("state") == "PENDING":
+            marks += " (not submitted yet)"
         lines.append(f"{n}. {where}, thread {t['id']}{marks}")
         for c in said:
-            text = (c["body"] or "").splitlines() or [""]
+            text = [one_line(line) for line in (c["body"] or "").splitlines()] or [""]
             lines.append(
                 f"   {'you' if c['viewerDidAuthor'] else author(c)}: {text[0]}"
             )
             lines += [f"     {line}" for line in text[1:]]
+        more = t["comments"]["totalCount"] - len(said)
+        if more > 0:
+            lines.append(
+                f"   …and {more} more comment{'s' if more != 1 else ''}, on the PR's page"
+            )
     return "\n".join(lines)
 
 
 THREAD = """query($t:ID!){node(id:$t){... on PullRequestReviewThread{
   isResolved path line first:comments(first:1){nodes{viewerDidAuthor author{login}}}
-  pullRequest{number repository{nameWithOwner}}}}}"""
+  pullRequest{number repository{nameWithOwner} reviews(first:1,states:PENDING){totalCount}}}}}"""
 
 
 def thread_of(id: str) -> dict:
-    """A review thread by its id, as threads gives it: where it is, whether it's resolved, and who
-    started it."""
+    """A review thread by its id, as threads gives it: where it is, whether it's resolved, who
+    started it, and whether the viewer has a review not submitted yet on its PR."""
     try:
         found = graphql(THREAD, t=id)["node"]
-    except Fail:
+    except Fail as failed:
+        # GitHub's answer for an id it has no node for. Any other error, such as gh's login
+        # running out, says what went wrong itself.
+        if "Could not resolve to a node" not in str(failed):
+            raise
         found = None
     if not found or "pullRequest" not in found:
         raise Fail(f"no review thread {id}: give one that board.py threads lists")
@@ -1536,6 +1564,13 @@ def reply(repo: str, id: str, found: dict, body: str, said: list[str]) -> str:
         )
     where = found["pullRequest"]["repository"]["nameWithOwner"]
     number = found["pullRequest"]["number"]
+    if found["pullRequest"]["reviews"]["totalCount"]:
+        # A review not submitted yet shows only to its author, so it's the user's.
+        raise Fail(
+            f"the user's account has a review on {named(repo, where, number)} not submitted yet: "
+            "GitHub would add the reply to it, where no one else sees it, and the thread would "
+            "still be resolved. Ask the user to submit or discard it on the PR's page, then reply"
+        )
     try:
         made = graphql(
             """mutation($t:ID!,$b:String!){addPullRequestReviewThreadReply(input:{

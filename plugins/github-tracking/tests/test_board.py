@@ -312,7 +312,7 @@ class FakeGh:
         prs=None,
         changes=None,
         threads=None,
-        resolve_error=None,
+        fail_on=None,
     ):
         """priority is the board's Priority field: None for none, its option names for a
         single select, or ("text", name) for a text field with that name."""
@@ -366,8 +366,8 @@ class FakeGh:
         # posted, as (thread id, body). resolved: the threads resolved, by id.
         self.threads = dict(threads or {})
         self.replies, self.resolved = [], []
-        # resolve_error: resolving a thread fails with it, as for someone who can't.
-        self.resolve_error = resolve_error
+        # fail_on: a query with the key in it fails with its value, as gh's error.
+        self.fail_on = dict(fail_on or {})
         # Each board with its own Status field, which updateProjectV2Field changes.
         self.boards = [
             b
@@ -597,6 +597,29 @@ class FakeGh:
         by_thread = {
             t["id"]: (number, t) for number, ts in self.threads.items() for t in ts
         }
+
+        def page_of(resolved, after=0):
+            # A page of a PR's review threads, 100 at a time, as show reads them.
+            return {
+                "nodes": [{"isResolved": r} for r in resolved[after : after + 100]],
+                "pageInfo": {
+                    "hasNextPage": after + 100 < len(resolved),
+                    "endCursor": str(after + 100),
+                },
+            }
+
+        # The PRs on the board and the PRs that close its issues, by id: (state, resolved).
+        board_prs = {}
+        for page in self.pages:
+            for i in page:
+                c = i["content"] or {}
+                if c.get("__typename") == "PullRequest":
+                    board_prs[c.get("id")] = (c["state"], c["_threads"])
+                for k, closing in enumerate(c.get("_pr_threads", [])):
+                    board_prs[f"{c.get('id')}-{k}"] = closing
+        for part, message in self.fail_on.items():
+            if part in query:
+                raise board.Fail(message)
         if "addPullRequestReviewThreadReply" in query:
             self.replies.append((vars["t"], vars["b"]))
             data = {
@@ -608,36 +631,53 @@ class FakeGh:
                 }
             }
         elif "resolveReviewThread" in query:
-            if self.resolve_error:
-                raise board.Fail(self.resolve_error)
             self.resolved.append(vars["t"])
             by_thread[vars["t"]][1]["isResolved"] = True
             data = {"resolveReviewThread": {"thread": {"isResolved": True}}}
         elif "PullRequestReviewThread{" in query:
-            found = by_thread.get(vars["t"])
+            if vars["t"] not in by_thread:
+                raise board.Fail(
+                    f"gh: Could not resolve to a node with the global id of '{vars['t']}'"
+                )
+            number, found = by_thread[vars["t"]]
+            # A review not submitted yet shows only to its author, the viewer.
+            pending = any(
+                c["state"] == "PENDING"
+                for t in self.threads[number]
+                for c in t["comments"]["nodes"]
+            )
             data = {
-                "node": found
-                and {
-                    "isResolved": found[1]["isResolved"],
-                    "first": {"nodes": found[1]["comments"]["nodes"][:1]},
-                    "path": found[1]["path"],
-                    "line": found[1]["line"],
+                "node": {
+                    "isResolved": found["isResolved"],
+                    "first": {"nodes": found["comments"]["nodes"][:1]},
+                    "path": found["path"],
+                    "line": found["line"],
                     "pullRequest": {
-                        "number": found[0],
+                        "number": number,
                         "repository": {"nameWithOwner": "o/r"},
+                        "reviews": {"totalCount": int(pending)},
                     },
                 }
             }
         elif "reviewThreads(" in query and "pullRequest(number:" in query:
             ts = self.threads.get(int(vars["number"]))
             at = int(vars.get("after") or 0)
+
+            def first_comments(t):
+                # GitHub gives the first 100 of a thread's comments, and how many it has.
+                nodes = t["comments"]["nodes"]
+                return {
+                    **t,
+                    "comments": {"totalCount": len(nodes), "nodes": nodes[:100]},
+                }
+
             data = {
                 "repository": {
                     "pullRequest": None
                     if ts is None
                     else {
                         "reviewThreads": {
-                            "nodes": ts[at : at + 100],
+                            "nodes": [first_comments(t) for t in ts[at : at + 100]],
                             "pageInfo": {
                                 "hasNextPage": at + 100 < len(ts),
                                 "endCursor": str(at + 100),
@@ -646,28 +686,36 @@ class FakeGh:
                     }
                 }
             }
+        elif "reviewThreads(" in query and "node(id:$id)" in query:
+            # The next page of one PR's review threads, after show's first.
+            _, resolved = board_prs[vars["id"]]
+            data = {"node": {"reviewThreads": page_of(resolved, int(vars["after"]))}}
         elif "reviewThreads(" in query:
+            asked = re.findall(r'(i\d+):node\(id:"([^"]+)"\)', query)
             contents = {
                 (i["content"] or {}).get("id"): i["content"] or {}
                 for page in self.pages
                 for i in page
             }
-            asked = re.findall(r'(i\d+):node\(id:"([^"]+)"\)', query)
-
-            def threads_of(resolved):
-                return {"nodes": [{"isResolved": r} for r in resolved]}
-
             data = {}
             for alias, id in asked:
                 c = contents.get(id, {})
                 data[alias] = (
-                    {"state": c["state"], "reviewThreads": threads_of(c["_threads"])}
+                    {
+                        "id": id,
+                        "state": c["state"],
+                        "reviewThreads": page_of(c["_threads"]),
+                    }
                     if c.get("__typename") == "PullRequest"
                     else {
                         "closedByPullRequestsReferences": {
                             "nodes": [
-                                {"state": s, "reviewThreads": threads_of(r)}
-                                for s, r in c.get("_pr_threads", [])
+                                {
+                                    "id": f"{id}-{k}",
+                                    "state": s,
+                                    "reviewThreads": page_of(r),
+                                }
+                                for k, (s, r) in enumerate(c.get("_pr_threads", []))
                             ]
                         }
                     }
@@ -2327,6 +2375,33 @@ class Show(BoardTest):
         for query in queries:
             self.assertLessEqual(rate_cost(query), 20)
 
+    def test_counts_threads_past_the_first_hundred(self):
+        # GitHub gives 100 threads at a time, the oldest first, so the newest come after.
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item(
+                            "In Review",
+                            41,
+                            "pr",
+                            kind="PullRequest",
+                            threads=[True] * 100 + [False] * 30,
+                        ),
+                        item(
+                            "In Review",
+                            12,
+                            "issue",
+                            pr_threads=[("OPEN", [True] * 250 + [False] * 5)],
+                        ),
+                    ]
+                ]
+            )
+        )
+        lines = board.show("o/r", None).splitlines()
+        self.assertIn("  #41 pr (30 unresolved review threads)", lines)
+        self.assertIn("  #12 issue (5 unresolved review threads)", lines)
+
     def test_counts_the_unresolved_review_threads_after_an_item_in_review(self):
         # The user checks a PR by leaving comments on its lines, and Claude answers each and
         # resolves its thread, so show says how many aren't resolved on a PR in review, or on the
@@ -3868,8 +3943,11 @@ def rate_cost(query):
     return max(1, round(requests / 100))
 
 
-def thread(id, path="a.py", line=12, comments=(), resolved=False, outdated=False):
-    """A PR's review thread as GitHub gives it. comments: (login, body, by the viewer)."""
+def thread(
+    id, path="a.py", line=12, comments=(), resolved=False, outdated=False, pending=False
+):
+    """A PR's review thread as GitHub gives it. comments: (login, body, by the viewer). pending: in
+    a review the viewer hasn't submitted yet."""
     return {
         "id": id,
         "isResolved": resolved,
@@ -3877,10 +3955,16 @@ def thread(id, path="a.py", line=12, comments=(), resolved=False, outdated=False
         "path": path,
         "line": line,
         "comments": {
+            "totalCount": len(comments),
             "nodes": [
-                {"author": {"login": who}, "body": body, "viewerDidAuthor": mine}
+                {
+                    "author": {"login": who},
+                    "body": body,
+                    "viewerDidAuthor": mine,
+                    "state": "PENDING" if pending else "SUBMITTED",
+                }
                 for who, body, mine in comments
-            ]
+            ],
         },
     }
 
@@ -3964,6 +4048,38 @@ class Threads(BoardTest):
             (code, out), (0, "#9 has no unresolved review threads.\n"), err
         )
 
+    def test_marks_a_thread_in_a_review_not_submitted_yet(self):
+        # The user's own review in progress, which only they see.
+        self.use(
+            FakeGh(
+                threads={
+                    9: [thread("PRRT_1", comments=[("o", "Hm.", True)], pending=True)]
+                }
+            )
+        )
+        code, out, _ = self.run_main("threads", "9")
+        self.assertEqual(code, 0)
+        self.assertIn("1. a.py:12, thread PRRT_1 (not submitted yet)", out)
+
+    def test_says_how_many_comments_it_leaves_out(self):
+        many = [("o", f"c{n}", True) for n in range(120)]
+        self.use(FakeGh(threads={9: [thread("PRRT_1", comments=many)]}))
+        code, out, _ = self.run_main("threads", "9")
+        self.assertEqual(code, 0)
+        self.assertIn("   you: c99\n   …and 20 more comments, on the PR's page\n", out)
+
+    def test_a_comment_can_t_send_a_terminal_control_code(self):
+        self.use(
+            FakeGh(
+                threads={
+                    9: [thread("PRRT_1", comments=[("bob", "ok\x1b[2K\x9bx", False)])]
+                }
+            )
+        )
+        _, out, _ = self.run_main("threads", "9")
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("\x9b", out)
+
     def test_a_path_with_a_line_break_can_t_fake_a_line(self):
         # A file name can hold a line break, or a character that readers such as Python's
         # splitlines take as one, which would print a line that looks like one of threads' own.
@@ -4030,6 +4146,31 @@ class Reply(BoardTest):
                 self.assertIn(said, err)
                 self.assertEqual((fake.replies, fake.resolved), ([], []))
 
+    def test_says_what_went_wrong_when_it_can_t_look_the_thread_up(self):
+        fake = self.use(
+            FakeGh(
+                threads=self.threads,
+                fail_on={"PullRequestReviewThread{": "gh: Bad credentials (HTTP 401)"},
+            )
+        )
+        code, _, err = self.run_main("reply", "PRRT_1", "--body", "b")
+        self.assertEqual(code, 1)
+        self.assertIn("Bad credentials", err)
+        self.assertNotIn("no review thread", err)
+        self.assertEqual(fake.replies, [])
+
+    def test_refuses_while_the_user_has_a_review_not_submitted(self):
+        # GitHub would add the reply to that review, where no one sees it, and the thread would
+        # still be resolved.
+        self.threads[9].append(
+            thread("PRRT_2", comments=[("o", "Also.", True)], pending=True)
+        )
+        fake = self.use(FakeGh(threads=self.threads))
+        code, _, err = self.run_main("reply", "PRRT_1", "--body", "Done in 1a2b3c4.")
+        self.assertEqual(code, 1)
+        self.assertIn("a review on #9 not submitted yet", err)
+        self.assertEqual((fake.replies, fake.resolved), ([], []))
+
     def test_refuses_a_thread_someone_else_started(self):
         # Their review point is theirs to resolve, and the skill acts only on the user's own.
         fake = self.use(
@@ -4043,7 +4184,10 @@ class Reply(BoardTest):
     def test_when_resolving_fails_it_says_the_reply_is_posted(self):
         # Run again, reply would post the same reply twice.
         fake = self.use(
-            FakeGh(threads=self.threads, resolve_error="gh: Forbidden (HTTP 403)")
+            FakeGh(
+                threads=self.threads,
+                fail_on={"resolveReviewThread": "gh: Forbidden (HTTP 403)"},
+            )
         )
         code, out, err = self.run_main("reply", "PRRT_1", "--body", "Done in 1a2b3c4.")
         self.assertEqual(code, 1)
