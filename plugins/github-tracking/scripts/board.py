@@ -530,18 +530,54 @@ def priority(
     return said
 
 
+# The labels that give an issue's commit type, each with the color and description it's made with.
+# The colors are those of GitHub's stock labels each takes the place of, so a repo looks the same
+# after its stock labels are folded in.
+TYPE_LABELS = {
+    "feat": ("a2eeef", "New capability for the user"),
+    "fix": ("d73a4a", "Something that was wrong, made right"),
+    "docs": ("0075ca", "Documentation only"),
+    "test": ("7057ff", "Tests only"),
+    "chore": ("cfd3d7", "Upkeep, such as releases, tooling and cleanup"),
+    "refactor": ("c5def5", "Code changed without changing what it does"),
+}
+# GitHub's stock labels that mean what a type label means, and the type label each folds into.
+STOCK_LABELS = {"bug": "fix", "enhancement": "feat", "documentation": "docs"}
+# The color GitHub gives a label made with none, as make_label did before it gave type labels theirs.
+DEFAULT_COLOR = "ededed"
+
+
+def repo_labels(repo: str) -> list[dict]:
+    """The repo's labels, each with its name, color and description."""
+    out = gh(
+        "api",
+        f"repos/{repo}/labels?per_page=100",
+        "--paginate",
+        "--jq",
+        ".[] | {name, color, description}",
+    )
+    return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+
 def labels_of(repo: str) -> dict[str, str]:
     """The repo's labels, by their names in lower case. GitHub matches a label's name in any case."""
-    names = gh(
-        "api", f"repos/{repo}/labels?per_page=100", "--paginate", "--jq", ".[].name"
-    )
-    return {n.casefold(): n for n in names.splitlines() if n}
+    return {label["name"].casefold(): label["name"] for label in repo_labels(repo)}
 
 
 def make_label(repo: str, name: str, said: list[str]) -> None:
-    """Make a label the repo lacks, as gh label create would, with GitHub's own default color."""
+    """Make a label the repo lacks: a type label with its color and description, any other with
+    GitHub's own default color, as gh label create would."""
+    look = TYPE_LABELS.get(name.casefold())
     try:
-        gh("api", f"repos/{repo}/labels", "-X", "POST", "-f", f"name={name}")
+        gh(
+            "api",
+            f"repos/{repo}/labels",
+            "-X",
+            "POST",
+            "-f",
+            f"name={name}",
+            *(("-f", f"color={look[0]}", "-f", f"description={look[1]}") if look else ()),
+        )
         said.append(f"Made the label {name} in {repo}")
     except Fail as failed:
         # Another run may have made it meanwhile, or a retried call made it before the retry
@@ -553,6 +589,115 @@ def make_label(repo: str, name: str, said: list[str]) -> None:
         if not there:
             raise
         said.append(f"{repo} has the label {name} now")
+
+
+def plan_labels(repo: str) -> dict:
+    """What labels would change: the type labels the repo lacks, those it has with no description,
+    and the stock labels it has that fold into a type label, as (stock name, type label)."""
+    have = {label["name"].casefold(): label for label in repo_labels(repo)}
+    return {
+        "make": [name for name in TYPE_LABELS if name not in have],
+        "describe": [
+            have[name]["name"]
+            for name in TYPE_LABELS
+            if name in have and not (have[name].get("description") or "").strip()
+        ],
+        "fold": [
+            (have[stock]["name"], into)
+            for stock, into in STOCK_LABELS.items()
+            if stock in have
+        ],
+    }
+
+
+def labels_said(plan: dict) -> str:
+    """A plan_labels plan in one line, for show."""
+    parts = []
+    if plan["make"]:
+        parts.append("make " + ", ".join(plan["make"]))
+    if plan["describe"]:
+        parts.append("describe " + ", ".join(plan["describe"]))
+    if plan["fold"]:
+        parts.append(
+            "fold in " + ", ".join(f"{stock} as {into}" for stock, into in plan["fold"])
+        )
+    return "; ".join(parts)
+
+
+def labeled(repo: str, name: str) -> list[int]:
+    """The numbers of the repo's issues and PRs, open and closed, with the label."""
+    out = gh(
+        "api",
+        f"repos/{repo}/issues?labels={urllib.parse.quote(name)}&state=all&per_page=100",
+        "--paginate",
+        "--jq",
+        ".[].number",
+    )
+    return [int(n) for n in out.split()]
+
+
+def numbered(numbers: list[int]) -> str:
+    """Issue and PR numbers as #1, #3 and #4."""
+    return listed([f"#{n}" for n in numbers])
+
+
+def set_up_labels(repo: str, apply: bool, merge: bool, said: list[str]) -> str:
+    """Set up the repo's type labels. With neither apply nor merge, say what would change and
+    change nothing. apply makes the type labels the repo lacks and describes those with no
+    description. merge does that too, then moves each issue and PR off a stock label onto its type
+    label and deletes the stock label."""
+    plan = plan_labels(repo)
+    folds = [(stock, into, labeled(repo, stock)) for stock, into in plan["fold"]]
+    if not (apply or merge):
+        lines = []
+        if plan["make"]:
+            lines.append("To make: " + ", ".join(plan["make"]))
+        if plan["describe"]:
+            lines.append("To describe: " + ", ".join(plan["describe"]))
+        if folds:
+            lines.append(
+                "To fold in: "
+                + ", ".join(
+                    f"{stock} as {into} ("
+                    + (numbered(numbers) if numbers else "on no issue or PR")
+                    + ")"
+                    for stock, into, numbers in folds
+                )
+            )
+        if not lines:
+            return f"{repo}'s type labels are set up."
+        if plan["make"] or plan["describe"]:
+            lines.append("board.py labels --apply makes and describes them.")
+        if folds:
+            lines.append(
+                "board.py labels --merge also moves those issues and PRs onto the type "
+                "label and deletes the stock label."
+            )
+        return "\n".join(lines)
+    for name in plan["make"]:
+        make_label(repo, name, said)
+    for name in plan["describe"]:
+        color, description = TYPE_LABELS[name.casefold()]
+        current = next(
+            label for label in repo_labels(repo) if label["name"] == name
+        )
+        change = {"description": description}
+        # A color the user chose stays; GitHub's default, as make_label gave before, doesn't.
+        if (current.get("color") or "").casefold() == DEFAULT_COLOR:
+            change["color"] = color
+        rest(f"repos/{repo}/labels/{urllib.parse.quote(name)}", change, "PATCH")
+        said.append(f"Described the label {name} in {repo}")
+    if merge:
+        for stock, into, numbers in folds:
+            for number in numbers:
+                rest(f"repos/{repo}/issues/{number}/labels", {"labels": [into]}, "POST")
+            if numbers:
+                said.append(f"Labeled {numbered(numbers)} {into}, as they were {stock}")
+            gh("api", "-X", "DELETE", f"repos/{repo}/labels/{urllib.parse.quote(stock)}")
+            said.append(f"Deleted the label {stock} from {repo}")
+    if not said:
+        return f"{repo}'s type labels are set up."
+    return "\n".join(said)
 
 
 def file_issue(
@@ -2098,6 +2243,11 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
     lacking = missing_statuses(b)
     if lacking and not theirs:
         lines.append("Statuses missing: " + ", ".join(lacking))
+    # The labels are the repo's to choose too, so only the user's own are out of step.
+    if not theirs:
+        setup = labels_said(plan_labels(repo))
+        if setup:
+            lines.append("Labels to set up: " + setup)
     lines.append(
         "Open milestones: "
         + (
@@ -3603,6 +3753,23 @@ def main(argv: list[str] | None = None) -> int:
         help="give the board a Priority field, Waiting on you and In Review statuses, and views "
         "of its open work, milestones and recently done issues",
     )
+    lb = commands.add_parser(
+        "labels",
+        parents=[options, writes],
+        help="say which type labels the repo lacks or has with no description, and which of "
+        "GitHub's stock labels fold into one",
+    )
+    lb.add_argument(
+        "--apply",
+        action="store_true",
+        help="make the type labels the repo lacks, and describe those with no description",
+    )
+    lb.add_argument(
+        "--merge",
+        action="store_true",
+        help="--apply, then move each issue and PR off bug, enhancement and documentation onto "
+        "fix, feat and docs, and delete those labels",
+    )
     args = parser.parse_args(argv)
     for name in ("body", "description"):
         text = getattr(args, name, "")
@@ -3686,7 +3853,9 @@ def main(argv: list[str] | None = None) -> int:
                 "repos: GitHub shows them only to admins, and its maintainers set them"
             )
         # show, milestones and merging with no changes only read.
-        reads = args.command in ("show", "milestones", "changes", "threads")
+        reads = args.command in ("show", "milestones", "changes", "threads") or (
+            args.command == "labels" and not (args.apply or args.merge)
+        )
         if theirs and not reads and not args.not_mine:
             raise Fail(
                 f"{theirs}, so its issues and board follow its own process. Change them only "
@@ -3770,6 +3939,8 @@ def main(argv: list[str] | None = None) -> int:
                 out = merging(repo, [], said)
             elif args.command == "changes":
                 out = changes(repo, args.project, args.since)
+            elif args.command == "labels":
+                out = set_up_labels(repo, args.apply, args.merge, said)
             elif args.command == "views":
                 try:
                     out = "\n".join(views(repo, args.project, said))
