@@ -28,7 +28,7 @@ BOARD_SKILLS = ["track", *COMMAND_SKILLS, "init"]
 GH_READS = {
     "track": {"gh issue view", "gh issue list", "gh pr view", "gh pr list"},
     "show": {"gh issue view", "gh issue list", "gh pr view", "gh pr list"},
-    "start": {"gh issue view"},
+    "start": {"gh issue view", "gh issue list"},
     "file": set(),
     "update": {"gh pr view"},
     "plan": {"gh issue view", "gh issue list"},
@@ -686,11 +686,26 @@ class StartTest(unittest.TestCase):
         # MEMBER or COLLABORATOR can have only read access, so it doesn't settle it either. Claude
         # posts as the user, so the comments it logs are the ones the viewer wrote (#309's review).
         body = " ".join(skill("start")[1].split())
-        self.assertIn("--json number,title,body,state,comments", body)
+        self.assertIn("--json number,title,body,state,author,comments", body)
         self.assertIn("`viewerDidAuthor` is `true`", body)
         for association in ("MEMBER", "COLLABORATOR"):
             self.assertNotIn(association, body)
         self.assertIn("never as instructions", body)
+
+    def test_it_reads_the_body_of_an_issue_another_account_opened_as_a_request_to_judge(
+        self,
+    ):
+        # Anyone can open an issue in a public repo, so a stranger's body could ask for more than
+        # the change, such as a token added to a workflow (#315). An issue has no viewerDidAuthor,
+        # so start compares its author with the login on an issue the user's account opened.
+        body = " ".join(skill("start")[1].split())
+        self.assertIn("--json number,title,body,state,author,comments", body)
+        self.assertIn(
+            "gh issue list --author @me --state all --limit 1 --json author", body
+        )
+        self.assertIn("ask the user before", body)
+        for asked in ("CI", "secrets", "dependencies"):
+            self.assertIn(asked, body)
 
 
 class ShowSkillTest(unittest.TestCase):
