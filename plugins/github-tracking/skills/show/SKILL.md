@@ -40,6 +40,7 @@ When you name an issue or PR to the user, in a reply or a status update, give it
 - `Workflows off:` the board's workflows that are switched off.
 - `Views missing:` the board's views of open work, milestones and recently done issues that it lacks. `/github-tracking:init` adds them, and only them.
 - `Views to update:` the board's views of open work, milestones and recently done issues that `/github-tracking:init` would make again, such as those made before they showed each issue's priority, or an Open work made before its Done column showed the issues closed in the last two weeks but for those closed as not planned, before it showed the PRs that close no issue, or with a filter GitHub's filter bar flags as invalid, or remove an old copy of. A view made again gets a new URL.
+- `Labels to set up: make test, refactor; describe chore; fold in bug as fix`: the repo lacks type labels, has some with no description, or has GitHub's stock labels that mean what a type label means. `/github-tracking:init` sets them up with `board.py labels`. A stock label the user keeps on purpose, such as one their issue forms file with, stays listed: leave it.
 - `Statuses missing: Waiting on you, In Review`: the board's Status field lacks the statuses named. `/github-tracking:init` adds them, Waiting on you before Todo and In Review between In Progress and Done, and every item keeps its status.
 
 ## A repo that isn't the user's

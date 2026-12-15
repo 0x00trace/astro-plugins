@@ -223,9 +223,10 @@ class BoardSkillsTest(unittest.TestCase):
                 "new-milestone",
                 "close-milestone",
                 "merging",
+                "labels",
             },
         )
-        self.assertEqual(named["init"], {"show", "views", "move", "merging"})
+        self.assertEqual(named["init"], {"show", "views", "labels", "move", "merging"})
         self.assertEqual(named["start"], {"show", "move"})
         self.assertEqual(named["file"], {"show", "file"})
         self.assertEqual(named["update"], {"update", "sync", "changes"})

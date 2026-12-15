@@ -321,6 +321,13 @@ def html_of(body):
     return "\n".join(out)
 
 
+# The type labels as board.py labels makes them.
+TYPED = tuple(
+    {"name": name, "color": color, "description": description}
+    for name, (color, description) in board.TYPE_LABELS.items()
+)
+
+
 class FakeGh:
     """Answers gh's calls the way GitHub would for one repo, o/r, and records them."""
 
@@ -347,9 +354,10 @@ class FakeGh:
         lost=(),
         gateway_error=GATEWAY,
         issues=None,
-        labels=("bug", "feat", "fix"),
+        labels=None,
         label_race=(),
         cant_label=False,
+        labeled=None,
         created="2026-10-01T00:00:00Z",
         in_milestones=None,
         bodies=None,
@@ -385,8 +393,20 @@ class FakeGh:
         # label_race: labels another run makes just before this one tries to. cant_label: GitHub
         # leaves the labels off an issue filed, as for someone who can't label the repo's issues.
         self.issues = issues or [[]]
-        self.labels = list(labels)
+        # A label given by its name alone has GitHub's default color and no description.
+        # By default, the type labels as board.py labels makes them, so show has none to set up.
+        self.labels = [
+            dict(label)
+            if isinstance(label, dict)
+            else {"name": label, "color": "ededed", "description": None}
+            for label in (TYPED if labels is None else labels)
+        ]
         self.label_race = set(label_race)
+        # labeled: the numbers of the issues and PRs with each label, by its name. relabeled:
+        # (number, labels) for each POST of labels onto an issue or PR. described: (name, change)
+        # for each PATCH of a label. deleted: the labels deleted.
+        self.labeled = dict(labeled or {})
+        self.relabeled, self.described, self.deleted = [], [], []
         self.cant_label = cant_label
         self.made_labels, self.filed = [], []
         # The comments posted, as (repo, number, body).
@@ -510,6 +530,34 @@ class FakeGh:
                     f"#issuecomment-{len(self.comments)}"
                 }
             )
+        onto = next(
+            (a for a in args if re.fullmatch(r"repos/o/r/issues/\d+/labels", a)), None
+        )
+        if args[0] == "api" and onto and "POST" in args:
+            self.relabeled.append(
+                (int(onto.split("/")[4]), json.loads(input)["labels"])
+            )
+            return "[]"
+        named = next(
+            (a for a in args if re.fullmatch(r"repos/o/r/labels/[^/?]+", a)), None
+        )
+        if args[0] == "api" and named:
+            name = urllib.parse.unquote(named.rsplit("/", 1)[1])
+            label = next(n for n in self.labels if n["name"] == name)
+            if "DELETE" in args:
+                self.labels.remove(label)
+                self.deleted.append(name)
+                return ""
+            change = json.loads(input)
+            label.update(change)
+            self.described.append((name, change))
+            return json.dumps(label)
+        with_label = next(
+            (a for a in args if a.startswith("repos/o/r/issues?labels=")), None
+        )
+        if args[0] == "api" and with_label:
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(with_label).query)
+            return "".join(f"{n}\n" for n in self.labeled.get(query["labels"][0], []))
         issue = next(
             (a for a in args[1:4] if re.fullmatch(r"repos/[^/]+/[^/]+/issues/\d+", a)),
             None,
@@ -539,14 +587,27 @@ class FakeGh:
             )
         if args[0] == "api" and "/labels" in args[1]:
             if "POST" not in args:
-                return "".join(f"{n}\n" for n in self.labels)
-            name = next(a for a in args if a.startswith("name="))[len("name=") :]
+                return "".join(f"{json.dumps(n)}\n" for n in self.labels)
+            fields = dict(
+                a.split("=", 1)
+                for a in args
+                if a.startswith(("name=", "color=", "description="))
+            )
+            name = fields["name"]
             if name in self.label_race:
-                self.labels.append(name)
+                self.labels.append(
+                    {"name": name, "color": "ededed", "description": None}
+                )
             # GitHub matches a label's name in any case, and refuses one the repo has.
-            if name.casefold() in {n.casefold() for n in self.labels}:
+            if name.casefold() in {n["name"].casefold() for n in self.labels}:
                 raise board.Fail("gh: Validation Failed (HTTP 422)")
-            self.labels.append(name)
+            self.labels.append(
+                {
+                    "name": name,
+                    "color": fields.get("color", "ededed"),
+                    "description": fields.get("description"),
+                }
+            )
             self.made_labels.append(name)
             self.after_change("POST labels")
             return json.dumps({"name": name})
@@ -5322,7 +5383,7 @@ class File(BoardTest):
         )
 
     def test_files_it_with_its_labels_and_puts_it_on_the_board_with_a_priority(self):
-        fake = self.use(FakeGh(priority=PRIORITIES))
+        fake = self.use(FakeGh(priority=PRIORITIES, labels=("bug", "feat", "fix")))
         code, out, err = self.run_main(
             "file",
             " scope: fix it ",
@@ -5553,6 +5614,156 @@ class File(BoardTest):
         self.assertIn(
             "GitHub left off #50's labels fix, as you can't label issues in o/r",
             out.splitlines(),
+        )
+
+
+class Labels(BoardTest):
+    # A repo as GitHub makes it: its stock labels, and some type labels made before they had a
+    # color and description, one of them given a color by hand.
+    STOCK = (
+        "bug",
+        "enhancement",
+        "question",
+        "feat",
+        {"name": "Fix", "color": "ff0000", "description": ""},
+    )
+
+    def test_file_makes_a_type_label_with_its_color_and_description(self):
+        fake = self.use(FakeGh(labels=("bug",)))
+        code, _, err = self.run_main(
+            "file", "t", "--body", File.BODY, "--label", "Docs,new"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            fake.labels[1:],
+            [
+                {
+                    "name": "Docs",
+                    "color": "0075ca",
+                    "description": "Documentation only",
+                },
+                {"name": "new", "color": "ededed", "description": None},
+            ],
+        )
+
+    def test_says_what_it_would_change_and_changes_nothing(self):
+        fake = self.use(FakeGh(labels=self.STOCK, labeled={"bug": [3, 7]}))
+        code, out, err = self.run_main("labels")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "To make: docs, test, chore, refactor",
+                "To describe: feat, Fix",
+                "To fold in: bug as fix (#3 and #7), enhancement as feat (on no issue or PR)",
+                "board.py labels --apply makes and describes them.",
+                (
+                    "board.py labels --merge also moves those issues and PRs onto the type "
+                    "label and deletes the stock label."
+                ),
+            ],
+        )
+        self.assertEqual(
+            (fake.made_labels, fake.described, fake.relabeled, fake.deleted),
+            ([], [], [], []),
+        )
+
+    def test_says_when_they_re_set_up(self):
+        self.use(FakeGh(labels=TYPED + ("question",)))
+        self.assertEqual(self.run_main("labels")[1], "o/r's type labels are set up.\n")
+        self.assertEqual(
+            self.run_main("labels", "--merge")[1], "o/r's type labels are set up.\n"
+        )
+
+    def test_apply_makes_and_describes_them_and_keeps_the_stock_labels(self):
+        fake = self.use(FakeGh(labels=self.STOCK, labeled={"bug": [3]}))
+        code, out, err = self.run_main("labels", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "Made the label docs in o/r",
+                "Made the label test in o/r",
+                "Made the label chore in o/r",
+                "Made the label refactor in o/r",
+                "Described the label feat in o/r",
+                "Described the label Fix in o/r",
+            ],
+        )
+        # GitHub's default color gives way to the type label's; a color chosen by hand stays.
+        self.assertEqual(
+            fake.described,
+            [
+                (
+                    "feat",
+                    {"description": "New capability for the user", "color": "a2eeef"},
+                ),
+                ("Fix", {"description": "Something that was wrong, made right"}),
+            ],
+        )
+        self.assertEqual((fake.relabeled, fake.deleted), ([], []))
+
+    def test_merge_moves_issues_off_the_stock_labels_and_deletes_them(self):
+        fake = self.use(
+            FakeGh(labels=self.STOCK, labeled={"bug": [3, 7], "enhancement": []})
+        )
+        code, out, err = self.run_main("labels", "--merge")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out.splitlines()[-3:],
+            [
+                "Labeled #3 and #7 fix, as they were bug",
+                "Deleted the label bug from o/r",
+                "Deleted the label enhancement from o/r",
+            ],
+        )
+        self.assertEqual(fake.relabeled, [(3, ["fix"]), (7, ["fix"])])
+        self.assertEqual(fake.deleted, ["bug", "enhancement"])
+        self.assertEqual(
+            [n["name"] for n in fake.labels],
+            ["question", "feat", "Fix", "docs", "test", "chore", "refactor"],
+        )
+
+    def test_merge_makes_the_type_label_before_it_moves_issues_onto_it(self):
+        fake = self.use(
+            FakeGh(labels=("documentation",), labeled={"documentation": [4]})
+        )
+        code, _, err = self.run_main("labels", "--merge")
+        self.assertEqual(code, 0, err)
+        self.assertIn("docs", fake.made_labels)
+        self.assertEqual(fake.relabeled, [(4, ["docs"])])
+        self.assertEqual(fake.deleted, ["documentation"])
+
+    def test_in_a_repo_that_isn_t_yours_it_reads_but_changes_only_with_not_mine(self):
+        fake = self.use(FakeGh(labels=self.STOCK, permission="WRITE"))
+        self.assertEqual(self.run_main("labels")[0], 0)
+        for flag in ("--apply", "--merge"):
+            with self.subTest(flag=flag):
+                code, _, err = self.run_main("labels", flag)
+                self.assertEqual(code, 1)
+                self.assertIn("add --not-mine", err)
+        self.assertEqual((fake.made_labels, fake.deleted), ([], []))
+        self.assertEqual(self.run_main("labels", "--apply", "--not-mine")[0], 0)
+        self.assertEqual(len(fake.made_labels), 4)
+
+    def test_show_leaves_the_labels_out_when_github_won_t_list_them(self):
+        self.use(FakeGh(labels=self.STOCK))
+        with mock.patch.object(
+            board, "repo_labels", side_effect=board.Fail("gh: HTTP 502")
+        ):
+            out = board.show("o/r", None)
+        self.assertNotIn("Labels to set up", out)
+        self.assertIn("Open milestones: none", out.splitlines())
+
+    def test_show_lists_the_labels_to_set_up_in_your_own_repos(self):
+        self.use(FakeGh(labels=self.STOCK))
+        self.assertIn(
+            "Labels to set up: make docs, test, chore, refactor; describe feat, Fix; "
+            "fold in bug as fix, enhancement as feat",
+            board.show("o/r", None).splitlines(),
+        )
+        self.assertNotIn(
+            "Labels to set up", board.show("o/r", None, theirs="o/r is a fork of p/r")
         )
 
 
