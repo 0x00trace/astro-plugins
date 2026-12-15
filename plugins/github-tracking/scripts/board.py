@@ -46,8 +46,8 @@ API_VERSION = "2026-03-10"
 IN_REVIEW = ("In Review", "BLUE", "Its pull request is open and waiting for review")
 # The views `views` gives a board. Milestones and Recently done show issues only, as an issue's PR
 # shows in its Linked pull requests. Open work shows the board's PRs too, which sync puts on it
-# only when they close no issue, so each PR waiting for review shows at In Review once: in its
-# issue's row, or as its own item. GitHub's filter can't tell which PRs close an issue, so a PR put
+# only when they close no open issue on it, so each PR waiting for review shows at In Review once:
+# in its issue's row, or as its own item. GitHub's filter can't tell which PRs close an issue, so a PR put
 # on the board otherwise, such as by its Auto-add workflow, shows too. Open work and Milestones
 # show each issue's priority and list P0 first. The API
 # can neither show nor sort by Created, Updated or Closed, so the done views keep to the last two
@@ -1728,16 +1728,16 @@ def mislinked(repo: str, pr: dict) -> dict[str, str]:
 
 def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[str]:
     """Move each item whose status GitHub's own state settles: a closed issue or a merged or
-    closed PR to Done, an open issue that an open PR closes to In Review, an open PR of the repo's
-    that closes no issue to In Review while it waits for review and back to In Progress once it's
-    a draft again, and the repo's open issues and such PRs off the board onto it. Every move is
-    found before any is made. Then name what needs a decision, and the PRs whose descriptions link
-    an issue by mistake.
+    closed PR to Done, an open issue that an open PR closes to In Review, the repo's open issues
+    off the board onto it, and the repo's open PRs that wait for review and close no open issue
+    on it onto it at In Review. Every move is found before any is made. Then name what needs a
+    decision, and the PRs whose descriptions link an issue by mistake.
 
-    A PR that closes an open issue shows in the issue's row, so it goes on the board only by hand.
-    GitHub links an issue to a PR only when the PR merges into the default branch, so for a PR
-    into another branch, such as one stacked on another PR's branch, the issues it closes are
-    those its description names on lines that start with a closing word."""
+    A PR that closes an open issue on the board shows in the issue's row, so sync leaves it off
+    the board. An open PR on the board is where the user put it. GitHub links an issue to a PR
+    only when the PR merges into the default branch, so for a PR into another branch, such as one
+    stacked on another PR's branch, the issues it closes are those its description names on lines
+    that start with a closing word."""
     said = [] if said is None else said
     b = board(repo, project)
     options = b["field"]["options"]
@@ -1753,28 +1753,31 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
             break
         after = page["pageInfo"]["endCursor"]
     off = issues_off_board(repo, b["id"])
-    # The open issues on the board or off it by repo and number, for the issues a PR into another
-    # branch names.
+    # The open issues on the board, and the repo's off it, which sync puts on it, by repo and
+    # number.
     known = {(repo.casefold(), i["number"]): i["id"] for i in off}
     for item in items:
         c = (item or {}).get("content") or {}
         if c.get("__typename") == "Issue" and c.get("state") == "OPEN":
             where = (c.get("repository") or {}).get("nameWithOwner") or repo
             known[(where.casefold(), c["number"])] = c["id"]
+    on_board = set(known.values())
+    shown = {
+        ((i or {}).get("content") or {}).get("id")
+        for i in items
+        if ((i or {}).get("content") or {}).get("__typename") == "PullRequest"
+    }
 
     # The open issues each open PR closes, by node id, with the PRs' numbers: those that aren't
-    # drafts in closing, and drafts in drafted. alone: the open PRs that close no open issue, by
-    # node id.
-    closing, drafted, reword, alone = defaultdict(list), defaultdict(list), [], {}
+    # drafts in closing, and drafts in drafted. waits: the open PRs off the board that aren't
+    # drafts and close no open issue on it, so they show in no issue's row.
+    closing, drafted, reword, waits = defaultdict(list), defaultdict(list), [], []
     for pr in open_prs(repo):
         wrong = mislinked(repo, pr)
         reword += wrong.values()
-        # The open issues it closes. One that closes none, such as one whose issues are all
-        # closed or one into another branch whose description names no open issue sync can
-        # find, shows in no issue's row at In Review, so it waits for review on its own. One
-        # GitHub links to an open issue by mistake shows in that issue's row.
+        # An issue it links by mistake counts, as GitHub shows the PR in its row.
         linked = [
-            i["id"] for i in filter(None, pr["closes"]["nodes"]) if i["state"] == "OPEN"
+            i["id"] for i in filter(None, pr["closes"]["nodes"]) if i["id"] in on_board
         ]
         named_ = [
             known[(w.casefold(), n)]
@@ -1783,29 +1786,27 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
             )
             if (w.casefold(), n) in known
         ]
-        if not linked and not named_:
-            alone[pr["id"]] = pr
-        ids = [i for i in linked if i not in wrong] + named_
-        for id in dict.fromkeys(ids):
+        for id in dict.fromkeys([i for i in linked if i not in wrong] + named_):
             (drafted if pr["isDraft"] else closing)[id].append(f"#{pr['number']}")
-
-    def closed_by(prs: list[str]) -> str:
-        return (
-            f"{'PR' if len(prs) == 1 else 'PRs'} {', '.join(prs)} "
-            f"{'closes' if len(prs) == 1 else 'close'} it"
+        # The board is among an archived item's PR's boards, but not among its items.
+        placed = pr["id"] in shown or any(
+            ((i or {}).get("project") or {}).get("id") == b["id"]
+            for i in (pr["projectItems"] or {}).get("nodes", [])
         )
+        if not (linked or named_ or pr["isDraft"] or placed):
+            waits.append(pr)
 
-    def waiting(label: str, status: str | None, why: str) -> dict | None:
-        """Where an open issue that open PRs close, or an open PR that closes none, goes: In
-        Review. On a board without it, one with no status goes to In Progress, and one with a
-        status stays, said in decide."""
+    def waiting(label: str, status: str | None, prs: list[str]) -> dict | None:
+        """Where an open issue that open PRs close goes: In Review. On a board without it, an
+        issue with no status goes to In Progress, and one with a status stays, said in decide."""
         if review:
             return review
         if not status:
             return status_option(b, "In Progress")
         decide.append(
-            f"{label}: {why}, but the board has no {IN_REVIEW[0]} status, so it stays at "
-            f"{status}. board.py views adds {IN_REVIEW[0]}"
+            f"{label}: {'PR' if len(prs) == 1 else 'PRs'} {', '.join(prs)} "
+            f"{'closes' if len(prs) == 1 else 'close'} it, but the board has no "
+            f"{IN_REVIEW[0]} status, so it stays at {status}. board.py views adds {IN_REVIEW[0]}"
         )
         return None
 
@@ -1822,24 +1823,8 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
             if not at_done(status):
                 moves.append((c["id"], ref, status_option(b, "Done")))
             continue
+        # An open PR's status is the user's call.
         if c["__typename"] != "Issue":
-            pr = alone.pop(c["id"], None)
-            # An open PR that closes an issue, or one from another repo, is where the user put
-            # it.
-            if not pr:
-                continue
-            if pr["isDraft"]:
-                if (status or "").casefold() == IN_REVIEW[0].casefold():
-                    moves.append((c["id"], ref, status_option(b, "In Progress")))
-            elif at_done(status):
-                decide.append(
-                    f"{label}: open, but at Done. Move it to {IN_REVIEW[0]} if it waits for "
-                    "review, or close it"
-                )
-            elif (status or "").casefold() in ("", "todo", "in progress"):
-                option = waiting(label, status, "it waits for review")
-                if option:
-                    moves.append((c["id"], ref, option))
             continue
         if at_done(status):
             decide.append(
@@ -1858,7 +1843,7 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
             continue
         prs = closing.get(c["id"])
         if prs and (status or "").casefold() in ("", "todo", "in progress"):
-            option = waiting(label, status, closed_by(prs))
+            option = waiting(label, status, prs)
             if option:
                 moves.append((c["id"], ref, option))
         elif not status:
@@ -1866,28 +1851,25 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
         elif drafted.get(c["id"]) and status.casefold() in ("todo", "in progress"):
             drafts = drafted[c["id"]]
             decide.append(
-                f"{label}: {closed_by(drafts)}, but "
-                + ("it's a draft" if len(drafts) == 1 else "they're drafts")
+                f"{label}: {'PR' if len(drafts) == 1 else 'PRs'} {', '.join(drafts)} "
+                + (
+                    "closes it, but it's a draft"
+                    if len(drafts) == 1
+                    else "close it, but they're drafts"
+                )
                 + f", so it stays at {status}. Run sync again once the PR is ready for review"
             )
     for issue in off:
         ref = f"#{issue['number']}"
         prs = closing.get(issue["id"])
         option = (
-            waiting(f"{ref} {issue['title']}", None, closed_by(prs))
+            waiting(f"{ref} {issue['title']}", None, prs)
             if prs
             else status_option(b, "Todo")
         )
         moves.append((issue["id"], ref, option))
-    for pr in alone.values():
-        # One archived on the board isn't among its items, but the board is among the PR's.
-        archived = any(
-            ((i or {}).get("project") or {}).get("id") == b["id"]
-            for i in (pr.get("projectItems") or {}).get("nodes", [])
-        )
-        if not pr["isDraft"] and not archived:
-            ref = f"#{pr['number']}"
-            moves.append((pr["id"], ref, waiting(ref, None, "it waits for review")))
+    for pr in waits:
+        moves.append((pr["id"], f"#{pr['number']}", waiting("", None, [])))
 
     for node, ref, option in moves:
         set_status(b, node, ref, option, said)

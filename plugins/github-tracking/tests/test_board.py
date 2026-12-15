@@ -3020,28 +3020,19 @@ class Sync(BoardTest):
         for pr in ("#295", "#296"):
             self.assertNotIn(pr, shown)
 
-    def test_moves_a_pr_on_the_board_that_closes_no_issue_by_whether_it_waits_for_review(
-        self,
-    ):
-        # A draft isn't waiting for review. A PR from another repo, or one that closes an issue,
-        # stays where the user put it.
+    def test_leaves_an_open_pr_on_the_board_where_the_user_put_it(self):
         self.use(
             FakeGh(
                 pages=[
                     [
                         item(None, 30, "unsorted", kind="PullRequest"),
                         item("Todo", 31, "queued", kind="PullRequest"),
-                        item("In Progress", 32, "ready now", kind="PullRequest"),
+                        item("In Progress", 32, "still changing", kind="PullRequest"),
                         item("In Review", 33, "back to draft", kind="PullRequest"),
                         item("Done", 34, "reopened", kind="PullRequest"),
-                        item("In Progress", 35, "still a draft", kind="PullRequest"),
-                        item("In Review", 36, "waiting", kind="PullRequest"),
-                        item("Todo", 37, "for #7", kind="PullRequest"),
                         item("Todo", 38, "theirs", kind="PullRequest", repo="o/other"),
-                        item("In Review", 7, "a"),
                     ]
                 ],
-                issues=[[open_issue(7)]],
                 prs=[
                     [
                         open_pr(30),
@@ -3049,49 +3040,38 @@ class Sync(BoardTest):
                         open_pr(32),
                         open_pr(33, draft=True),
                         open_pr(34),
-                        open_pr(35, draft=True),
-                        open_pr(36),
-                        open_pr(37, [7]),
                     ]
                 ],
             )
         )
-        self.assertEqual(
-            board.sync("o/r", None),
-            [
-                "#30 is In Review on Printborn",
-                "#31 is In Review on Printborn",
-                "#32 is In Review on Printborn",
-                "#33 is In Progress on Printborn",
-                "Left for you to decide:",
-                (
-                    "  #34 reopened: open, but at Done. Move it to In Review if it waits for "
-                    "review, or close it"
-                ),
-            ],
-        )
+        self.assertEqual(board.sync("o/r", None), ["Nothing to move."])
 
     def test_on_a_board_without_in_review_a_pr_that_closes_no_issue_goes_to_in_progress(
         self,
     ):
         self.use(
+            FakeGh(boards=[project(field=OLD_STATUS)], prs=[[open_pr(32, title="new")]])
+        )
+        self.assertEqual(board.sync("o/r", None), ["#32 is In Progress on Printborn"])
+
+    def test_a_pr_that_closes_only_an_issue_off_the_board_waits_for_review_on_its_own(
+        self,
+    ):
+        # o/other#3 isn't on the board, so the PR would show in no row on it.
+        self.use(
             FakeGh(
-                boards=[project(field=OLD_STATUS)],
-                pages=[[item("Todo", 31, "queued", kind="PullRequest")]],
-                prs=[[open_pr(31), open_pr(32, title="new")]],
+                prs=[
+                    [
+                        open_pr(
+                            50,
+                            [closes(3, "elsewhere", repo="o/other")],
+                            body="Fixes o/other#3\n",
+                        )
+                    ]
+                ]
             )
         )
-        self.assertEqual(
-            board.sync("o/r", None),
-            [
-                "#32 is In Progress on Printborn",
-                "Left for you to decide:",
-                (
-                    "  #31 queued: it waits for review, but the board has no In Review "
-                    "status, so it stays at Todo. board.py views adds In Review"
-                ),
-            ],
-        )
+        self.assertEqual(board.sync("o/r", None), ["#50 is In Review on Printborn"])
 
     def test_follows_the_closing_lines_of_a_pr_into_another_branch_than_the_default(
         self,
