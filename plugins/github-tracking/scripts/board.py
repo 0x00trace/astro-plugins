@@ -2558,12 +2558,16 @@ def open_prs(repo: str) -> list[dict]:
                 for key, (args, fields) in CLOSES_FIELDS.items():
                     got = pr[key]
                     while (got.get("pageInfo") or {}).get("hasNextPage"):
-                        got = graphql(
-                            MORE_CLOSES % (args, fields),
-                            id=pr["id"],
-                            after=got["pageInfo"]["endCursor"],
-                        )["node"]["closingIssuesReferences"]
-                        pr[key]["nodes"] += got["nodes"]
+                        # A PR that can't be read any more gives no node: keep what's read.
+                        got = (
+                            graphql(
+                                MORE_CLOSES % (args, fields),
+                                id=pr["id"],
+                                after=got["pageInfo"]["endCursor"],
+                            )["node"]
+                            or {}
+                        ).get("closingIssuesReferences") or {}
+                        pr[key]["nodes"] += got.get("nodes") or []
             return prs
         after = page["pageInfo"]["endCursor"]
 

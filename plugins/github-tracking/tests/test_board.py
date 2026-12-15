@@ -1046,12 +1046,15 @@ class FakeGh:
                 for alias, id in re.findall(r'(n\d+):node\(id:"([^"]+)"\)', query)
             }
         elif "closingIssuesReferences(" in query and "node(id:$id)" in query:
-            # The issues an open PR closes past the first page, 100 at a time.
+            # The issues an open PR closes past the first page, 100 at a time. gone: the PRs
+            # that can't be read any more, for which GitHub gives no node.
             pr = next(p for page in self.prs for p in page if p["id"] == vars["id"])
             key = "byHand" if "userLinkedOnly:true" in query else "closes"
             after = int(vars["after"])
             data = {
-                "node": {
+                "node": None
+                if pr["id"] in getattr(self, "gone", ())
+                else {
                     "closingIssuesReferences": {
                         "nodes": pr[key]["nodes"][after : after + 100],
                         "pageInfo": {
@@ -3850,6 +3853,21 @@ class Sync(BoardTest):
             [f"#{n} is In Review on Printborn" for n in numbers],
         )
         self.assertEqual(self.moved(), [(f"I{n}", "R") for n in numbers])
+
+    def test_moves_the_first_50_when_the_rest_can_t_be_read(self):
+        # The PR goes, or can't be read, between sync's first read of it and the next page.
+        numbers = range(1, 61)
+        fake = FakeGh(
+            pages=[[item("Todo", n) for n in numbers]],
+            issues=[[open_issue(n) for n in numbers]],
+            prs=[[open_pr(100, numbers)]],
+        )
+        fake.gone = {"PR100"}
+        self.use(fake)
+        self.assertEqual(
+            board.sync("o/r", None),
+            [f"#{n} is In Review on Printborn" for n in range(1, 51)],
+        )
 
     def test_moves_an_issue_an_open_pr_in_another_repo_closes(self):
         # sync reads the board repo's open PRs, and GitHub links an issue to those in other repos
