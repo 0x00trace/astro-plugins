@@ -54,46 +54,6 @@ def line(command, loaded=True, **extra):
 
 
 class Reminds(unittest.TestCase):
-    def test_it_reads_a_quoted_pr_number_as_code_mode_splices_it(self):
-        # Code Mode's $ single-quotes each value it splices in, so --auto comes after a quote.
-        said = line("gh pr merge '12' --squash --auto")
-        self.assertIn("Auto-merge is on", said)
-        self.assertIn("`gh pr checks 12 --watch`", said)
-        self.assertIsNone(line("gh pr merge '12' --disable-auto"))
-        self.assertIn("A pull request was merged.", line("gh pr merge '12' --squash"))
-
-    def test_it_waits_on_the_pr_named_by_branch_or_in_another_repo(self):
-        self.assertIn(
-            "`gh pr checks feat/12-x --watch`",
-            line("gh pr merge feat/12-x --auto --squash"),
-        )
-        said = line("gh pr merge 12 --auto -R owner/other")
-        self.assertIn("`gh pr checks 12 -R owner/other --watch`", said)
-        self.assertIn("`gh pr view 12 -R owner/other --json state`", said)
-        self.assertIn(
-            "`gh pr checks 12 -R owner/other --watch`",
-            line("gh pr merge --repo owner/other 12 --auto"),
-        )
-
-    def test_a_redirect_isn_t_the_pr(self):
-        for command in (
-            "gh pr merge --squash --auto 2>&1",
-            "gh pr merge --auto > /tmp/merge.txt",
-            "gh pr merge --auto 2>/dev/null --squash",
-        ):
-            with self.subTest(command):
-                self.assertIn("`gh pr checks --watch`", line(command))
-        self.assertIn("`gh pr checks 12 --watch`", line("gh pr merge 12 --auto 2>&1"))
-
-    def test_a_pr_the_shell_fills_in_is_left_to_claude(self):
-        # Only the shell knows what "$PR" holds, so the reminder doesn't quote it as text.
-        for command in ('gh pr merge "$PR" --squash --auto', "gh pr merge $PR --auto"):
-            with self.subTest(command):
-                said = line(command)
-                self.assertNotIn("$PR", said)
-                self.assertIn("`gh pr checks N --watch`", said)
-                self.assertIn("with N the pull request's number", said)
-
     def test_it_runs_sync_and_posts_updates_only_in_the_user_s_own_repos(self):
         # The track skill changes the board of a repo that isn't the user's only as they ask, and
         # board.py posts no status update there.
@@ -133,14 +93,34 @@ class Reminds(unittest.TestCase):
         said = line("gh pr merge 12 --squash --auto")
         self.assertIn("Auto-merge is on", said)
         self.assertIn(
-            "Wait for the merge (`gh pr checks 12 --watch`, then `gh pr view 12 --json state`). "
-            f"Then, in the user's own repo, run {SYNC} and post the status update",
+            "Wait for it to merge, as with `gh pr checks --watch` and then "
+            f"`gh pr view --json state` on that pull request, before you run {SYNC}",
             said,
         )
-        # With no PR named, gh takes the current branch's, and so do its checks and view.
-        self.assertIn("`gh pr checks --watch`", line("gh pr merge --auto --squash"))
         # Turning auto-merge off merges nothing.
         self.assertIsNone(line("gh pr merge 12 --disable-auto"))
+
+    def test_it_reads_the_merge_s_options_past_quotes_redirects_and_variables(self):
+        # Code Mode's $ single-quotes each value it splices in, and the shell fills in the rest.
+        for command in (
+            "gh pr merge '12' --squash --auto",
+            'gh pr merge "$PR" --repo="$R" --auto',
+            "gh pr merge --squash --auto 2>&1",
+            "gh pr merge 2>&1 --auto",
+            "gh pr merge --auto >& log",
+        ):
+            with self.subTest(command):
+                said = line(command)
+                self.assertIn("Auto-merge is on", said)
+                self.assertNotIn("$", said)
+        self.assertIsNone(line("gh pr merge '12' --disable-auto"))
+        # --auto in quoted text isn't an option, and nor is one in the next command.
+        for command in (
+            "gh pr merge 12 --body 'merged; use --auto next time'",
+            "gh pr merge 12; echo --auto",
+        ):
+            with self.subTest(command):
+                self.assertIn("A pull request was merged.", line(command))
 
     def test_without_the_track_skill_it_says_to_load_it_first(self):
         for command in ("gh pr create --fill", "gh pr merge 12 --squash"):
