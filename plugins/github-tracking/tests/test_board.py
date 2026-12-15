@@ -101,8 +101,10 @@ def item(
     threads=(),
     pr_threads=(),
     blocked=(),
+    refs=(),
 ):
-    """blocked: the issues that block an issue, as (number, state) or (number, state, repo).
+    """refs: the PRs that cross-reference an issue, from ref().
+    blocked: the issues that block an issue, as (number, state) or (number, state, repo).
     threads: a PR's review threads, each True when resolved. pr_threads: the open or closed
     PRs that close an issue, as (state, threads). linked: the PRs linked to close an issue, as (number, mergedAt) or (number, mergedAt,
     repo), with None for one not merged. reopened: when the issue was last reopened. repo: the
@@ -133,6 +135,8 @@ def item(
             "id": f"I{number}",
             # Not a field ITEMS asks for: what FakeGh gives as its bodyHTML.
             "_html": html_of(body) if html is None else html,
+            # Nor this: the PRs FakeGh gives as the issue's cross-references.
+            "_refs": list(refs),
             # ITEMS reads the first 20 of an issue's blockers, and board.py the rest after.
             "blockedBy": {
                 "pageInfo": {"hasNextPage": len(blocked) > 20, "endCursor": "20"},
@@ -161,6 +165,20 @@ def blocker(number, state="OPEN", repo="o/r"):
         "number": number,
         "state": state,
         "repository": {"nameWithOwner": repo},
+    }
+
+
+def ref(number, merged, body, repo="o/r", base="feat/stack", default="main"):
+    """A PR that cross-references an issue: merged at merged, or None when it isn't, into base of
+    repo, whose default branch is default."""
+    return {
+        "id": f"XR{number}",
+        "number": number,
+        "mergedAt": merged,
+        "baseRefName": base,
+        "baseRepository": {"defaultBranchRef": {"name": default}},
+        "repository": {"nameWithOwner": repo},
+        "_body": body,
     }
 
 
@@ -977,6 +995,49 @@ class FakeGh:
                         },
                     }
                 }
+            }
+        elif "CrossReferencedEvent" in query:
+            # Issues' cross-references from PRs, 100 at a time: for several issues by alias, or
+            # the next page of one. The query asks for no PR's body.
+            contents = {
+                (i["content"] or {}).get("id"): i["content"] or {}
+                for page in self.pages
+                for i in page
+            }
+
+            def refs_of(id, after=0):
+                every = [
+                    {"source": {k: v for k, v in r.items() if k != "_body"}}
+                    for r in contents.get(id, {}).get("_refs", [])
+                ]
+                return {
+                    "nodes": every[after : after + 100],
+                    "pageInfo": {
+                        "hasNextPage": after + 100 < len(every),
+                        "endCursor": str(after + 100),
+                    },
+                }
+
+            if "($i:ID!" in query:
+                data = {
+                    "node": {"timelineItems": refs_of(vars["i"], int(vars["after"]))}
+                }
+            else:
+                data = {
+                    alias: {"timelineItems": refs_of(id)}
+                    for alias, id in re.findall(r'(i\d+):node\(id:"([^"]+)"\)', query)
+                }
+        elif "on PullRequest{body}" in query:
+            # The bodies of the PRs sync and show ask about, by id.
+            bodies = {
+                r["id"]: r["_body"]
+                for page in self.pages
+                for i in page
+                for r in (i["content"] or {}).get("_refs", [])
+            }
+            data = {
+                alias: {"body": bodies[id]}
+                for alias, id in re.findall(r'(p\d+):node\(id:"([^"]+)"\)', query)
             }
         elif "addSubIssue" in query:
             if vars["c"] in self.parents:
@@ -2659,6 +2720,126 @@ class Show(BoardTest):
         self.assertIn("  #13 issue done", lines)
         self.assertIn("  #43 started", lines)
 
+    def test_marks_an_issue_whose_pr_into_another_branch_merged(self):
+        # GitHub links an issue to no PR into another branch than the default, so show reads the
+        # PRs whose descriptions close it, on a line of their own, from its cross-references
+        # (#303). One still open, one that only mentions it, one merged before the issue was
+        # reopened, and an issue not started yet aren't marked.
+        merged = "2026-12-01T10:00:00Z"
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item(
+                            "In Review",
+                            12,
+                            "stacked",
+                            refs=[ref(60, merged, "Closes #12\n")],
+                        ),
+                        item(
+                            "In Review",
+                            13,
+                            "still open",
+                            refs=[ref(61, None, "Closes #13\n")],
+                        ),
+                        item(
+                            "In Progress",
+                            14,
+                            "mentioned",
+                            refs=[ref(62, merged, "A follow-up to #14\n")],
+                        ),
+                        item(
+                            "In Review",
+                            15,
+                            "reopened",
+                            reopened="2026-12-02T00:00:00Z",
+                            refs=[ref(63, merged, "Closes #15\n")],
+                        ),
+                        item(
+                            "In Progress",
+                            16,
+                            "elsewhere",
+                            repo="o/other",
+                            refs=[ref(64, merged, "Closes o/other#16\n")],
+                        ),
+                        item(
+                            "In Progress",
+                            18,
+                            "linked too",
+                            linked=[(66, merged)],
+                            refs=[ref(66, merged, "Closes #18\n")],
+                        ),
+                        item(
+                            "Todo",
+                            17,
+                            "not started",
+                            refs=[ref(65, merged, "Closes #17\n")],
+                        ),
+                    ]
+                ]
+            )
+        )
+        lines = board.show("o/r", None).splitlines()
+        self.assertIn("  #12 stacked (PR #60 merged)", lines)
+        self.assertIn("  #13 still open", lines)
+        self.assertIn("  #14 mentioned", lines)
+        self.assertIn("  #15 reopened", lines)
+        self.assertIn("  o/other#16 elsewhere (PR #64 merged)", lines)
+        self.assertIn("  #18 linked too (PR #66 merged)", lines)
+        self.assertIn("  #17 not started", lines)
+
+    def test_leaves_a_pr_merged_into_the_default_branch_to_github_s_links(self):
+        # GitHub links such a PR when its description closes the issue, unless someone removed the
+        # link on purpose, as for a PR that does only part of the work.
+        merged = "2026-12-01T10:00:00Z"
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item(
+                            "In Progress",
+                            12,
+                            "part done",
+                            refs=[ref(70, merged, "Closes #12\n", base="main")],
+                        )
+                    ]
+                ]
+            )
+        )
+        self.assertIn("  #12 part done", board.show("o/r", None).splitlines())
+
+    def test_reads_the_bodies_of_only_the_prs_merged_into_another_branch(self):
+        # A board's issues can each have many PRs that mention them, with long descriptions, and
+        # one query for them all could be too big for GitHub to answer.
+        merged = "2026-12-01T10:00:00Z"
+        refs = [ref(n, None, "x") for n in range(100, 130)] + [
+            ref(60, merged, "Closes #12\n"),
+            ref(61, merged, "Closes #12\n", base="main"),
+        ]
+        fake = self.use(FakeGh(pages=[[item("In Review", 12, "busy", refs=refs)]]))
+        board.show("o/r", None)
+        queries = [a for c in fake.calls for a in c if a.startswith("query=")]
+        self.assertFalse(
+            any("CrossReferencedEvent" in q and "body" in q for q in queries)
+        )
+        asked = [
+            id
+            for q in queries
+            if "on PullRequest{body}" in q
+            for id in re.findall(r'node\(id:"([^"]+)"\)', q)
+        ]
+        self.assertEqual(asked, ["XR60"])
+
+    def test_reads_an_issue_s_cross_references_past_the_first_hundred(self):
+        merged = "2026-12-01T10:00:00Z"
+        refs = [ref(n, None, "x") for n in range(100, 230)] + [
+            ref(60, merged, "Closes #12\n")
+        ]
+        self.use(FakeGh(pages=[[item("In Review", 12, "busy", refs=refs)]]))
+        self.assertIn(
+            "  #12 busy (PR #60 merged)", board.show("o/r", None).splitlines()
+        )
+
     def test_counts_the_criteria_ticked_after_an_issue_in_review(self):
         # The user checks an issue in review before its PR merges, so show says how many of its
         # criteria are left, and nothing for one with them all ticked or with no checklist. It
@@ -3361,6 +3542,78 @@ class Sync(BoardTest):
             ],
         )
 
+    def test_names_a_merged_pr_in_another_repo_as_gh_takes_it(self):
+        # gh pr view takes a PR in another repo by --repo, not as o/other#64.
+        merged = "2026-12-01T10:00:00Z"
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item(
+                            "In Review",
+                            12,
+                            "elsewhere",
+                            refs=[ref(64, merged, "Closes o/r#12\n", repo="o/other")],
+                        )
+                    ]
+                ]
+            )
+        )
+        self.assertIn(
+            "gh pr view 64 --repo o/other --json baseRefName",
+            "\n".join(board.sync("o/r", None)),
+        )
+        # As for a linked PR in another repo.
+        self.use(
+            FakeGh(
+                pages=[
+                    [item("In Progress", 43, "linked", linked=[(5, merged, "o/other")])]
+                ]
+            )
+        )
+        self.assertIn(
+            "gh pr view 5 --repo o/other --json baseRefName",
+            "\n".join(board.sync("o/r", None)),
+        )
+
+    def test_names_an_issue_whose_pr_into_another_branch_merged(self):
+        # GitHub links an issue to no PR into another branch than the default, so sync reads the
+        # PRs whose descriptions close it from its cross-references (#303).
+        merged = "2026-12-01T10:00:00Z"
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item(
+                            "In Review",
+                            12,
+                            "stacked",
+                            refs=[ref(60, merged, "Closes #12\n")],
+                        ),
+                        item(
+                            "In Review",
+                            13,
+                            "still open",
+                            refs=[ref(61, None, "Closes #13\n")],
+                        ),
+                    ]
+                ]
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "Nothing to move.",
+                "Left for you to decide:",
+                (
+                    "  #12 stacked: open at In Review, but PR #60 merged. Check where with gh "
+                    "pr view 60 --repo o/r --json baseRefName, and close it once the work is on "
+                    "the "
+                    "default branch"
+                ),
+            ],
+        )
+
     def test_leaves_what_needs_a_decision_and_names_each(self):
         # An open issue at Done, and one in progress whose linked PR merged since it was last
         # opened, as show marks them. A PR merged before the issue was reopened doesn't count.
@@ -3395,7 +3648,8 @@ class Sync(BoardTest):
                 "  #29 reopened: open, but at Done. Move it to Todo if work is left, or close it",
                 (
                     "  #32 travel: open at In Progress, but PR #40 merged. Check where with gh "
-                    "pr view 40 --json baseRefName, and close it once the work is on the "
+                    "pr view 40 --repo o/r --json baseRefName, and close it once the work is on "
+                    "the "
                     "default branch"
                 ),
             ],
