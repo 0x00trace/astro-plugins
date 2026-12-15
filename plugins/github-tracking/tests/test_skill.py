@@ -15,9 +15,19 @@ import approve
 import board
 import migrate
 
-SKILLS = ["track", "show", "start", "file", "update", "plan", "init", "migrate"]
+SKILLS = [
+    "track",
+    "show",
+    "start",
+    "file",
+    "update",
+    "plan",
+    "doctor",
+    "init",
+    "migrate",
+]
 # The skills a user runs as commands, which share track's allowed-tools (approve.LOADS).
-COMMAND_SKILLS = ["show", "start", "file", "update", "plan"]
+COMMAND_SKILLS = ["show", "start", "file", "update", "plan", "doctor"]
 # A rule that pre-approves one of the plugin's scripts.
 SCRIPT_RULE = re.compile(
     r"Bash\(python3 (\$\{CLAUDE_PLUGIN_ROOT\}/scripts/\w+\.py)( [^)]*)?\)"
@@ -32,6 +42,7 @@ GH_READS = {
     "file": set(),
     "update": {"gh pr view"},
     "plan": {"gh issue view", "gh issue list"},
+    "doctor": set(),
     "init": {"gh repo view"},
 }
 INIT_REPO_VIEW = "gh repo view --json nameWithOwner --jq .nameWithOwner"
@@ -246,6 +257,7 @@ class BoardSkillsTest(unittest.TestCase):
                 "close-milestone",
             },
         )
+        self.assertEqual(named["doctor"], {"doctor"})
         for command in set().union(*named.values()):
             code, _ = help_text(board.main, [command, "--help"])
             self.assertEqual(code, 0, command)
@@ -353,7 +365,17 @@ class TrackTest(unittest.TestCase):
     def test_every_operation_but_start_is_a_board_py_command(self):
         self.assertEqual(
             self.operations(),
-            ["show", "file", "start", "move", "priority", "sub", "update", "plan"],
+            [
+                "show",
+                "file",
+                "start",
+                "move",
+                "priority",
+                "sub",
+                "update",
+                "plan",
+                "doctor",
+            ],
         )
         _, out = help_text(board.main, ["--help"])
         commands = set(re.search(r"\{([a-z,-]+)\}", out).group(1).split(","))
@@ -640,6 +662,24 @@ class PlanTest(unittest.TestCase):
 
     def test_it_changes_nothing_until_the_user_says_yes(self):
         self.assertIn("change nothing on GitHub until the user says yes", self.body)
+
+
+class DoctorTest(unittest.TestCase):
+    def test_it_offers_each_fix_and_the_workflow_the_api_can_t_read(self):
+        body = " ".join(skill("doctor")[1].split())
+        for fix in (
+            "`! gh auth refresh -s project`",
+            "`/github-tracking:init`",
+            "`/github-tracking:migrate`",
+        ):
+            self.assertIn(fix, body)
+        self.assertIn(
+            "remind the user to set the board's Pull request linked to issue", body
+        )
+        self.assertIn("make it only once the user says yes", body)
+        # It names the checks as board.py doctor prints them.
+        for name in board.CHECKS:
+            self.assertIn(f"`{name}`", body)
 
 
 class BlockedTest(unittest.TestCase):
