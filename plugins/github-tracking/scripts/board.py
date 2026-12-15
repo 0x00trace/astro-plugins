@@ -1424,17 +1424,24 @@ def merged_prs(repo: str, issue: dict) -> list[str]:
     return prs
 
 
-# The PRs that cross-reference an issue, 100 at a time, with what says whether each closes it.
+# The PRs that cross-reference an issue, 100 at a time, with where each merged. Their bodies, which
+# can be long, are asked for apart, for the PRs merged into another branch alone.
+REF_PR = (
+    "source{... on PullRequest{id number mergedAt baseRefName "
+    "baseRepository{defaultBranchRef{name}} repository{nameWithOwner}}}"
+)
 CROSS_REFS = (
     "... on Issue{timelineItems(first:100,itemTypes:[CROSS_REFERENCED_EVENT]){"
     "pageInfo{hasNextPage endCursor} nodes{... on CrossReferencedEvent{"
-    "source{... on PullRequest{number mergedAt body repository{nameWithOwner}}}}}}}"
+    + REF_PR
+    + "}}}}"
 )
 MORE_CROSS_REFS = (
     "query($i:ID!,$after:String!){node(id:$i){... on Issue{"
     "timelineItems(first:100,after:$after,itemTypes:[CROSS_REFERENCED_EVENT]){"
     "pageInfo{hasNextPage endCursor} nodes{... on CrossReferencedEvent{"
-    "source{... on PullRequest{number mergedAt body repository{nameWithOwner}}}}}}}}}"
+    + REF_PR
+    + "}}}}}}"
 )
 
 
@@ -1450,12 +1457,13 @@ def reopened_at(issue: dict) -> str:
 
 
 def branch_merges(repo: str, issues: list[dict]) -> dict[str, list[str]]:
-    """The merged PRs whose descriptions close each issue, on a line of its own that starts with a
-    closing word, that merged since it was last reopened, by node id, as merged_prs names them.
-    GitHub links an issue to no PR into another branch than the default, such as one stacked on
-    another PR's branch, so such a PR shows only among the issue's cross-references. show and sync
-    ask for the open issues at In Progress and In Review alone."""
-    found = {}
+    """The PRs into another branch than the default whose descriptions close each issue, on a line
+    of its own that starts with a closing word, that merged since it was last reopened, by node
+    id, as merged_prs names them. GitHub links an issue to no such PR, such as one stacked on
+    another PR's branch, so it shows only among the issue's cross-references. A PR into the
+    default branch is GitHub's to link, and the user may have unlinked it on purpose. show and
+    sync ask for the open issues at In Progress and In Review alone."""
+    merged = {}
     for start in range(0, len(issues), 50):
         batch = issues[start : start + 50]
         query = " ".join(
@@ -1473,22 +1481,48 @@ def branch_merges(repo: str, issues: list[dict]) -> dict[str, list[str]]:
                 page = graphql(
                     MORE_CROSS_REFS, i=issue["id"], after=page["pageInfo"]["endCursor"]
                 )["node"]["timelineItems"]
-            where = (issue.get("repository") or {}).get("nameWithOwner") or repo
             since = reopened_at(issue)
-            found[issue["id"]] = [
-                named(repo, pr["repository"]["nameWithOwner"], pr["number"])
+            merged[issue["id"]] = [
+                pr
                 for pr in (e.get("source") or {} for e in events)
                 # GitHub gives each time as UTC in one format, so the strings sort as the
                 # times do.
                 if pr.get("mergedAt")
                 and pr["mergedAt"] > since
-                and closing_line(
-                    pr.get("body") or "",
-                    pr["repository"]["nameWithOwner"],
-                    where,
-                    issue["number"],
+                and pr["baseRefName"]
+                != ((pr.get("baseRepository") or {}).get("defaultBranchRef") or {}).get(
+                    "name"
                 )
             ]
+    # Then the bodies of those PRs alone, 50 at a time.
+    ids = list(dict.fromkeys(pr["id"] for prs in merged.values() for pr in prs))
+    bodies = {}
+    for start in range(0, len(ids), 50):
+        batch = ids[start : start + 50]
+        got = graphql(
+            "query{"
+            + " ".join(
+                f"p{n}:node(id:{json.dumps(id)}){{... on PullRequest{{body}}}}"
+                for n, id in enumerate(batch)
+            )
+            + "}"
+        )
+        bodies |= {
+            id: (got.get(f"p{n}") or {}).get("body") or "" for n, id in enumerate(batch)
+        }
+    found = {}
+    for issue in issues:
+        where = (issue.get("repository") or {}).get("nameWithOwner") or repo
+        found[issue["id"]] = [
+            named(repo, pr["repository"]["nameWithOwner"], pr["number"])
+            for pr in merged.get(issue["id"], [])
+            if closing_line(
+                bodies[pr["id"]],
+                pr["repository"]["nameWithOwner"],
+                where,
+                issue["number"],
+            )
+        ]
     return found
 
 
@@ -1934,11 +1968,13 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
             else []
         )
         if merged:
+            # gh takes a PR in another repo, which show names as o/other#5, with --repo.
+            pr_repo, _, pr_number = merged[0].rpartition("#")
             decide.append(
                 f"{label}: open at {status}, but {'PR' if len(merged) == 1 else 'PRs'} "
-                f"{', '.join(merged)} merged. Check where with gh pr view "
-                f"{merged[0].lstrip('#')} --json baseRefName, and close it once the work is on "
-                "the default branch"
+                f"{', '.join(merged)} merged. Check where with gh pr view {pr_number}"
+                + (f" --repo {pr_repo}" if pr_repo else "")
+                + " --json baseRefName, and close it once the work is on the default branch"
             )
             continue
         prs = closing.get(c["id"])

@@ -100,8 +100,7 @@ def item(
     html=None,
     refs=(),
 ):
-    """refs: the PRs that cross-reference an issue, as (number, mergedAt, body) or (number,
-    mergedAt, body, repo), with None for one not merged. linked: the PRs linked to close an issue, as (number, mergedAt) or (number, mergedAt,
+    """refs: the PRs that cross-reference an issue, from ref(). linked: the PRs linked to close an issue, as (number, mergedAt) or (number, mergedAt,
     repo), with None for one not merged. reopened: when the issue was last reopened. repo: the
     repo an issue or PR is in, when it matters. body: an issue's body, which GitHub shows as html,
     or as html_of gives it."""
@@ -141,6 +140,20 @@ def item(
         "status": {"name": status} if status else None,
         "content": content,
         "fieldValues": {"nodes": values},
+    }
+
+
+def ref(number, merged, body, repo="o/r", base="feat/stack", default="main"):
+    """A PR that cross-references an issue: merged at merged, or None when it isn't, into base of
+    repo, whose default branch is default."""
+    return {
+        "id": f"XR{number}",
+        "number": number,
+        "mergedAt": merged,
+        "baseRefName": base,
+        "baseRepository": {"defaultBranchRef": {"name": default}},
+        "repository": {"nameWithOwner": repo},
+        "_body": body,
     }
 
 
@@ -771,7 +784,7 @@ class FakeGh:
             }
         elif "CrossReferencedEvent" in query:
             # Issues' cross-references from PRs, 100 at a time: for several issues by alias, or
-            # the next page of one.
+            # the next page of one. The query asks for no PR's body.
             contents = {
                 (i["content"] or {}).get("id"): i["content"] or {}
                 for page in self.pages
@@ -780,14 +793,7 @@ class FakeGh:
 
             def refs_of(id, after=0):
                 every = [
-                    {
-                        "source": {
-                            "number": r[0],
-                            "mergedAt": r[1],
-                            "body": r[2],
-                            "repository": {"nameWithOwner": r[3] if r[3:] else "o/r"},
-                        }
-                    }
+                    {"source": {k: v for k, v in r.items() if k != "_body"}}
                     for r in contents.get(id, {}).get("_refs", [])
                 ]
                 return {
@@ -807,6 +813,18 @@ class FakeGh:
                     alias: {"timelineItems": refs_of(id)}
                     for alias, id in re.findall(r'(i\d+):node\(id:"([^"]+)"\)', query)
                 }
+        elif "on PullRequest{body}" in query:
+            # The bodies of the PRs sync and show ask about, by id.
+            bodies = {
+                r["id"]: r["_body"]
+                for page in self.pages
+                for i in page
+                for r in (i["content"] or {}).get("_refs", [])
+            }
+            data = {
+                alias: {"body": bodies[id]}
+                for alias, id in re.findall(r'(p\d+):node\(id:"([^"]+)"\)', query)
+            }
         elif "addSubIssue" in query:
             if vars["c"] in self.parents:
                 raise board.Fail("gh: the issue already has a parent")
@@ -2261,46 +2279,46 @@ class Show(BoardTest):
                             "In Review",
                             12,
                             "stacked",
-                            refs=[(60, merged, "Closes #12\n")],
+                            refs=[ref(60, merged, "Closes #12\n")],
                         ),
                         item(
                             "In Review",
                             13,
                             "still open",
-                            refs=[(61, None, "Closes #13\n")],
+                            refs=[ref(61, None, "Closes #13\n")],
                         ),
                         item(
                             "In Progress",
                             14,
                             "mentioned",
-                            refs=[(62, merged, "A follow-up to #14\n")],
+                            refs=[ref(62, merged, "A follow-up to #14\n")],
                         ),
                         item(
                             "In Review",
                             15,
                             "reopened",
                             reopened="2026-12-02T00:00:00Z",
-                            refs=[(63, merged, "Closes #15\n")],
+                            refs=[ref(63, merged, "Closes #15\n")],
                         ),
                         item(
                             "In Progress",
                             16,
                             "elsewhere",
                             repo="o/other",
-                            refs=[(64, merged, "Closes o/other#16\n")],
+                            refs=[ref(64, merged, "Closes o/other#16\n")],
                         ),
                         item(
                             "In Progress",
                             18,
                             "linked too",
                             linked=[(66, merged)],
-                            refs=[(66, merged, "Closes #18\n")],
+                            refs=[ref(66, merged, "Closes #18\n")],
                         ),
                         item(
                             "Todo",
                             17,
                             "not started",
-                            refs=[(65, merged, "Closes #17\n")],
+                            refs=[ref(65, merged, "Closes #17\n")],
                         ),
                     ]
                 ]
@@ -2315,10 +2333,52 @@ class Show(BoardTest):
         self.assertIn("  #18 linked too (PR #66 merged)", lines)
         self.assertIn("  #17 not started", lines)
 
+    def test_leaves_a_pr_merged_into_the_default_branch_to_github_s_links(self):
+        # GitHub links such a PR when its description closes the issue, unless someone removed the
+        # link on purpose, as for a PR that does only part of the work.
+        merged = "2026-12-01T10:00:00Z"
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item(
+                            "In Progress",
+                            12,
+                            "part done",
+                            refs=[ref(70, merged, "Closes #12\n", base="main")],
+                        )
+                    ]
+                ]
+            )
+        )
+        self.assertIn("  #12 part done", board.show("o/r", None).splitlines())
+
+    def test_reads_the_bodies_of_only_the_prs_merged_into_another_branch(self):
+        # A board's issues can each have many PRs that mention them, with long descriptions, and
+        # one query for them all could be too big for GitHub to answer.
+        merged = "2026-12-01T10:00:00Z"
+        refs = [ref(n, None, "x") for n in range(100, 130)] + [
+            ref(60, merged, "Closes #12\n"),
+            ref(61, merged, "Closes #12\n", base="main"),
+        ]
+        fake = self.use(FakeGh(pages=[[item("In Review", 12, "busy", refs=refs)]]))
+        board.show("o/r", None)
+        queries = [a for c in fake.calls for a in c if a.startswith("query=")]
+        self.assertFalse(
+            any("CrossReferencedEvent" in q and "body" in q for q in queries)
+        )
+        asked = [
+            id
+            for q in queries
+            if "on PullRequest{body}" in q
+            for id in re.findall(r'node\(id:"([^"]+)"\)', q)
+        ]
+        self.assertEqual(asked, ["XR60"])
+
     def test_reads_an_issue_s_cross_references_past_the_first_hundred(self):
         merged = "2026-12-01T10:00:00Z"
-        refs = [(n, None, "x") for n in range(100, 230)] + [
-            (60, merged, "Closes #12\n")
+        refs = [ref(n, None, "x") for n in range(100, 230)] + [
+            ref(60, merged, "Closes #12\n")
         ]
         self.use(FakeGh(pages=[[item("In Review", 12, "busy", refs=refs)]]))
         self.assertIn(
@@ -3018,6 +3078,40 @@ class Sync(BoardTest):
             ],
         )
 
+    def test_names_a_merged_pr_in_another_repo_as_gh_takes_it(self):
+        # gh pr view takes a PR in another repo by --repo, not as o/other#64.
+        merged = "2026-12-01T10:00:00Z"
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item(
+                            "In Review",
+                            12,
+                            "elsewhere",
+                            refs=[ref(64, merged, "Closes o/r#12\n", repo="o/other")],
+                        )
+                    ]
+                ]
+            )
+        )
+        self.assertIn(
+            "gh pr view 64 --repo o/other --json baseRefName",
+            "\n".join(board.sync("o/r", None)),
+        )
+        # As for a linked PR in another repo.
+        self.use(
+            FakeGh(
+                pages=[
+                    [item("In Progress", 43, "linked", linked=[(5, merged, "o/other")])]
+                ]
+            )
+        )
+        self.assertIn(
+            "gh pr view 5 --repo o/other --json baseRefName",
+            "\n".join(board.sync("o/r", None)),
+        )
+
     def test_names_an_issue_whose_pr_into_another_branch_merged(self):
         # GitHub links an issue to no PR into another branch than the default, so sync reads the
         # PRs whose descriptions close it from its cross-references (#303).
@@ -3030,13 +3124,13 @@ class Sync(BoardTest):
                             "In Review",
                             12,
                             "stacked",
-                            refs=[(60, merged, "Closes #12\n")],
+                            refs=[ref(60, merged, "Closes #12\n")],
                         ),
                         item(
                             "In Review",
                             13,
                             "still open",
-                            refs=[(61, None, "Closes #13\n")],
+                            refs=[ref(61, None, "Closes #13\n")],
                         ),
                     ]
                 ]
