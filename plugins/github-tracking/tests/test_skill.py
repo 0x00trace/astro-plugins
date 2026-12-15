@@ -700,11 +700,16 @@ class StartTest(unittest.TestCase):
         front, body = skill("start")
         body = " ".join(body.split())
         self.assertIn("[ISSUE]", front["argument-hint"])
-        self.assertIn("`gh issue list --state open --limit 1000 --json number`", body)
+        self.assertIn(
+            "`gh issue list --state open --author @me --limit 1000 --json number`", body
+        )
         self.assertIn("first item under `Todo:` in `show`'s output", body)
         self.assertIn("whose bare `#N` is in that list", body)
-        self.assertIn("doesn't end in a `(blocked by` mark", body)
+        self.assertIn(
+            "Skip a line with a `(blocked by` mark anywhere after the title", body
+        )
         self.assertIn("Leave out items from other repos", body)
+        self.assertIn("Give a number to start any other issue", body)
         self.assertIn(
             "nothing at Todo can start and stop there, changing nothing", body
         )
