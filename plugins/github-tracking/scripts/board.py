@@ -1434,7 +1434,8 @@ def merged_prs(repo: str, issue: dict) -> list[str]:
 # is still among its projectItems.
 OPEN_ISSUES = """query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
   issues(states:OPEN,first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){
-  pageInfo{hasNextPage endCursor} nodes{id number title projectItems(first:100){nodes{project{id}}}}}}}"""
+  pageInfo{hasNextPage endCursor} nodes{id number title projectItems(first:100){nodes{project{id}}}
+    closedByPullRequestsReferences(first:100){nodes{id state repository{nameWithOwner}}}}}}}"""
 
 
 def issues_off_board(repo: str, board_id: str) -> list[dict]:
@@ -1628,18 +1629,27 @@ SYNC_ITEMS = """query($id:ID!,$after:String){node(id:$id){... on ProjectV2{
   items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
     status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
     content{__typename ... on Issue{number title state repository{nameWithOwner} id
-      closedByPullRequestsReferences(first:100,includeClosedPrs:true){nodes{number mergedAt state isDraft repository{nameWithOwner}}}
+      closedByPullRequestsReferences(first:100,includeClosedPrs:true){nodes{id number mergedAt state repository{nameWithOwner}}}
       timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}
     ... on PullRequest{number title state repository{nameWithOwner} id}}}}}}}"""
 
 # The repo's open PRs with the issues GitHub says each closes, and those of them linked by hand,
 # in the PR's Development box rather than by its description, and the branch each merges into.
-OPEN_PRS = """query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
+# What sync reads of an open PR to tell which issues it closes, and which by mistake.
+PR_FIELDS = (
+    "id number title isDraft createdAt body repository{nameWithOwner} "
+    "closes:closingIssuesReferences(first:50){nodes{id number title state closedAt "
+    "repository{nameWithOwner}}} "
+    "byHand:closingIssuesReferences(first:50,userLinkedOnly:true){nodes{id}}"
+)
+OPEN_PRS = (
+    """query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
   defaultBranchRef{name}
   pullRequests(states:OPEN,first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{
-    id number title isDraft createdAt body baseRefName projectItems(first:100){nodes{project{id}}}
-    closes:closingIssuesReferences(first:50){nodes{id number title state closedAt repository{nameWithOwner}}}
-    byHand:closingIssuesReferences(first:50,userLinkedOnly:true){nodes{id}}}}}}"""
+    baseRefName projectItems(first:100){nodes{project{id}}} """
+    + PR_FIELDS
+    + "}}}}"
+)
 
 # GitHub's closing words. One before an issue's reference anywhere in a PR's description links the
 # issue, so the PR closes it when it merges into the default branch.
@@ -1708,28 +1718,49 @@ def closing_line(body: str, repo: str, where: str, number: int) -> bool:
     )
 
 
+def prs_by_id(ids: list[str]) -> list[dict]:
+    """The PRs with these node ids, 50 at a time, as open_prs gives them."""
+    prs = []
+    for start in range(0, len(ids), 50):
+        batch = ids[start : start + 50]
+        got = graphql(
+            "query{"
+            + " ".join(
+                f"p{n}:node(id:{json.dumps(id)}){{... on PullRequest{{{PR_FIELDS}}}}}"
+                for n, id in enumerate(batch)
+            )
+            + "}"
+        )
+        prs += filter(None, (got.get(f"p{n}") for n in range(len(batch))))
+    return prs
+
+
 def mislinked(repo: str, pr: dict) -> dict[str, str]:
     """The issues an open PR closes by mistake, by node id, each with why: one its description
     links in a sentence rather than on a line of its own, such as a status update it quotes, or one
     closed before the PR opened. The board's Pull request linked to issue workflow moves such an
-    issue, and the merge closes it."""
+    issue, and the merge closes it. The PR may be in another repo than the board's, which names
+    issues from its own."""
     by_hand = {i["id"] for i in filter(None, pr["byHand"]["nodes"])}
+    home = (pr.get("repository") or {}).get("nameWithOwner") or repo
     wrong = {}
     for issue in filter(None, pr["closes"]["nodes"]):
         where = issue["repository"]["nameWithOwner"]
-        ref = named(repo, where, issue["number"])
+        # Named as the PR's description would name it.
+        ref = named(home, where, issue["number"])
+        pr_ref = named(repo, home, pr["number"])
         # GitHub gives each time as UTC in one format, so the strings sort as the times do.
         if issue["state"] == "CLOSED" and (issue["closedAt"] or "") < pr["createdAt"]:
             wrong[issue["id"]] = (
-                f"PR #{pr['number']} would close {ref} {issue['title']}, which was closed "
+                f"PR {pr_ref} would close {ref} {issue['title']}, which was closed "
                 f"before the PR opened. Reword the PR's description so no closing word comes "
                 f"before {ref}"
             )
         elif issue["id"] not in by_hand and not closing_line(
-            pr["body"] or "", repo, where, issue["number"]
+            pr["body"] or "", home, where, issue["number"]
         ):
             wrong[issue["id"]] = (
-                f"PR #{pr['number']} would close {ref} {issue['title']}, which its description "
+                f"PR {pr_ref} would close {ref} {issue['title']}, which its description "
                 f"links in a sentence. If the PR finishes it, put Closes {ref} on a line of its "
                 f"own; if not, reword the description so no closing word comes before {ref}"
             )
@@ -1808,20 +1839,35 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
         if not (linked or pr["isDraft"] or placed):
             waits.append(pr)
 
-    # The open PRs in other repos that close an issue on the board, which GitHub links to it and
-    # open_prs, reading the board's repo alone, doesn't see.
-    for item in items:
-        c = (item or {}).get("content") or {}
-        if c.get("__typename") != "Issue" or c.get("state") != "OPEN":
-            continue
+    # The open PRs in other repos that GitHub links to an open issue on the board or off it,
+    # which open_prs, reading the board's repo alone, doesn't see. GitHub links only a PR into
+    # its repo's default branch, so the issues one closes are those it links.
+    open_issues = [
+        c
+        for c in (((i or {}).get("content") or {}) for i in items)
+        if c.get("__typename") == "Issue" and c.get("state") == "OPEN"
+    ] + off
+    others = [
+        pr["id"]
+        for issue in open_issues
         for pr in filter(
-            None, (c.get("closedByPullRequestsReferences") or {}).get("nodes", [])
+            None, (issue.get("closedByPullRequestsReferences") or {}).get("nodes", [])
+        )
+        if pr.get("state") == "OPEN"
+        and pr["repository"]["nameWithOwner"].casefold() != repo.casefold()
+    ]
+    for pr in prs_by_id(list(dict.fromkeys(others))):
+        # What it links by mistake on this board alone: the rest is its own repo's business.
+        wrong = {k: v for k, v in mislinked(repo, pr).items() if k in on_board}
+        reword += wrong.values()
+        for id in dict.fromkeys(
+            i["id"]
+            for i in filter(None, pr["closes"]["nodes"])
+            if i["id"] in on_board and i["id"] not in wrong
         ):
-            where = pr["repository"]["nameWithOwner"]
-            if where.casefold() != repo.casefold() and pr.get("state") == "OPEN":
-                (drafted if pr.get("isDraft") else closing)[c["id"]].append(
-                    named(repo, where, pr["number"])
-                )
+            (drafted if pr["isDraft"] else closing)[id].append(
+                named(repo, pr["repository"]["nameWithOwner"], pr["number"])
+            )
 
     def waiting(label: str, status: str | None, prs: list[str]) -> dict | None:
         """Where an open issue that open PRs close goes: In Review. On a board without it, an
