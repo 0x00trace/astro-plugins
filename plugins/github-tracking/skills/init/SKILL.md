@@ -51,7 +51,7 @@ Run `board.py views`, unless the user has said they don't want them. It gives a 
 
 ## 4. Set up its labels
 
-Run `board.py labels`. It lists the type labels the repo lacks (`feat`, `fix`, `docs`, `test`, `chore` and `refactor`), those it has with no description, and GitHub's stock labels `bug`, `enhancement` and `documentation` that fold into `fix`, `feat` and `docs`, with the issues and PRs that carry each. If it lists labels to make or describe, run `board.py labels --apply`: it changes no issue, and keeps a color the user chose.
+Run `board.py labels`. It lists the type labels the repo lacks (`feat`, `fix`, `docs`, `test`, `chore` and `refactor`), those it has with no description, and GitHub's stock labels `bug`, `enhancement` and `documentation` that fold into `fix`, `feat` and `docs`, with the issues and PRs that carry each. It also lists the open issues whose title starts with a scope, as `ci: …`, that lack that scope's area label, `area/ci`. If it lists labels to make or describe, or area labels to add, run `board.py labels --apply`: it removes no label from an issue, and keeps a color the user chose.
 
 If it lists stock labels to fold in, ask the user first, as it deletes labels: say which issues and PRs move onto which type label, and that the stock labels go. Mention any issue form in `.github/ISSUE_TEMPLATE/` that names one, which would then file issues with no label. On their yes, run `board.py labels --merge`. Without it, leave them.
 
