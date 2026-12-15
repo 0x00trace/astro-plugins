@@ -15,9 +15,19 @@ import approve
 import board
 import migrate
 
-SKILLS = ["track", "show", "start", "file", "update", "plan", "init", "migrate"]
+SKILLS = [
+    "track",
+    "show",
+    "start",
+    "file",
+    "update",
+    "plan",
+    "triage",
+    "init",
+    "migrate",
+]
 # The skills a user runs as commands, which share track's allowed-tools (approve.LOADS).
-COMMAND_SKILLS = ["show", "start", "file", "update", "plan"]
+COMMAND_SKILLS = ["show", "start", "file", "update", "plan", "triage"]
 # A rule that pre-approves one of the plugin's scripts.
 SCRIPT_RULE = re.compile(
     r"Bash\(python3 (\$\{CLAUDE_PLUGIN_ROOT\}/scripts/\w+\.py)( [^)]*)?\)"
@@ -32,6 +42,7 @@ GH_READS = {
     "file": set(),
     "update": {"gh pr view"},
     "plan": {"gh issue view", "gh issue list"},
+    "triage": {"gh issue view", "gh issue list"},
     "init": {"gh repo view"},
 }
 INIT_REPO_VIEW = "gh repo view --json nameWithOwner --jq .nameWithOwner"
@@ -247,6 +258,10 @@ class BoardSkillsTest(unittest.TestCase):
                 "close-milestone",
             },
         )
+        self.assertEqual(
+            named["triage"],
+            {"show", "milestones", "priority", "milestone", "label", "sub", "file"},
+        )
         for command in set().union(*named.values()):
             code, _ = help_text(board.main, [command, "--help"])
             self.assertEqual(code, 0, command)
@@ -354,11 +369,23 @@ class TrackTest(unittest.TestCase):
     def test_every_operation_but_start_is_a_board_py_command(self):
         self.assertEqual(
             self.operations(),
-            ["show", "file", "start", "move", "priority", "sub", "update", "plan"],
+            [
+                "show",
+                "file",
+                "start",
+                "move",
+                "priority",
+                "sub",
+                "update",
+                "plan",
+                "triage",
+            ],
         )
         _, out = help_text(board.main, ["--help"])
         commands = set(re.search(r"\{([a-z,-]+)\}", out).group(1).split(","))
-        self.assertLessEqual(set(self.operations()) - {"start", "plan"}, commands)
+        self.assertLessEqual(
+            set(self.operations()) - {"start", "plan", "triage"}, commands
+        )
 
     def test_it_moves_an_issue_to_the_status_views_adds_when_its_pr_opens(self):
         # The status by the name views gives it, which sync moves an issue to once its PR opens,
@@ -641,6 +668,57 @@ class PlanTest(unittest.TestCase):
 
     def test_it_changes_nothing_until_the_user_says_yes(self):
         self.assertIn("change nothing on GitHub until the user says yes", self.body)
+
+
+class TriageTest(unittest.TestCase):
+    def setUp(self):
+        self.front, body = skill("triage")
+        self.body = " ".join(body.split())
+
+    def test_it_reads_each_open_issue_s_labels_milestone_parent_and_last_change(self):
+        read = "gh issue list --state open --limit 1000 --json number,title,labels,milestone,parent,updatedAt"
+        self.assertIn(read, self.body)
+        self.assertIn("ask the user to update gh", self.body)
+        # The hook approves the read, as it does track's.
+        self.assertTrue(approve.approves(read, list(approve.READS)))
+
+    def test_it_suggests_a_priority_milestone_and_label_in_one_table(self):
+        for said in (
+            "A priority, one of the board's priorities",
+            "A milestone: the open milestone the issue gets to",
+            "A type label, `feat`, `fix`, `docs`, `test`, `chore` or `refactor`",
+            "Show the suggestions in one table",
+        ):
+            self.assertIn(said, self.body)
+
+    def test_it_changes_nothing_until_the_user_says_yes(self):
+        self.assertIn("Change nothing on GitHub until the user says yes", self.body)
+        self.assertIn("apply only what they approved", self.body)
+
+    def test_it_closes_duplicates_and_stale_issues_only_with_gh_issue_close(self):
+        # board.py closes no issue, and the skill doesn't pre-approve gh issue close, so each
+        # close asks the user first.
+        self.assertIn("more than 90 days ago", self.body)
+        self.assertIn("Likely duplicates", self.body)
+        self.assertIn(
+            "Close each duplicate or stale issue the user said yes to with `gh issue close`, "
+            "which asks first",
+            self.body,
+        )
+        self.assertNotIn("gh issue close", self.front["allowed-tools"])
+        self.assertFalse(
+            approve.approves(
+                "gh issue close 14 --reason 'not planned'", list(approve.READS)
+            )
+        )
+
+    def test_it_links_sub_issues_and_makes_a_parent_only_with_a_yes(self):
+        self.assertIn("Sub-issue links", self.body)
+        self.assertIn("board.py sub 10 12 13", self.body)
+        self.assertIn(
+            "Make a new parent issue only when the user said yes to it", self.body
+        )
+        self.assertIn("Leave an issue that already has a parent under it", self.body)
 
 
 class BlockedTest(unittest.TestCase):

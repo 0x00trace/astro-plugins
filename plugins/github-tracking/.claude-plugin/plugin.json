@@ -1,7 +1,7 @@
 {
   "name": "github-tracking",
   "version": "0.18.0",
-  "description": "Keeps a repo's GitHub issues, milestones and Projects board true while Claude works. Its track skill says which work gets an issue, how to write one and how the board works, and a script files issues onto the board, moves issues and PRs on it, sets their priority, makes sub-issues and posts status updates, so no CLAUDE.md keeps a project's ids. /github-tracking:show says where the board stands, /github-tracking:start and /github-tracking:file start and file issues, /github-tracking:update posts a status update, and /github-tracking:plan breaks a goal into issues and reviews the milestones. /github-tracking:init sets up the board and its views, and /github-tracking:migrate moves a repo's corkboard items onto it.",
+  "description": "Keeps a repo's GitHub issues, milestones and Projects board true while Claude works. Its track skill says which work gets an issue, how to write one and how the board works, and a script files issues onto the board, moves issues and PRs on it, sets their priority, makes sub-issues and posts status updates, so no CLAUDE.md keeps a project's ids. /github-tracking:show says where the board stands, /github-tracking:start and /github-tracking:file start and file issues, /github-tracking:update posts a status update, /github-tracking:plan breaks a goal into issues and reviews the milestones, and /github-tracking:triage gives open issues a priority, milestone and label. /github-tracking:init sets up the board and its views, and /github-tracking:migrate moves a repo's corkboard items onto it.",
   "author": {
     "name": "0x00trace"
   },
