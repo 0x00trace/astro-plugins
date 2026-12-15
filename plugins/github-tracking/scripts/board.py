@@ -1629,7 +1629,7 @@ SYNC_ITEMS = """query($id:ID!,$after:String){node(id:$id){... on ProjectV2{
 OPEN_PRS = """query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
   defaultBranchRef{name}
   pullRequests(states:OPEN,first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{
-    id number title isDraft createdAt body baseRefName
+    id number title isDraft createdAt body baseRefName projectItems(first:100){nodes{project{id}}}
     closes:closingIssuesReferences(first:50){nodes{id number title state closedAt repository{nameWithOwner}}}
     byHand:closingIssuesReferences(first:50,userLinkedOnly:true){nodes{id}}}}}}"""
 
@@ -1771,20 +1771,21 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
         reword += wrong.values()
         # The open issues it closes. One that closes none, such as one whose issues are all
         # closed or one into another branch whose description names no open issue sync can
-        # find, shows in no issue's row at In Review, so it waits for review on its own.
-        ids = [
-            i["id"]
-            for i in filter(None, pr["closes"]["nodes"])
-            if i["id"] not in wrong and i["state"] == "OPEN"
+        # find, shows in no issue's row at In Review, so it waits for review on its own. One
+        # GitHub links to an open issue by mistake shows in that issue's row.
+        linked = [
+            i["id"] for i in filter(None, pr["closes"]["nodes"]) if i["state"] == "OPEN"
         ]
-        if not pr["into_default"]:
-            ids += [
-                known[(w.casefold(), n)]
-                for w, n in closing_refs(pr["body"] or "", repo)
-                if (w.casefold(), n) in known
-            ]
-        if not ids:
+        named_ = [
+            known[(w.casefold(), n)]
+            for w, n in (
+                [] if pr["into_default"] else closing_refs(pr["body"] or "", repo)
+            )
+            if (w.casefold(), n) in known
+        ]
+        if not linked and not named_:
             alone[pr["id"]] = pr
+        ids = [i for i in linked if i not in wrong] + named_
         for id in dict.fromkeys(ids):
             (drafted if pr["isDraft"] else closing)[id].append(f"#{pr['number']}")
 
@@ -1879,7 +1880,12 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
         )
         moves.append((issue["id"], ref, option))
     for pr in alone.values():
-        if not pr["isDraft"]:
+        # One archived on the board isn't among its items, but the board is among the PR's.
+        archived = any(
+            ((i or {}).get("project") or {}).get("id") == b["id"]
+            for i in (pr.get("projectItems") or {}).get("nodes", [])
+        )
+        if not pr["isDraft"] and not archived:
             ref = f"#{pr['number']}"
             moves.append((pr["id"], ref, waiting(ref, None, "it waits for review")))
 

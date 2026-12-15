@@ -817,6 +817,7 @@ class FakeGh:
         for page in self.prs:
             for pr in page:
                 if pr["id"] == node:
+                    pr["projectItems"]["nodes"].append({"project": {"id": v["p"]}})
                     self.pages[-1].append(
                         item(name, pr["number"], pr["title"], kind="PullRequest")
                     )
@@ -2735,11 +2736,12 @@ def open_pr(
     by_hand=(),
     title="t",
     base="main",
+    boards=(),
 ):
     """One of the repo's open PRs. issues: those GitHub says it closes, each as its number in o/r
     or from closes. body: its description, a Closes line for each by default. by_hand: the numbers
     of those linked in its Development box. base: the branch it merges into, where the repo's
-    default is main."""
+    default is main. boards: the boards it's on, archived there or not."""
     linked = [closes(i) if isinstance(i, int) else i for i in issues]
     if body is None:
         body = "".join(f"Closes #{i['number']}\n" for i in linked)
@@ -2751,6 +2753,7 @@ def open_pr(
         "createdAt": created,
         "body": body,
         "baseRefName": base,
+        "projectItems": {"nodes": [{"project": {"id": b}} for b in boards]},
         "closes": {"nodes": linked},
         "byHand": {
             "nodes": [{"id": i["id"]} for i in linked if i["number"] in by_hand]
@@ -3189,6 +3192,36 @@ class Sync(BoardTest):
                 ),
             ],
         )
+
+    def test_a_pr_that_links_an_open_issue_by_mistake_stays_off_the_board(self):
+        # GitHub links it to #7, so it shows in #7's row.
+        self.use(
+            FakeGh(
+                pages=[[item("Todo", 7, "a")]],
+                prs=[[open_pr(40, [closes(7, "a")], body="This fixes #7 partly.\n")]],
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "Nothing to move.",
+                "PR descriptions to reword:",
+                (
+                    "  PR #40 would close #7 a, which its description links in a sentence. "
+                    "If the PR finishes it, put Closes #7 on a line of its own; if not, "
+                    "reword the description so no closing word comes before #7"
+                ),
+            ],
+        )
+
+    def test_leaves_off_the_board_a_pr_archived_on_it(self):
+        # An archived item isn't among the board's items, but the board is among the PR's.
+        self.use(
+            FakeGh(
+                prs=[[open_pr(295, boards=("PVT20",)), open_pr(296, boards=("PVT99",))]]
+            )
+        )
+        self.assertEqual(board.sync("o/r", None), ["#296 is In Review on Printborn"])
 
     def test_a_number_too_long_to_be_an_issue_s_is_no_issue(self):
         # Python refuses to read more than 4300 digits as a number, which stopped sync.
