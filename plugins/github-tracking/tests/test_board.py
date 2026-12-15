@@ -334,6 +334,8 @@ class FakeGh:
         self.label_race = set(label_race)
         self.cant_label = cant_label
         self.made_labels, self.filed = [], []
+        # The comments posted, as (repo, number, body).
+        self.comments = []
         # The milestones made, by POST, and the issues and PRs put in one, by PATCH.
         self.made_milestones, self.milestoned = [], []
         # in_milestones: the title of the milestone an issue or PR is in, by its number.
@@ -430,6 +432,19 @@ class FakeGh:
         self.calls.append(args)
         if args[:2] == ("repo", "view"):
             return "o/r\n"
+        comments = re.fullmatch(r"repos/([^/]+/[^/]+)/issues/(\d+)/comments", args[1])
+        if args[0] == "api" and comments and "POST" in args:
+            where, number = comments[1], int(comments[2])
+            if where == "o/r" and number not in self.contents:
+                raise board.Fail("gh: Not Found (HTTP 404)")
+            self.comments.append((where, number, json.loads(input)["body"]))
+            self.after_change("POST comments")
+            return json.dumps(
+                {
+                    "html_url": f"https://github.com/{where}/issues/{number}"
+                    f"#issuecomment-{len(self.comments)}"
+                }
+            )
         issue = next(
             (a for a in args[1:4] if re.fullmatch(r"repos/[^/]+/[^/]+/issues/\d+", a)),
             None,
@@ -3690,6 +3705,62 @@ class Milestones(BoardTest):
         self.assertEqual([c for c in fake.calls if "mutation" in " ".join(c)], [])
 
 
+class Comment(BoardTest):
+    def test_posts_the_body_on_the_issue_and_prints_its_url(self):
+        fake = self.use(FakeGh())
+        body = "Stopped here. Done: the parser. Next: its tests. Branch: feat/7-x.\n"
+        code, out, err = self.run_main("comment", "7", "--body", body)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out, "Commented on #7: https://github.com/o/r/issues/7#issuecomment-1\n"
+        )
+        self.assertEqual(fake.comments, [("o/r", 7, body)])
+        self.assertIn(
+            ("api", "repos/o/r/issues/7/comments", "-X", "POST", "--input", "-"),
+            fake.calls,
+        )
+
+    def test_comments_on_an_item_in_another_repo_by_its_url_or_name(self):
+        for ref in ("https://github.com/x/y/issues/12", "x/y#12"):
+            with self.subTest(ref=ref):
+                fake = self.use(FakeGh())
+                code, out, err = self.run_main("comment", ref, "--body", "b")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(fake.comments, [("x/y", 12, "b")])
+                self.assertIn("Commented on x/y#12: ", out)
+
+    def test_takes_a_body_that_starts_with_a_dash_given_with_equals(self):
+        fake = self.use(FakeGh())
+        code, _, err = self.run_main("comment", "7", "--body=-x")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.comments, [("o/r", 7, "-x")])
+
+    def test_refuses_an_empty_body(self):
+        for body in ("", "  \n"):
+            with self.subTest(body=body):
+                fake = self.use(FakeGh())
+                code, _, err = self.run_main("comment", "7", "--body", body)
+                self.assertEqual(code, 1)
+                self.assertIn("the comment's body is empty", err)
+                self.assertEqual(fake.comments, [])
+
+    def test_says_an_item_that_isn_t_there(self):
+        fake = self.use(FakeGh())
+        code, _, err = self.run_main("comment", "99", "--body", "b")
+        self.assertEqual(code, 1)
+        self.assertIn("Not Found", err)
+        self.assertEqual(fake.comments, [])
+
+    def test_after_a_gateway_error_it_posts_nothing_again_and_says_to_look(self):
+        # GitHub may have posted it before the error, and a comment posted twice stays twice.
+        fake = self.through_gh(FakeGh(gateway={"POST comments"}))
+        code, _, err = self.run_main("comment", "7", "--body", "b")
+        self.assertEqual(code, 1)
+        self.assertIn("the comment may have been posted", err)
+        self.assertIn("gh issue view 7 --repo o/r --comments", err)
+        self.assertEqual(fake.comments, [("o/r", 7, "b")])
+
+
 class NewMilestone(BoardTest):
     """new-milestone makes a milestone the way projects usually do: with a description, a due
     date when one is set, and a title no other milestone has."""
@@ -4186,6 +4257,23 @@ class NotYours(BoardTest):
                     "doesn't post status updates there, even with --not-mine", err
                 )
                 self.assertEqual(fake.mutations("createProjectV2StatusUpdate"), [])
+
+    def test_comment_refuses_it_even_with_not_mine(self):
+        # comment posts a body's text, as file does, on an issue anyone can read.
+        for argv in (
+            ["comment", "7", "--body", "a secret"],
+            ["comment", "7", "--body", "a secret", "--not-mine"],
+        ):
+            with self.subTest(argv=argv):
+                fake = self.use(FakeGh(permission="WRITE"))
+                code, _, err = self.run_main(*argv)
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    "o/r belongs to o, and your permission on it is write", err
+                )
+                self.assertIn("doesn't comment there, even with --not-mine", err)
+                self.assertIn("gh issue comment", err)
+                self.assertEqual(fake.comments, [])
 
     def test_new_milestone_refuses_it_even_with_not_mine(self):
         # new-milestone posts a title and a description, as file posts a body.

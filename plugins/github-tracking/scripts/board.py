@@ -897,6 +897,35 @@ def tick(repo: str, ref: str, numbers: list[int] | None) -> str:
     return "\n".join(out)
 
 
+def comment(repo: str, ref: str, body: str) -> str:
+    """Post a comment on an issue or PR given by its number, OWNER/NAME#N or URL: a decision, an
+    approach dropped, a blocker, or where the work stopped, so the next session or the user can
+    pick it up from GitHub."""
+    if not body.strip():
+        raise Fail("the comment's body is empty")
+    owner, name, number = parse(repo, ref)
+    where = f"{owner}/{name}"
+    try:
+        made = json.loads(
+            gh(
+                "api",
+                f"repos/{where}/issues/{number}/comments",
+                "-X",
+                "POST",
+                "--input",
+                "-",
+                input=json.dumps({"body": body}),
+                once=True,
+            )
+        )
+    except Unsure as unsure:
+        raise Fail(
+            f"the comment may have been posted: {unsure}. Look for it with gh issue view "
+            f"{number} --repo {shlex.quote(where)} --comments before you post it again"
+        ) from None
+    return f"Commented on {named(repo, where, number)}: {made['html_url']}"
+
+
 def update(repo: str, project: int | None, status: str, body: str) -> str:
     if status not in UPDATE_STATUSES:
         raise Fail(
@@ -2737,6 +2766,18 @@ def main(argv: list[str] | None = None) -> int:
         help="list from this time, such as 2026-12-10T23:34:59Z, in place of the latest status "
         "update's",
     )
+    co = commands.add_parser(
+        "comment",
+        parents=[options, writes],
+        help="post a comment on an issue or PR: a decision, an approach dropped, a blocker or "
+        "where the work stopped",
+    )
+    co.add_argument("item", help="its number, OWNER/NAME#N or URL")
+    co.add_argument(
+        "--body",
+        required=True,
+        help="its body, as Markdown text, as for file",
+    )
     t = commands.add_parser(
         "tick",
         parents=[options, writes],
@@ -2831,17 +2872,25 @@ def main(argv: list[str] | None = None) -> int:
             changed = sorted(
                 {repo_of(repo, ref) for ref in (args.parent, *args.children)}
             )
-        # tick changes the issue, which a URL can put in another repo too.
+        # tick changes the issue, which a URL can put in another repo too, as comment does.
         if args.command == "tick":
             changed = [repo_of(repo, args.issue)]
+        if args.command == "comment":
+            changed = [repo_of(repo, args.item)]
         theirs = next(filter(None, map(not_mine, changed)), None)
-        # file, update and new-milestone post text, and --not-mine is a flag Claude adds
+        # file, comment, update and new-milestone post text, and --not-mine is a flag Claude adds
         # itself, so they post only in the user's own repos and on their boards. Anyone can open
         # an issue in a public repo, and a board's owner can give the user a say on it.
         if theirs and args.command == "file":
             raise Fail(
                 f"{theirs}, so board.py doesn't file issues there, even with --not-mine. "
                 "File one by the repo's own process with gh issue create, which the skills "
+                "don't pre-approve, so the user sees it first"
+            )
+        if theirs and args.command == "comment":
+            raise Fail(
+                f"{theirs}, so board.py doesn't comment there, even with --not-mine. "
+                "Comment by the repo's own process with gh issue comment, which the skills "
                 "don't pre-approve, so the user sees it first"
             )
         if theirs and args.command == "update":
@@ -2910,6 +2959,8 @@ def main(argv: list[str] | None = None) -> int:
                 out = "\n".join(sub(repo, args.parent, args.children, said))
             elif args.command == "tick":
                 out = tick(repo, args.issue, None if args.all else args.items)
+            elif args.command == "comment":
+                out = comment(repo, args.item, args.body)
             elif args.command == "milestones":
                 out = milestones(repo, theirs)
             elif args.command == "milestone":
