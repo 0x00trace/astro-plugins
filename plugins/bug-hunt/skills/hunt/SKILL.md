@@ -2,7 +2,7 @@
 name: hunt
 description: Hunt for bugs and prove each one by reproducing it. With no arguments, maps the whole codebase into components and sends a read-only hunter through each, riskiest first. Also takes paths, an area or a symptom in words, or a change (diff, PR, branch, range), which Claude Code's /code-review reviews first; "confirm" reproduces findings already in the conversation. Reports confirmed bugs with the failing test that shows each, suspected ones with the repro that would confirm them, and which components were and weren't hunted. Use when the user asks to hunt or find bugs in a codebase, component or area, to check code that has never been reviewed, or to confirm review findings by reproducing them. When starting it yourself after a change, pass `diff` or the paths changed: with no arguments it hunts the whole codebase, which costs far more.
 argument-hint: "[nothing for the whole codebase | paths | an area or symptom | diff | PR | branch or A..B | confirm]"
-allowed-tools: Bash(git rev-parse *), Bash(git status *), Bash(git log *), Bash(git diff *), Bash(git branch *), Bash(git merge-base *), Bash(git ls-files *), Bash(gh pr view *), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/inventory.py), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/inventory.py *), Bash(python3 '${CLAUDE_SKILL_DIR}/scripts/inventory.py'), Bash(python3 '${CLAUDE_SKILL_DIR}/scripts/inventory.py' *)
+allowed-tools: Bash(git rev-parse *), Bash(git status *), Bash(git log *), Bash(git diff *), Bash(git branch *), Bash(git merge-base *), Bash(git ls-files *), Bash(gh pr view --json number), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/inventory.py), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/inventory.py *), Bash(python3 '${CLAUDE_SKILL_DIR}/scripts/inventory.py'), Bash(python3 '${CLAUDE_SKILL_DIR}/scripts/inventory.py' *)
 ---
 
 # Hunt bugs and reproduce them
@@ -109,7 +109,7 @@ When it runs in the background, its findings arrive in a later message. Wait for
 
 If you can't start it, because the skill isn't available to you or the call is refused, tell the user to run `/code-review TARGET` and then `/bug-hunt:hunt confirm`, and stop.
 
-The repros in step 5 run against the working tree, so it has to hold the change: `diff`, the current branch, a PR whose branch is checked out (`gh pr view N --json headRefName`), or a branch, commit or range that HEAD contains (`git merge-base --is-ancestor REF HEAD`). Otherwise skip step 5, keep the findings suspected, and tell the user to check out the change and run `/bug-hunt:hunt confirm`.
+The repros in step 5 run against the working tree, so it has to hold the change: `diff`, the current branch, a PR whose branch is checked out (`gh pr view --json number` prints the number of the current branch's PR), or a branch, commit or range that HEAD contains (`git merge-base --is-ancestor REF HEAD`). Otherwise skip step 5, keep the findings suspected, and tell the user to check out the change and run `/bug-hunt:hunt confirm`.
 
 ## 5. Confirm each finding
 
