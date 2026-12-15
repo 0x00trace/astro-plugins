@@ -3858,7 +3858,7 @@ class Sync(BoardTest):
 
     def test_stops_when_the_rest_of_a_pr_s_issues_can_t_be_read(self):
         # The PR goes, or can't be read, between sync's first read of it and the next page. Part
-        # of its list would make sync wrong, so it stops and moves nothing.
+        # of its list would make sync wrong, so it stops with gh's error and moves nothing.
         numbers = range(1, 61)
         fake = FakeGh(
             pages=[[item("Todo", n) for n in numbers]],
@@ -3869,7 +3869,7 @@ class Sync(BoardTest):
         self.use(fake)
         with self.assertRaisesRegex(
             board.Fail,
-            r"^couldn't read the rest of the issues PR #100 closes; run sync again$",
+            r"^gh: Could not resolve to a node with the global id of 'PR100'$",
         ):
             board.sync("o/r", None)
         self.assertEqual(self.moved(), [])

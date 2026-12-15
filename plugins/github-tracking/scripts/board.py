@@ -2558,21 +2558,11 @@ def open_prs(repo: str) -> list[dict]:
                 for key, (args, fields) in CLOSES_FIELDS.items():
                     got = pr[key]
                     while (got.get("pageInfo") or {}).get("hasNextPage"):
-                        # Part of the list would make sync wrong, so stop without it.
-                        try:
-                            node = graphql(
-                                MORE_CLOSES % (args, fields),
-                                id=pr["id"],
-                                after=got["pageInfo"]["endCursor"],
-                            )["node"]
-                        except Fail:
-                            node = None
-                        if not node:
-                            raise Fail(
-                                f"couldn't read the rest of the issues PR #{pr['number']} "
-                                "closes; run sync again"
-                            )
-                        got = node["closingIssuesReferences"]
+                        got = graphql(
+                            MORE_CLOSES % (args, fields),
+                            id=pr["id"],
+                            after=got["pageInfo"]["endCursor"],
+                        )["node"]["closingIssuesReferences"]
                         pr[key]["nodes"] += got["nodes"]
             return prs
         after = page["pageInfo"]["endCursor"]
