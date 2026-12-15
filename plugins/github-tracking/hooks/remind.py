@@ -8,8 +8,10 @@ move merged work to Done, and post the status update after the last merge. About
 that opened a PR never moved its issue to In Review, and about half that merged one posted no
 status update (#273). So this PostToolUse hook reminds Claude right after the command.
 
-It reads a command as approve.py's hold on gh issue does: only its head, up to its first quote or
-heredoc, so gh pr create in a commit message or a PR's body doesn't count. It adds nothing for a
+It finds gh pr create and gh pr merge as approve.py's hold finds gh issue, in a command's head, up
+to its first quote or heredoc, so one in a commit message or a PR's body doesn't count. It reads
+the merge's own words with their quotes taken off, as Code Mode's $ quotes each value it splices
+in, to tell a merge from one that turns auto-merge on or off. It adds nothing for a
 subagent's command or one that failed, and any failure of its own leaves the command's result as
 it was. Stdlib only, as it runs after every Bash call.
 """
@@ -39,40 +41,87 @@ VALUED = frozenset(
 )
 
 
-def words_of(rest: str) -> list[str]:
-    """The words of a command up to the next one, with quotes taken off as a shell does, as Code
-    Mode's $ single-quotes each value it splices in. An unclosed quote ends them."""
-    lexer = shlex.shlex(rest, posix=True, punctuation_chars=";&|()\n")
-    lexer.whitespace = " \t\r"
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    words = []
+# Where a command ends, and where a word ends.
+ENDS = ";&|()\n"
+BREAKS = " \t\r<>" + ENDS
+# A redirect, such as > FILE, 2>/dev/null or 2>&1, whose target is in it when it ends in &N.
+REDIRECT = re.compile(r"\d*(?:>>|>\||<>|<<<|[<>])(&\d*-?)?")
+
+
+def word_at(rest: str, i: int) -> tuple[str | None, int]:
+    """The word that starts at i, with its quotes taken off as a shell does, and where it ends.
+    None for a word with $ or a backtick outside single quotes, which only the shell can fill in.
+    Raises ValueError at an unclosed quote."""
+    out, filled = [], False
+    while i < len(rest) and rest[i] not in BREAKS:
+        c = rest[i]
+        if c == "'":
+            end = rest.index("'", i + 1)
+            out.append(rest[i + 1 : end])
+            i = end + 1
+        elif c == '"':
+            i += 1
+            while rest[i] != '"':
+                if rest[i] == "\\" and rest[i + 1] in '"\\$`':
+                    i += 1
+                elif rest[i] in "$`":
+                    filled = True
+                out.append(rest[i])
+                i += 1
+            i += 1
+        elif c == "\\" and i + 1 < len(rest):
+            out.append(rest[i + 1])
+            i += 2
+        else:
+            filled = filled or c in "$`"
+            out.append(c)
+            i += 1
+    return (None if filled else "".join(out)), i
+
+
+def words_of(rest: str) -> list[str | None]:
+    """The words of a command up to the next one, as word_at gives them, as Code Mode's $
+    single-quotes each value it splices in. A redirect and its target aren't words, and an
+    unclosed quote ends them."""
+    words, i = [], 0
     try:
-        for token in lexer:
-            if not token.strip(";&|()\n"):
+        while i < len(rest):
+            if rest[i] in " \t\r":
+                i += 1
+                continue
+            if rest[i] in ENDS:
                 break
-            words.append(token)
-    except ValueError:
+            redirect = REDIRECT.match(rest, i)
+            if redirect:
+                i = redirect.end()
+                if not redirect[1]:
+                    while i < len(rest) and rest[i] in " \t":
+                        i += 1
+                    _, i = word_at(rest, i)
+                continue
+            word, i = word_at(rest, i)
+            words.append(word)
+    except (ValueError, IndexError):
         pass
     return words
 
 
-def merge_target(words: list[str]) -> tuple[str, list[str]]:
-    """gh pr merge's PR, as its number, URL or branch, or "" for the current branch's, and its
-    -R option as gh pr checks and gh pr view take it, or none."""
+def merge_target(words: list[str | None]) -> tuple[str | None, list[str | None]]:
+    """gh pr merge's PR, as its number, URL or branch, "" for the current branch's, or None when
+    the shell fills it in, and its -R option as gh pr checks and gh pr view take it, or none."""
     ref, repo, i = "", [], 0
     while i < len(words):
         word = words[i]
-        if word.startswith("-R") and len(word) > 2:
+        if word is not None and word.startswith("-R") and len(word) > 2:
             repo = ["-R", word[2:].removeprefix("=")]
-        elif word.startswith("-"):
+        elif word is not None and word.startswith("-"):
             name, eq, value = word.partition("=")
             if name in VALUED and not eq:
                 value = words[i + 1] if i + 1 < len(words) else ""
                 i += 1
             if name in ("-R", "--repo"):
                 repo = ["-R", value]
-        elif not ref:
+        elif ref == "":
             ref = word
         i += 1
     return ref, repo
@@ -98,13 +147,30 @@ def reminder(command: str, root: str, has_track: bool) -> str | None:
         return None
     elif "--auto" in words:
         ref, repo = merge_target(words)
-        pr = " ".join(shlex.quote(w) for w in ([ref] if ref else []) + repo)
+        # What the shell fills in stays a placeholder, said after the commands.
+        given = ([ref] if ref != "" else []) + repo
+        filled = {"N": None in given[:1], "OWNER/NAME": None in repo}
+        pr = " ".join(
+            "N"
+            if w is None and k == 0 and ref is None
+            else "OWNER/NAME"
+            if w is None
+            else shlex.quote(w)
+            for k, w in enumerate(given)
+        )
         pr = f" {pr}" if pr else ""
+        placeholders = " and ".join(
+            f"{p} the pull request's {'number' if p == 'N' else 'repo'}"
+            for p, used in filled.items()
+            if used
+        )
         line = (
             "Auto-merge is on, so the pull request merges once the checks its default branch "
             f"requires pass. Wait for the merge (`gh pr checks{pr} --watch`, then "
-            f"`gh pr view{pr} --json state`) before you run `{board} sync` and post the "
-            "status update, in the user's own repo."
+            f"`gh pr view{pr} --json state`"
+            + (f", with {placeholders}" if placeholders else "")
+            + f"). Then, in the user's own repo, run `{board} sync` and post the status "
+            f"update. {theirs}"
         )
     else:
         line = (

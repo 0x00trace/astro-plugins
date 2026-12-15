@@ -75,13 +75,36 @@ class Reminds(unittest.TestCase):
             line("gh pr merge --repo owner/other 12 --auto"),
         )
 
+    def test_a_redirect_isn_t_the_pr(self):
+        for command in (
+            "gh pr merge --squash --auto 2>&1",
+            "gh pr merge --auto > /tmp/merge.txt",
+            "gh pr merge --auto 2>/dev/null --squash",
+        ):
+            with self.subTest(command):
+                self.assertIn("`gh pr checks --watch`", line(command))
+        self.assertIn("`gh pr checks 12 --watch`", line("gh pr merge 12 --auto 2>&1"))
+
+    def test_a_pr_the_shell_fills_in_is_left_to_claude(self):
+        # Only the shell knows what "$PR" holds, so the reminder doesn't quote it as text.
+        for command in ('gh pr merge "$PR" --squash --auto', "gh pr merge $PR --auto"):
+            with self.subTest(command):
+                said = line(command)
+                self.assertNotIn("$PR", said)
+                self.assertIn("`gh pr checks N --watch`", said)
+                self.assertIn("with N the pull request's number", said)
+
     def test_it_runs_sync_and_posts_updates_only_in_the_user_s_own_repos(self):
         # The track skill changes the board of a repo that isn't the user's only as they ask, and
         # board.py posts no status update there.
-        for command in ("gh pr create --fill", "gh pr merge 12"):
+        for command in (
+            "gh pr create --fill",
+            "gh pr merge 12",
+            "gh pr merge 12 --auto",
+        ):
             with self.subTest(command):
                 said = line(command)
-                self.assertIn("In the user's own repo", said)
+                self.assertIn("in the user's own repo", said.lower())
                 self.assertIn("isn't theirs", said)
 
     def test_after_gh_pr_create_it_says_to_sync_and_tick(self):
@@ -110,8 +133,8 @@ class Reminds(unittest.TestCase):
         said = line("gh pr merge 12 --squash --auto")
         self.assertIn("Auto-merge is on", said)
         self.assertIn(
-            "Wait for the merge (`gh pr checks 12 --watch`, then `gh pr view 12 --json state`) "
-            f"before you run {SYNC} and post the status update",
+            "Wait for the merge (`gh pr checks 12 --watch`, then `gh pr view 12 --json state`). "
+            f"Then, in the user's own repo, run {SYNC} and post the status update",
             said,
         )
         # With no PR named, gh takes the current branch's, and so do its checks and view.
