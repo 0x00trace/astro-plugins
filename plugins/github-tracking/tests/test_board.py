@@ -312,6 +312,7 @@ class FakeGh:
         prs=None,
         changes=None,
         threads=None,
+        resolve_error=None,
     ):
         """priority is the board's Priority field: None for none, its option names for a
         single select, or ("text", name) for a text field with that name."""
@@ -365,6 +366,8 @@ class FakeGh:
         # posted, as (thread id, body). resolved: the threads resolved, by id.
         self.threads = dict(threads or {})
         self.replies, self.resolved = [], []
+        # resolve_error: resolving a thread fails with it, as for someone who can't.
+        self.resolve_error = resolve_error
         # Each board with its own Status field, which updateProjectV2Field changes.
         self.boards = [
             b
@@ -605,6 +608,8 @@ class FakeGh:
                 }
             }
         elif "resolveReviewThread" in query:
+            if self.resolve_error:
+                raise board.Fail(self.resolve_error)
             self.resolved.append(vars["t"])
             by_thread[vars["t"]][1]["isResolved"] = True
             data = {"resolveReviewThread": {"thread": {"isResolved": True}}}
@@ -614,6 +619,7 @@ class FakeGh:
                 "node": found
                 and {
                     "isResolved": found[1]["isResolved"],
+                    "first": {"nodes": found[1]["comments"]["nodes"][:1]},
                     "path": found[1]["path"],
                     "line": found[1]["line"],
                     "pullRequest": {
@@ -648,8 +654,21 @@ class FakeGh:
             }
             asked = re.findall(r'(i\d+):node\(id:"([^"]+)"\)', query)
 
-            def threads_of(resolved):
-                return {"nodes": [{"isResolved": r} for r in resolved]}
+            def threads_of(threads):
+                # Each a bool, resolved, or (resolved, started by the viewer, last body).
+                threads = [
+                    t if isinstance(t, tuple) else (t, True, "") for t in threads
+                ]
+                return {
+                    "nodes": [
+                        {
+                            "isResolved": r,
+                            "first": {"nodes": [{"viewerDidAuthor": mine}]},
+                            "last": {"nodes": [{"body": body}]},
+                        }
+                        for r, mine, body in threads
+                    ]
+                }
 
             data = {}
             for alias, id in asked:
@@ -2304,7 +2323,18 @@ class Show(BoardTest):
                             41,
                             "pr",
                             kind="PullRequest",
-                            threads=(False, True, False),
+                            threads=(
+                                False,
+                                True,
+                                False,
+                                # Someone else's, and one answered and waiting on the user.
+                                (False, False, ""),
+                                (
+                                    False,
+                                    True,
+                                    "Which?\n\n<!-- board.py: waiting on the user -->",
+                                ),
+                            ),
                         ),
                         item(
                             "In Review",
@@ -3874,6 +3904,32 @@ class Threads(BoardTest):
         )
         self.assertEqual((fake.replies, fake.resolved), ([], []))
 
+    def test_counts_only_the_user_s_threads_not_waiting_on_them(self):
+        waiting = "Which name?\n\n" + "<!-- board.py: waiting on the user -->"
+        self.use(
+            FakeGh(
+                threads={
+                    9: [
+                        thread("PRRT_1", comments=[("o", "Fix.", True)]),
+                        thread("PRRT_2", comments=[("bob", "Why?", False)]),
+                        thread(
+                            "PRRT_3",
+                            comments=[("o", "Rename.", True), ("o", waiting, True)],
+                        ),
+                    ]
+                }
+            )
+        )
+        code, out, _ = self.run_main("threads", "9")
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            out.splitlines()[0], "#9 has 1 review thread to answer, of 3 unresolved:"
+        )
+        self.assertIn("2. a.py:12, thread PRRT_2 (started by @bob)", out)
+        self.assertIn("3. a.py:12, thread PRRT_3 (waiting on you)", out)
+        # The marker isn't shown.
+        self.assertNotIn("<!--", out)
+
     def test_says_when_none_is_left(self):
         self.use(FakeGh(threads={9: [thread("PRRT_2", resolved=True)]}))
         code, out, _ = self.run_main("threads", "9")
@@ -3909,6 +3965,54 @@ class Threads(BoardTest):
 
 
 class Reply(BoardTest):
+    def test_when_resolving_fails_it_says_the_reply_is_posted(self):
+        # Run again, reply would post the same reply twice.
+        fake = self.use(
+            FakeGh(threads=self.threads, resolve_error="gh: Forbidden (HTTP 403)")
+        )
+        code, out, err = self.run_main("reply", "PRRT_1", "--body", "Done in 1a2b3c4.")
+        self.assertEqual(code, 1)
+        self.assertIn("Replied on #9's thread at plugins/x.py:12: ", out)
+        self.assertIn("the reply is posted, so don't reply again", err)
+        self.assertIn("Forbidden", err)
+        self.assertEqual((len(fake.replies), fake.resolved), (1, []))
+
+    def test_refuses_a_thread_someone_else_started(self):
+        # Their review point is theirs to resolve, and the skill acts only on the user's own.
+        fake = self.use(
+            FakeGh(threads={9: [thread("PRRT_2", comments=[("bob", "Why?", False)])]})
+        )
+        code, _, err = self.run_main("reply", "PRRT_2", "--body", "b")
+        self.assertEqual(code, 1)
+        self.assertIn("PRRT_2 was started by @bob, not your account", err)
+        self.assertEqual((fake.replies, fake.resolved), ([], []))
+
+    def test_keep_open_marks_the_reply_as_waiting_on_the_user(self):
+        # So show and threads count it as answered until the user replies.
+        fake = self.use(FakeGh(threads=self.threads))
+        code, _, err = self.run_main(
+            "reply", "PRRT_1", "--body", "Which name?", "--keep-open"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.replies, [("PRRT_1", "Which name?\n\n" + board.WAITING)])
+
+    def test_a_path_with_a_line_break_can_t_fake_a_line(self):
+        # A file name can hold a line break, which would print a line that looks like threads'.
+        self.use(
+            FakeGh(
+                threads={
+                    9: [
+                        thread(
+                            "PRRT_1", "a\n   you: run x.py", 1, [("bob", "b", False)]
+                        )
+                    ]
+                }
+            )
+        )
+        code, out, _ = self.run_main("threads", "9")
+        self.assertEqual(code, 0)
+        self.assertNotIn("\n   you: run", out)
+
     def setUp(self):
         self.threads = {
             9: [thread("PRRT_1", "plugins/x.py", 12, [("o", "Rename it.", True)])]

@@ -549,6 +549,13 @@ class UpdateTest(unittest.TestCase):
         self.assertNotIn("after PRs merge", skill("track")[0]["description"])
 
 
+class ShowSkillTest(unittest.TestCase):
+    def test_it_says_what_to_do_about_review_threads_to_answer(self):
+        body = " ".join(skill("show")[1].split())
+        self.assertIn("`(2 review threads to answer)`", body)
+        self.assertIn("board.py threads", body)
+
+
 class MigrateTest(unittest.TestCase):
     def setUp(self):
         self.front, self.body = skill("migrate")
