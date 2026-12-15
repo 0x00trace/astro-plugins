@@ -1386,7 +1386,7 @@ ITEMS = (
     content{__typename ... on Issue{number title state repository{nameWithOwner} id
       closedByPullRequestsReferences(first:100,includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}}
       timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}
-    ... on PullRequest{number title state repository{nameWithOwner}} ... on DraftIssue{title}}}}}}}"""
+    ... on PullRequest{number title state repository{nameWithOwner} id} ... on DraftIssue{title}}}}}}}"""
 )
 
 
@@ -1404,6 +1404,143 @@ def shown_bodies(ids: list[str]) -> dict[str, str]:
         for n, id in enumerate(batch):
             bodies[id] = (found.get(f"i{n}") or {}).get("bodyHTML") or ""
     return bodies
+
+
+THREADS_LEFT = (
+    "... on PullRequest{state reviewThreads(first:100){nodes{isResolved}}} "
+    "... on Issue{closedByPullRequestsReferences(first:20){nodes{state "
+    "reviewThreads(first:100){nodes{isResolved}}}}}"
+)
+
+
+def threads_left(ids: list[str]) -> dict[str, int]:
+    """How many review threads are left to answer, unresolved, on each open PR, or on the open PRs
+    that close each issue, by node id. show asks for those of the items at In Review alone, as for
+    their bodies."""
+    left = {}
+    for start in range(0, len(ids), 50):
+        batch = ids[start : start + 50]
+        query = " ".join(
+            f"i{n}:node(id:{json.dumps(id)}){{{THREADS_LEFT}}}"
+            for n, id in enumerate(batch)
+        )
+        found = graphql("query{" + query + "}")
+        for n, id in enumerate(batch):
+            node = found.get(f"i{n}") or {}
+            prs = (node.get("closedByPullRequestsReferences") or {}).get("nodes")
+            prs = [node] if prs is None else prs
+            left[id] = sum(
+                not t["isResolved"]
+                for pr in filter(None, prs)
+                if pr.get("state") == "OPEN"
+                for t in (pr.get("reviewThreads") or {}).get("nodes", [])
+            )
+    return left
+
+
+def threads_said(count: int) -> str:
+    return f"{count} review thread{'s' if count != 1 else ''} to answer"
+
+
+THREADS = """query($owner:String!,$name:String!,$number:Int!,$after:String){
+  repository(owner:$owner,name:$name){pullRequest(number:$number){
+  reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
+    id isResolved isOutdated path line
+    comments(first:100){nodes{author{login} body viewerDidAuthor}}}}}}}"""
+
+
+def threads(repo: str, ref: str) -> str:
+    """A PR's review threads not resolved yet, each with its file and line, its id for reply, and
+    its comments, each by you, when the viewer wrote it, or by its author's login."""
+    owner, name, number = parse(repo, ref)
+    shown = named(repo, f"{owner}/{name}", number)
+    found, after = [], None
+    while True:
+        pr = graphql(
+            THREADS,
+            owner=owner,
+            name=name,
+            number=number,
+            **({"after": after} if after else {}),
+        )["repository"]["pullRequest"]
+        if not pr:
+            raise Fail(f"{owner}/{name} has no PR #{number}")
+        found += pr["reviewThreads"]["nodes"]
+        if not pr["reviewThreads"]["pageInfo"]["hasNextPage"]:
+            break
+        after = pr["reviewThreads"]["pageInfo"]["endCursor"]
+    left = [t for t in found if not t["isResolved"]]
+    if not left:
+        return f"{shown} has no review threads to answer."
+    lines = [f"{shown} has {threads_said(len(left))}:"]
+    for n, t in enumerate(left, 1):
+        where = t["path"] + (f":{t['line']}" if t["line"] else "")
+        lines.append(
+            f"{n}. {where}, thread {t['id']}"
+            + (" (outdated)" if t["isOutdated"] else "")
+        )
+        for c in t["comments"]["nodes"]:
+            who = (
+                "you"
+                if c["viewerDidAuthor"]
+                else "@" + ((c.get("author") or {}).get("login") or "ghost")
+            )
+            said = c["body"].splitlines() or [""]
+            lines.append(f"   {who}: {said[0]}")
+            lines += [f"     {line}" for line in said[1:]]
+    return "\n".join(lines)
+
+
+THREAD = """query($t:ID!){node(id:$t){... on PullRequestReviewThread{
+  isResolved path line pullRequest{number repository{nameWithOwner}}}}}"""
+
+
+def thread_of(id: str) -> dict:
+    """A review thread by its id, as threads gives it: where it is and whether it's resolved."""
+    try:
+        found = graphql(THREAD, t=id)["node"]
+    except Fail:
+        found = None
+    if not found or "pullRequest" not in found:
+        raise Fail(f"no review thread {id}: give one that board.py threads lists")
+    return found
+
+
+def reply(repo: str, id: str, found: dict, body: str, keep_open: bool) -> str:
+    """Reply on a PR's review thread, found by thread_of, and resolve it unless keep_open."""
+    if not body.strip():
+        raise Fail("the reply's body is empty")
+    where = found["pullRequest"]["repository"]["nameWithOwner"]
+    number = found["pullRequest"]["number"]
+    try:
+        made = graphql(
+            """mutation($t:ID!,$b:String!){addPullRequestReviewThreadReply(input:{
+            pullRequestReviewThreadId:$t,body:$b}){comment{url}}}""",
+            once=True,
+            t=id,
+            b=body,
+        )
+    except Unsure as unsure:
+        raise Fail(
+            f"the reply may have been posted: {unsure}. Look for it with board.py threads "
+            f"{number} --repo {shlex.quote(where)} before you post it again"
+        ) from None
+    spot = found["path"] + (f":{found['line']}" if found["line"] else "")
+    out = [
+        f"Replied on {named(repo, where, number)}'s thread at {spot}: "
+        + made["addPullRequestReviewThreadReply"]["comment"]["url"]
+    ]
+    if keep_open:
+        out.append("Left the thread open")
+    elif found["isResolved"]:
+        out.append("The thread was resolved already")
+    else:
+        graphql(
+            """mutation($t:ID!){resolveReviewThread(input:{threadId:$t}){thread{isResolved}}}""",
+            t=id,
+        )
+        out.append("Resolved the thread")
+    return "\n".join(out)
 
 
 def merged_prs(repo: str, issue: dict) -> list[str]:
@@ -1500,6 +1637,17 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         ):
             in_review.append(c["id"])
     reviewing = shown_bodies(in_review)
+    # The open PRs at In Review, and the issues there, whose review threads are left to answer.
+    in_review_prs = [
+        (item["content"] or {}).get("id")
+        for item in items
+        if (item["content"] or {}).get("__typename") == "PullRequest"
+        and (item["content"] or {}).get("state") == "OPEN"
+        and (item["content"] or {}).get("id")
+        and ((item["status"] or {}).get("name") or "").casefold()
+        == IN_REVIEW[0].casefold()
+    ]
+    answering = threads_left(in_review + in_review_prs)
 
     lines = [f"{b['title']} (board {b['number']}, linked to {repo}): {b['url']}"]
     # How the board is set up is its owner's choice, so it's out of step only on the user's own.
@@ -1586,6 +1734,9 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
             merged = merged_prs(repo, c)
             if merged:
                 label += f" ({'PR' if len(merged) == 1 else 'PRs'} {', '.join(merged)} merged)"
+        # The review threads left to answer on an item in review, which the user left on its PR.
+        if not closed and answering.get(c.get("id")):
+            label += f" ({threads_said(answering[c['id']])})"
         # On a board with priorities: in the order of the field's options (P0 first on the field
         # priority makes), then items with none, then closed items waiting to move to Done, so the first item in Todo
         # is the one to start next. A board without them keeps its own order, as sorted keeps
@@ -2737,6 +2888,29 @@ def main(argv: list[str] | None = None) -> int:
         help="list from this time, such as 2026-12-10T23:34:59Z, in place of the latest status "
         "update's",
     )
+    th = commands.add_parser(
+        "threads",
+        parents=[options],
+        help="a PR's review threads left to answer, each with its file and line, its id for "
+        "reply, and its comments",
+    )
+    th.add_argument("pr", help="its number, OWNER/NAME#N or URL")
+    rp = commands.add_parser(
+        "reply",
+        parents=[options, writes],
+        help="reply on a PR's review thread, by its id as threads lists it, and resolve it",
+    )
+    rp.add_argument("thread", help="its id, as threads lists it")
+    rp.add_argument(
+        "--body",
+        required=True,
+        help="its body, as Markdown text, as for file",
+    )
+    rp.add_argument(
+        "--keep-open",
+        action="store_true",
+        help="leave the thread unresolved, when it waits on the user's answer",
+    )
     t = commands.add_parser(
         "tick",
         parents=[options, writes],
@@ -2834,6 +3008,12 @@ def main(argv: list[str] | None = None) -> int:
         # tick changes the issue, which a URL can put in another repo too.
         if args.command == "tick":
             changed = [repo_of(repo, args.issue)]
+        # threads reads, and reply changes, the PR a URL or a thread's id can put in another repo.
+        if args.command == "threads":
+            changed = [repo_of(repo, args.pr)]
+        found = thread_of(args.thread) if args.command == "reply" else None
+        if found:
+            changed = [found["pullRequest"]["repository"]["nameWithOwner"]]
         theirs = next(filter(None, map(not_mine, changed)), None)
         # file, update and new-milestone post text, and --not-mine is a flag Claude adds
         # itself, so they post only in the user's own repos and on their boards. Anyone can open
@@ -2843,6 +3023,11 @@ def main(argv: list[str] | None = None) -> int:
                 f"{theirs}, so board.py doesn't file issues there, even with --not-mine. "
                 "File one by the repo's own process with gh issue create, which the skills "
                 "don't pre-approve, so the user sees it first"
+            )
+        if theirs and args.command == "reply":
+            raise Fail(
+                f"{theirs}, so board.py doesn't reply there, even with --not-mine. Reply on "
+                "the PR's page, so the user sees it first"
             )
         if theirs and args.command == "update":
             raise Fail(
@@ -2860,7 +3045,7 @@ def main(argv: list[str] | None = None) -> int:
                 "repos: GitHub shows them only to admins, and its maintainers set them"
             )
         # show, milestones and merging with no changes only read.
-        reads = args.command in ("show", "milestones", "changes")
+        reads = args.command in ("show", "milestones", "changes", "threads")
         if theirs and not reads and not args.not_mine:
             raise Fail(
                 f"{theirs}, so its issues and board follow its own process. Change them only "
@@ -2910,6 +3095,10 @@ def main(argv: list[str] | None = None) -> int:
                 out = "\n".join(sub(repo, args.parent, args.children, said))
             elif args.command == "tick":
                 out = tick(repo, args.issue, None if args.all else args.items)
+            elif args.command == "threads":
+                out = threads(repo, args.pr)
+            elif args.command == "reply":
+                out = reply(repo, args.thread, found, args.body, args.keep_open)
             elif args.command == "milestones":
                 out = milestones(repo, theirs)
             elif args.command == "milestone":

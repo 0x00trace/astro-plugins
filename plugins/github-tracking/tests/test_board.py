@@ -98,8 +98,11 @@ def item(
     repo=None,
     body=None,
     html=None,
+    threads=(),
+    pr_threads=(),
 ):
-    """linked: the PRs linked to close an issue, as (number, mergedAt) or (number, mergedAt,
+    """threads: a PR's review threads, each True when resolved. pr_threads: the open or closed
+    PRs that close an issue, as (state, threads). linked: the PRs linked to close an issue, as (number, mergedAt) or (number, mergedAt,
     repo), with None for one not merged. reopened: when the issue was last reopened. repo: the
     repo an issue or PR is in, when it matters. body: an issue's body, which GitHub shows as html,
     or as html_of gives it."""
@@ -110,6 +113,8 @@ def item(
         content["repository"] = {"nameWithOwner": repo}
     if kind == "PullRequest" and number is not None:
         content["id"] = f"PR{number}"
+        # Not a field ITEMS asks for: what FakeGh gives for its review threads.
+        content["_threads"] = list(threads)
     if kind == "Issue" and number is not None:
         content |= {
             "closedByPullRequestsReferences": {
@@ -126,6 +131,7 @@ def item(
             "id": f"I{number}",
             # Not a field ITEMS asks for: what FakeGh gives as its bodyHTML.
             "_html": html_of(body) if html is None else html,
+            "_pr_threads": list(pr_threads),
         }
     # Its field values as GitHub lists them: Title's and others as {}, single selects by name.
     values = [{}]
@@ -305,6 +311,7 @@ class FakeGh:
         keeps_body=False,
         prs=None,
         changes=None,
+        threads=None,
     ):
         """priority is the board's Priority field: None for none, its option names for a
         single select, or ("text", name) for a text field with that name."""
@@ -354,6 +361,10 @@ class FakeGh:
         # changes: the nodes of each list changes reads, by its heading in board.CHANGES, newest
         # first, given 100 a page.
         self.changes = changes or {}
+        # threads: each PR's review threads by its number, from thread(). replies: each reply
+        # posted, as (thread id, body). resolved: the threads resolved, by id.
+        self.threads = dict(threads or {})
+        self.replies, self.resolved = [], []
         # Each board with its own Status field, which updateProjectV2Field changes.
         self.boards = [
             b
@@ -580,7 +591,82 @@ class FakeGh:
             return json.dumps(listed[start : start + size])
         query = args[3].removeprefix("query=")
         vars = dict(a.split("=", 1) for a in args[5::2])
-        if "bodyHTML" in query:
+        by_thread = {
+            t["id"]: (number, t) for number, ts in self.threads.items() for t in ts
+        }
+        if "addPullRequestReviewThreadReply" in query:
+            self.replies.append((vars["t"], vars["b"]))
+            data = {
+                "addPullRequestReviewThreadReply": {
+                    "comment": {
+                        "url": f"https://github.com/o/r/pull/{by_thread[vars['t']][0]}"
+                        f"#discussion_r{len(self.replies)}"
+                    }
+                }
+            }
+        elif "resolveReviewThread" in query:
+            self.resolved.append(vars["t"])
+            by_thread[vars["t"]][1]["isResolved"] = True
+            data = {"resolveReviewThread": {"thread": {"isResolved": True}}}
+        elif "PullRequestReviewThread{" in query:
+            found = by_thread.get(vars["t"])
+            data = {
+                "node": found
+                and {
+                    "isResolved": found[1]["isResolved"],
+                    "path": found[1]["path"],
+                    "line": found[1]["line"],
+                    "pullRequest": {
+                        "number": found[0],
+                        "repository": {"nameWithOwner": "o/r"},
+                    },
+                }
+            }
+        elif "reviewThreads(" in query and "pullRequest(number:" in query:
+            ts = self.threads.get(int(vars["number"]))
+            at = int(vars.get("after") or 0)
+            data = {
+                "repository": {
+                    "pullRequest": None
+                    if ts is None
+                    else {
+                        "reviewThreads": {
+                            "nodes": ts[at : at + 100],
+                            "pageInfo": {
+                                "hasNextPage": at + 100 < len(ts),
+                                "endCursor": str(at + 100),
+                            },
+                        }
+                    }
+                }
+            }
+        elif "reviewThreads(" in query:
+            contents = {
+                (i["content"] or {}).get("id"): i["content"] or {}
+                for page in self.pages
+                for i in page
+            }
+            asked = re.findall(r'(i\d+):node\(id:"([^"]+)"\)', query)
+
+            def threads_of(resolved):
+                return {"nodes": [{"isResolved": r} for r in resolved]}
+
+            data = {}
+            for alias, id in asked:
+                c = contents.get(id, {})
+                data[alias] = (
+                    {"state": c["state"], "reviewThreads": threads_of(c["_threads"])}
+                    if c.get("__typename") == "PullRequest"
+                    else {
+                        "closedByPullRequestsReferences": {
+                            "nodes": [
+                                {"state": s, "reviewThreads": threads_of(r)}
+                                for s, r in c.get("_pr_threads", [])
+                            ]
+                        }
+                    }
+                )
+        elif "bodyHTML" in query:
             shown = {
                 (i["content"] or {}).get("id"): (i["content"] or {}).get("_html", "")
                 for page in self.pages
@@ -2205,6 +2291,55 @@ class Show(BoardTest):
             ["Open milestones: none", NO_UPDATE],
         )
 
+    def test_counts_the_review_threads_left_to_answer_after_an_item_in_review(self):
+        # The user checks a PR by leaving comments on its lines, so show says how many threads
+        # are left to answer on a PR in review, or on the open PRs that close an issue in review,
+        # and nothing for one with none left or that isn't in review (#310).
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item(
+                            "In Review",
+                            41,
+                            "pr",
+                            kind="PullRequest",
+                            threads=(False, True, False),
+                        ),
+                        item(
+                            "In Review",
+                            42,
+                            "pr done",
+                            kind="PullRequest",
+                            threads=(True,),
+                        ),
+                        item(
+                            "In Review",
+                            12,
+                            "issue",
+                            pr_threads=[("OPEN", [False, True]), ("CLOSED", [False])],
+                        ),
+                        item(
+                            "In Review", 13, "issue done", pr_threads=[("OPEN", [True])]
+                        ),
+                        item(
+                            "In Progress",
+                            43,
+                            "started",
+                            kind="PullRequest",
+                            threads=(False,),
+                        ),
+                    ]
+                ]
+            )
+        )
+        lines = board.show("o/r", None).splitlines()
+        self.assertIn("  #41 pr (2 review threads to answer)", lines)
+        self.assertIn("  #42 pr done", lines)
+        self.assertIn("  #12 issue (1 review thread to answer)", lines)
+        self.assertIn("  #13 issue done", lines)
+        self.assertIn("  #43 started", lines)
+
     def test_counts_the_criteria_ticked_after_an_issue_in_review(self):
         # The user checks an issue in review before its PR merges, so show says how many of its
         # criteria are left, and nothing for one with them all ticked or with no checklist. It
@@ -2679,7 +2814,7 @@ class Show(BoardTest):
         )
         self.assertRegex(
             query,
-            r"\.\.\. on PullRequest\{number title state repository\{nameWithOwner\}\}",
+            r"\.\.\. on PullRequest\{number title state repository\{nameWithOwner\} id\}",
         )
 
     def test_a_linked_pr_or_event_github_gives_as_null_is_skipped(self):
@@ -3681,6 +3816,149 @@ class Milestones(BoardTest):
         self.assertEqual([c for c in fake.calls if "mutation" in " ".join(c)], [])
 
 
+def thread(id, path="a.py", line=12, comments=(), resolved=False, outdated=False):
+    """A PR's review thread as GitHub gives it. comments: (login, body, by the viewer)."""
+    return {
+        "id": id,
+        "isResolved": resolved,
+        "isOutdated": outdated,
+        "path": path,
+        "line": line,
+        "comments": {
+            "nodes": [
+                {"author": {"login": who}, "body": body, "viewerDidAuthor": mine}
+                for who, body, mine in comments
+            ]
+        },
+    }
+
+
+class Threads(BoardTest):
+    def test_lists_the_unresolved_threads_with_where_and_who(self):
+        fake = self.use(
+            FakeGh(
+                threads={
+                    9: [
+                        thread(
+                            "PRRT_1",
+                            "plugins/x.py",
+                            12,
+                            [
+                                ("o", "Rename this.", True),
+                                ("bob", "Agreed.\nAnd x.", False),
+                            ],
+                        ),
+                        thread("PRRT_2", resolved=True, comments=[("o", "Done", True)]),
+                        thread(
+                            "PRRT_3",
+                            "README.md",
+                            None,
+                            [("o", "Typo.", True)],
+                            outdated=True,
+                        ),
+                    ]
+                }
+            )
+        )
+        code, out, err = self.run_main("threads", "9")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out,
+            "#9 has 2 review threads to answer:\n"
+            "1. plugins/x.py:12, thread PRRT_1\n"
+            "   you: Rename this.\n"
+            "   @bob: Agreed.\n"
+            "     And x.\n"
+            "2. README.md, thread PRRT_3 (outdated)\n"
+            "   you: Typo.\n",
+        )
+        self.assertEqual((fake.replies, fake.resolved), ([], []))
+
+    def test_says_when_none_is_left(self):
+        self.use(FakeGh(threads={9: [thread("PRRT_2", resolved=True)]}))
+        code, out, _ = self.run_main("threads", "9")
+        self.assertEqual((code, out), (0, "#9 has no review threads to answer.\n"))
+
+    def test_reads_every_page(self):
+        self.use(
+            FakeGh(
+                threads={
+                    9: [
+                        thread(f"PRRT_{n}", comments=[("o", "x", True)])
+                        for n in range(150)
+                    ]
+                }
+            )
+        )
+        code, out, _ = self.run_main("threads", "9")
+        self.assertEqual(code, 0)
+        self.assertIn("#9 has 150 review threads to answer:", out)
+        self.assertIn("150. a.py:12, thread PRRT_149", out)
+
+    def test_says_a_number_that_isn_t_a_pr(self):
+        self.use(FakeGh(threads={}))
+        code, _, err = self.run_main("threads", "7")
+        self.assertEqual(code, 1)
+        self.assertIn("o/r has no PR #7", err)
+
+    def test_reads_a_repo_that_isn_t_the_user_s(self):
+        # It only reads, as show and milestones do.
+        self.use(FakeGh(permission="READ", threads={9: []}))
+        code, out, err = self.run_main("threads", "9")
+        self.assertEqual((code, out), (0, "#9 has no review threads to answer.\n"), err)
+
+
+class Reply(BoardTest):
+    def setUp(self):
+        self.threads = {
+            9: [thread("PRRT_1", "plugins/x.py", 12, [("o", "Rename it.", True)])]
+        }
+
+    def test_replies_on_the_thread_and_resolves_it(self):
+        fake = self.use(FakeGh(threads=self.threads))
+        body = "Renamed in 1a2b3c4."
+        code, out, err = self.run_main("reply", "PRRT_1", "--body", body)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out,
+            "Replied on #9's thread at plugins/x.py:12: "
+            "https://github.com/o/r/pull/9#discussion_r1\nResolved the thread\n",
+        )
+        self.assertEqual(fake.replies, [("PRRT_1", body)])
+        self.assertEqual(fake.resolved, ["PRRT_1"])
+
+    def test_keep_open_leaves_it_unresolved(self):
+        fake = self.use(FakeGh(threads=self.threads))
+        code, out, err = self.run_main(
+            "reply", "PRRT_1", "--body", "Which name?", "--keep-open"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("Left the thread open", out)
+        self.assertEqual(fake.resolved, [])
+
+    def test_refuses_an_empty_body_or_an_unknown_thread(self):
+        for argv, said in (
+            (["reply", "PRRT_1", "--body", " "], "the reply's body is empty"),
+            (["reply", "PRRT_X", "--body", "b"], "no review thread PRRT_X"),
+        ):
+            with self.subTest(argv=argv):
+                fake = self.use(FakeGh(threads=self.threads))
+                code, _, err = self.run_main(*argv)
+                self.assertEqual(code, 1)
+                self.assertIn(said, err)
+                self.assertEqual((fake.replies, fake.resolved), ([], []))
+
+    def test_after_a_gateway_error_it_posts_nothing_again_and_says_to_look(self):
+        fake = self.through_gh(
+            FakeGh(threads=self.threads, gateway={"addPullRequestReviewThreadReply"})
+        )
+        code, _, err = self.run_main("reply", "PRRT_1", "--body", "b")
+        self.assertEqual(code, 1)
+        self.assertIn("the reply may have been posted", err)
+        self.assertIn("board.py threads 9 --repo o/r", err)
+        self.assertEqual((len(fake.replies), fake.resolved), (1, []))
+
+
 class NewMilestone(BoardTest):
     """new-milestone makes a milestone the way projects usually do: with a description, a due
     date when one is set, and a title no other milestone has."""
@@ -4177,6 +4455,21 @@ class NotYours(BoardTest):
                     "doesn't post status updates there, even with --not-mine", err
                 )
                 self.assertEqual(fake.mutations("createProjectV2StatusUpdate"), [])
+
+    def test_reply_refuses_it_even_with_not_mine(self):
+        # reply posts a body's text on a PR, as file posts an issue.
+        for argv in (
+            ["reply", "PRRT_1", "--body", "a secret"],
+            ["reply", "PRRT_1", "--body", "a secret", "--not-mine"],
+        ):
+            with self.subTest(argv=argv):
+                fake = self.use(
+                    FakeGh(permission="WRITE", threads={9: [thread("PRRT_1")]})
+                )
+                code, _, err = self.run_main(*argv)
+                self.assertEqual(code, 1)
+                self.assertIn("doesn't reply there, even with --not-mine", err)
+                self.assertEqual((fake.replies, fake.resolved), ([], []))
 
     def test_new_milestone_refuses_it_even_with_not_mine(self):
         # new-milestone posts a title and a description, as file posts a body.
