@@ -1968,13 +1968,14 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
             else []
         )
         if merged:
-            # gh takes a PR in another repo, which show names as o/other#5, with --repo.
+            # gh takes the PR's repo with --repo: the board's for #5, as sync may run in
+            # another folder, and o/other for o/other#5.
             pr_repo, _, pr_number = merged[0].rpartition("#")
             decide.append(
                 f"{label}: open at {status}, but {'PR' if len(merged) == 1 else 'PRs'} "
-                f"{', '.join(merged)} merged. Check where with gh pr view {pr_number}"
-                + (f" --repo {pr_repo}" if pr_repo else "")
-                + " --json baseRefName, and close it once the work is on the default branch"
+                f"{', '.join(merged)} merged. Check where with gh pr view {pr_number} "
+                f"--repo {pr_repo or repo} --json baseRefName, and close it once the work is "
+                "on the default branch"
             )
             continue
         prs = closing.get(c["id"])

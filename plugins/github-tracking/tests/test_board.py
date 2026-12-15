@@ -3143,7 +3143,8 @@ class Sync(BoardTest):
                 "Left for you to decide:",
                 (
                     "  #12 stacked: open at In Review, but PR #60 merged. Check where with gh "
-                    "pr view 60 --json baseRefName, and close it once the work is on the "
+                    "pr view 60 --repo o/r --json baseRefName, and close it once the work is on "
+                    "the "
                     "default branch"
                 ),
             ],
@@ -3183,7 +3184,8 @@ class Sync(BoardTest):
                 "  #29 reopened: open, but at Done. Move it to Todo if work is left, or close it",
                 (
                     "  #32 travel: open at In Progress, but PR #40 merged. Check where with gh "
-                    "pr view 40 --json baseRefName, and close it once the work is on the "
+                    "pr view 40 --repo o/r --json baseRefName, and close it once the work is on "
+                    "the "
                     "default branch"
                 ),
             ],
