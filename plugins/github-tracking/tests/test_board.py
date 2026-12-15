@@ -1051,10 +1051,12 @@ class FakeGh:
             pr = next(p for page in self.prs for p in page if p["id"] == vars["id"])
             key = "byHand" if "userLinkedOnly:true" in query else "closes"
             after = int(vars["after"])
+            if pr["id"] in getattr(self, "gone", ()):
+                raise board.Fail(
+                    f"gh: Could not resolve to a node with the global id of '{pr['id']}'"
+                )
             data = {
-                "node": None
-                if pr["id"] in getattr(self, "gone", ())
-                else {
+                "node": {
                     "closingIssuesReferences": {
                         "nodes": pr[key]["nodes"][after : after + 100],
                         "pageInfo": {
@@ -3854,8 +3856,9 @@ class Sync(BoardTest):
         )
         self.assertEqual(self.moved(), [(f"I{n}", "R") for n in numbers])
 
-    def test_moves_the_first_50_when_the_rest_can_t_be_read(self):
-        # The PR goes, or can't be read, between sync's first read of it and the next page.
+    def test_stops_when_the_rest_of_a_pr_s_issues_can_t_be_read(self):
+        # The PR goes, or can't be read, between sync's first read of it and the next page. Part
+        # of its list would make sync wrong, so it stops and moves nothing.
         numbers = range(1, 61)
         fake = FakeGh(
             pages=[[item("Todo", n) for n in numbers]],
@@ -3864,10 +3867,12 @@ class Sync(BoardTest):
         )
         fake.gone = {"PR100"}
         self.use(fake)
-        self.assertEqual(
-            board.sync("o/r", None),
-            [f"#{n} is In Review on Printborn" for n in range(1, 51)],
-        )
+        with self.assertRaisesRegex(
+            board.Fail,
+            r"^couldn't read the rest of the issues PR #100 closes; run sync again$",
+        ):
+            board.sync("o/r", None)
+        self.assertEqual(self.moved(), [])
 
     def test_moves_an_issue_an_open_pr_in_another_repo_closes(self):
         # sync reads the board repo's open PRs, and GitHub links an issue to those in other repos
