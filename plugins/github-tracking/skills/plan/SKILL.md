@@ -10,18 +10,19 @@ allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(pyth
 This skill was invoked with: `$ARGUMENTS`
 
 1. Unless this session has loaded the track skill (`github-tracking:track`), load it first, on its own: its sections on writing issues and on milestones are the rules this plan follows, and the plugin's hook holds back `gh issue` commands until it's loaded.
-2. Run `board.py show` and `board.py milestones`: the first line of `show` says whether the repo is the user's, and together they list the board's priorities, its open issues and the repo's milestones, open and closed, with their descriptions.
+2. Run `board.py show` and `board.py milestones`, and list the open issues with their milestones and parents. The first line of `show` says whether the repo is the user's. `show` lists the board's priorities and its open items, and `milestones` lists the repo's milestones, open and closed, with their descriptions in the user's own repos. Neither says which milestone or parent an issue has, so the `gh issue list` read does:
 
 ```
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py milestones
+gh issue list --state open --limit 1000 --json number,title,milestone,parent
 ```
 
 With a goal in the argument, [break it into issues](#break-a-goal-into-issues). With none, [review the roadmap](#review-the-roadmap). Both show the user a draft first and change nothing on GitHub until the user says yes: a plan is a proposal, and filing it makes many issues at once. Once the user says yes, or yes to part of it, make only what they approved.
 
 ## Break a goal into issues
 
-Read what the goal touches first, the code and the open issues, so each issue is one that someone can start: `show` lists the open issues, and `gh issue view N --json title,body` reads one. An open issue that already covers a step becomes that step, rather than a second issue for it.
+Read what the goal touches first, the code and the open issues, so each issue is one that someone can start: `show` lists the open issues, and `gh issue view N --json title,body` reads one. An open issue that already covers a step becomes that step, rather than a second issue for it. Check its milestone and parent in the `gh issue list` read. One that already has a parent stays under it: leave it out of `sub` and say so in the draft, unless the user agrees to move it, which they do on GitHub, as `sub` doesn't move an issue from one parent to another. One in another milestone stays there unless the user agrees to move it.
 
 Draft:
 
@@ -40,18 +41,18 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py block 12 --by 11
 ```
 
-Make a new milestone with `board.py new-milestone` before you file into it, only when the user said yes to it. Give the user the parent's number, title and URL, and the sub-issues by number and title.
+Put each open issue the plan reuses in its milestone with `board.py milestone`, as only the issues you file get `--milestone`. Make a new milestone with `board.py new-milestone` before you file into it, only when the user said yes to it. Give the user the parent's number, title and URL, and the sub-issues by number and title.
 
 ## Review the roadmap
 
-From `show` and `milestones`, say for each open milestone what it's for, how many of its issues and PRs are closed, and what's left. Then list what's out of step, each with the change you'd make:
+From `show`, `milestones` and the `gh issue list` read, say for each open milestone what it's for, how many of its issues and PRs are closed, and which open issues are left in it. Then list what's out of step, each with the change you'd make:
 
 - A milestone named for a category, such as `Bugs` or `Docs`, rather than a target that ends: its issues go to the milestone they get to, or to none, and the category goes in their labels.
-- A milestone with no description: propose one, in a sentence or two, that says its goal.
+- In the user's own repos, a milestone with no description: propose one, in a sentence or two, that says its goal. In a repo that isn't the user's, `milestones` leaves every description out, so don't flag one there.
 - A milestone `show` marks `done`, its issues and PRs all closed: close it with `board.py close-milestone`, unless the user plans more work in it.
-- Open issues in no milestone that fit an open one: put them in it with `board.py milestone`. An issue that fits none stays in none.
+- Open issues in no milestone, by the `gh issue list` read, that fit an open one: put them in it with `board.py milestone`. An issue that fits none stays in none.
 - Work left that fits no open milestone, such as several open issues that make a release: propose a next milestone, named the way the repo's others are, with the issues it would hold.
-- Open issues that belong under one parent, such as several that finish an existing issue, or a group with one goal: propose the sub-issue links, with `board.py sub`, or a parent issue for them.
+- Open issues with no parent, by the `gh issue list` read, that belong under one, such as several that finish an existing issue, or a group with one goal: propose the sub-issue links, with `board.py sub`, or a parent issue for them.
 
 Say plainly when there's nothing to change. Ask the user which changes to make, then make them:
 

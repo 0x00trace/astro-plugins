@@ -31,7 +31,7 @@ GH_READS = {
     "start": {"gh issue view"},
     "file": set(),
     "update": {"gh pr view"},
-    "plan": {"gh issue view"},
+    "plan": {"gh issue view", "gh issue list"},
     "init": {"gh repo view"},
 }
 INIT_REPO_VIEW = "gh repo view --json nameWithOwner --jq .nameWithOwner"
@@ -595,6 +595,43 @@ class UpdateTest(unittest.TestCase):
             flat,
         )
         self.assertNotIn("after PRs merge", skill("track")[0]["description"])
+
+
+class PlanTest(unittest.TestCase):
+    def setUp(self):
+        self.body = " ".join(skill("plan")[1].split())
+
+    def test_it_reads_each_open_issue_s_milestone_and_parent(self):
+        # show and milestones print no issue's milestone or parent, so the review couldn't tell
+        # which open issues were in none (review of #284).
+        self.assertIn(
+            "gh issue list --state open --limit 1000 --json number,title,milestone,parent",
+            self.body,
+        )
+        # The hook approves the read, as it does track's.
+        self.assertIn("gh issue list", approve.READS)
+        self.assertTrue(
+            approve.approves(
+                "gh issue list --state open --limit 1000 --json number,title,milestone,parent",
+                list(approve.READS),
+            )
+        )
+
+    def test_it_flags_no_missing_description_in_a_repo_that_isn_t_the_user_s(self):
+        # milestones leaves every description out there (review of #284).
+        self.assertIn("`milestones` leaves every description out", self.body)
+
+    def test_it_keeps_a_reused_issue_under_its_parent_and_puts_it_in_the_milestone(
+        self,
+    ):
+        # sub doesn't move an issue from one parent to another, and only filed issues got
+        # --milestone (review of #284).
+        self.assertIn("One that already has a parent stays under it", self.body)
+        self.assertIn("leave it out of `sub`", self.body)
+        self.assertIn("Put each open issue the plan reuses in its milestone", self.body)
+
+    def test_it_changes_nothing_until_the_user_says_yes(self):
+        self.assertIn("change nothing on GitHub until the user says yes", self.body)
 
 
 class BlockedTest(unittest.TestCase):
