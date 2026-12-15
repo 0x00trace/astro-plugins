@@ -671,6 +671,75 @@ def sub(
     return said
 
 
+BLOCKED_BY = """query($i:ID!,$after:String){node(id:$i){... on Issue{
+  blockedBy(first:100,after:$after){pageInfo{hasNextPage endCursor}
+  nodes{id number state repository{nameWithOwner}}}}}}"""
+
+
+def blocked_by(issue_id: str, page: dict | None = None) -> list[dict]:
+    """The issues that block an issue, GitHub's blocked-by links, reading every page. page: the
+    first, when ITEMS has read it."""
+    found, after = [], None
+    while True:
+        if page is None:
+            page = graphql(
+                BLOCKED_BY, i=issue_id, **({"after": after} if after else {})
+            )["node"]["blockedBy"]
+        # GitHub gives null for a blocker the user can't see, as in a private repo.
+        found += filter(None, page["nodes"])
+        if not page["pageInfo"]["hasNextPage"]:
+            return found
+        after, page = page["pageInfo"]["endCursor"], None
+
+
+def block(
+    repo: str, issue: str, others: list[str], said: list[str], unblock: bool = False
+) -> list[str]:
+    """Record that each of others blocks issue, as GitHub's blocked-by links, or with unblock,
+    remove those links. said gets each change as it's made."""
+    issue_id, kind, name = content(repo, issue)
+    if kind != "Issue":
+        raise Fail(f"{name} is a pull request; only an issue can be blocked")
+    # Check every one before linking any, so a bad one leaves nothing changed.
+    found = [content(repo, other) for other in others]
+    for other_id, kind, other in found:
+        if kind != "Issue":
+            raise Fail(f"{other} is a pull request; only an issue can block another")
+        if other_id == issue_id:
+            raise Fail(f"{name} can't block itself")
+    have = {b["id"] for b in blocked_by(issue_id)}
+    for other_id, _, other in found:
+        if unblock and other_id not in have:
+            said.append(f"{name} wasn't blocked by {other}")
+        elif unblock:
+            change(
+                lambda o=other_id: graphql(
+                    "mutation($i:ID!,$b:ID!){removeBlockedBy(input:{issueId:$i,"
+                    "blockingIssueId:$b}){issue{id}}}",
+                    i=issue_id,
+                    b=o,
+                ),
+                lambda o=other_id: o not in {b["id"] for b in blocked_by(issue_id)},
+            )
+            have.discard(other_id)
+            said.append(f"{name} is no longer blocked by {other}")
+        elif other_id in have:
+            said.append(f"{name} was blocked by {other} already")
+        else:
+            change(
+                lambda o=other_id: graphql(
+                    "mutation($i:ID!,$b:ID!){addBlockedBy(input:{issueId:$i,"
+                    "blockingIssueId:$b}){issue{id}}}",
+                    i=issue_id,
+                    b=o,
+                ),
+                lambda o=other_id: o in {b["id"] for b in blocked_by(issue_id)},
+            )
+            have.add(other_id)
+            said.append(f"{name} is blocked by {other}")
+    return said
+
+
 def parent_of(issue: str) -> str | None:
     """The node id of an issue's parent, or None when it has none."""
     found = graphql("query($c:ID!){node(id:$c){... on Issue{parent{id}}}}", c=issue)
@@ -1418,7 +1487,8 @@ ITEMS = (
     fieldValues(first:100){nodes{... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2FieldCommon{name}}}}}
     content{__typename ... on Issue{number title state repository{nameWithOwner} id
       closedByPullRequestsReferences(first:100,includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}}
-      timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}
+      timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}
+      blockedBy(first:20){pageInfo{hasNextPage endCursor} nodes{number state repository{nameWithOwner}}}}
     ... on PullRequest{number title state repository{nameWithOwner} id} ... on DraftIssue{title}}}}}}}"""
 )
 
@@ -1830,16 +1900,30 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
             merged = merged_prs(repo, c)
             if merged:
                 label += f" ({'PR' if len(merged) == 1 else 'PRs'} {', '.join(merged)} merged)"
+        # An open issue an open issue blocks, by GitHub's blocked-by links, can't start yet.
+        blockers = (
+            [
+                named(repo, b["repository"]["nameWithOwner"], b["number"])
+                for b in blocked_by(c["id"], c["blockedBy"])
+                if b["state"] == "OPEN"
+            ]
+            if not closed and c.get("__typename") == "Issue" and c.get("blockedBy")
+            else []
+        )
+        if blockers:
+            label += f" (blocked by {', '.join(blockers)})"
         # The review threads left to answer on an item in review, which the user left on its PR.
         if not closed and answering.get(c.get("id")):
             label += f" ({threads_said(answering[c['id']])})"
         # On a board with priorities: in the order of the field's options (P0 first on the field
-        # priority makes), then items with none, then closed items waiting to move to Done, so the first item in Todo
-        # is the one to start next. A board without them keeps its own order, as sorted keeps
-        # the board's order among items of the same rank.
-        rank = levels.index(level) if level in levels else len(levels)
-        if closed and levels:
-            rank = len(levels) + 1
+        # priority makes), then items with none, then closed items waiting to move to Done. Blocked
+        # issues come after those that can start, so the first item in Todo is the one to start
+        # next. A board without priorities keeps its own order otherwise, as sorted keeps the
+        # board's order among items of the same rank.
+        rank = (
+            2 if closed and levels else 1 if blockers else 0,
+            levels.index(level) if level in levels else len(levels),
+        )
         by_status[status].append((rank, label))
     order = [o["name"] for o in b["field"]["options"]] + ["No status"]
     for status in sorted(
@@ -2956,6 +3040,23 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument(
         "children", nargs="+", help="each sub-issue's number, OWNER/NAME#N or URL"
     )
+    for name, what in (
+        (
+            "block",
+            "record that an issue is blocked by others, as GitHub's blocked-by links",
+        ),
+        ("unblock", "remove the links that say an issue is blocked by others"),
+    ):
+        bl = commands.add_parser(name, parents=[options, writes], help=what)
+        bl.add_argument("issue", help="the blocked issue's number, OWNER/NAME#N or URL")
+        bl.add_argument(
+            "--by",
+            nargs="+",
+            required=True,
+            dest="blockers",
+            metavar="ISSUE",
+            help="each issue that blocks it, by number, OWNER/NAME#N or URL",
+        )
     pr = commands.add_parser(
         "priority",
         parents=[options, writes],
@@ -3108,6 +3209,10 @@ def main(argv: list[str] | None = None) -> int:
             changed = sorted(
                 {repo_of(repo, ref) for ref in (args.parent, *args.children)}
             )
+        # block and unblock change the blocked issue, which GitHub keeps the link on, so a blocker
+        # can be in another repo, such as a library's bug the issue waits on.
+        if args.command in ("block", "unblock"):
+            changed = [repo_of(repo, args.issue)]
         # tick changes the issue, which a URL can put in another repo too, as comment does.
         if args.command == "tick":
             changed = [repo_of(repo, args.issue)]
@@ -3204,6 +3309,16 @@ def main(argv: list[str] | None = None) -> int:
                 )
             elif args.command == "sub":
                 out = "\n".join(sub(repo, args.parent, args.children, said))
+            elif args.command in ("block", "unblock"):
+                out = "\n".join(
+                    block(
+                        repo,
+                        args.issue,
+                        args.blockers,
+                        said,
+                        unblock=args.command == "unblock",
+                    )
+                )
             elif args.command == "tick":
                 out = tick(repo, args.issue, None if args.all else args.items)
             elif args.command == "comment":
