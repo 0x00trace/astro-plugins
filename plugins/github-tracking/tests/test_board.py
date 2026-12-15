@@ -696,13 +696,14 @@ class FakeGh:
             index = 0 if "after" not in vars else int(vars["after"])
             data = {
                 "repository": {
+                    "defaultBranchRef": {"name": "main"},
                     "pullRequests": {
                         "nodes": self.prs[index],
                         "pageInfo": {
                             "hasNextPage": index + 1 < len(self.prs),
                             "endCursor": str(index + 1),
                         },
-                    }
+                    },
                 }
             }
         elif "databaseId" in query:
@@ -788,8 +789,8 @@ class FakeGh:
 
     def set_status(self, v):
         """Give an item the status set, as GitHub does: on the board's pages, adding an open issue
-        that wasn't on the board to the last page. A Priority or an item the fake doesn't list
-        changes nothing."""
+        or PR that wasn't on the board to the last page. A Priority or an item the fake doesn't
+        list changes nothing."""
         field = next(
             (
                 b["field"]
@@ -812,6 +813,14 @@ class FakeGh:
                 if issue.get("id") == node:
                     issue["projectItems"]["nodes"].append({"project": {"id": v["p"]}})
                     self.pages[-1].append(item(name, issue["number"], issue["title"]))
+                    return
+        for page in self.prs:
+            for pr in page:
+                if pr["id"] == node:
+                    pr["projectItems"]["nodes"].append({"project": {"id": v["p"]}})
+                    self.pages[-1].append(
+                        item(name, pr["number"], pr["title"], kind="PullRequest")
+                    )
                     return
 
     @staticmethod
@@ -2725,18 +2734,26 @@ def open_pr(
     draft=False,
     created="2026-12-01T00:00:00Z",
     by_hand=(),
+    title="t",
+    base="main",
+    boards=(),
 ):
-    """One of the repo's open PRs. issues: those it closes, each as its number in o/r or from
-    closes. body: its description, a Closes line for each by default. by_hand: the numbers of
-    those linked in its Development box."""
+    """One of the repo's open PRs. issues: those GitHub says it closes, each as its number in o/r
+    or from closes. body: its description, a Closes line for each by default. by_hand: the numbers
+    of those linked in its Development box. base: the branch it merges into, where the repo's
+    default is main. boards: the boards it's on, archived there or not."""
     linked = [closes(i) if isinstance(i, int) else i for i in issues]
     if body is None:
         body = "".join(f"Closes #{i['number']}\n" for i in linked)
     return {
+        "id": f"PR{number}",
         "number": number,
+        "title": title,
         "isDraft": draft,
         "createdAt": created,
         "body": body,
+        "baseRefName": base,
+        "projectItems": {"nodes": [{"project": {"id": b}} for b in boards]},
         "closes": {"nodes": linked},
         "byHand": {
             "nodes": [{"id": i["id"]} for i in linked if i["number"] in by_hand]
@@ -2951,6 +2968,271 @@ class Sync(BoardTest):
             self.assertNotIn(mark, after)
         self.assertIn("In Review:\n  #7 a", after)
         self.assertEqual(board.sync("o/r", None), ["Nothing to move."])
+
+    def test_puts_an_open_pr_that_closes_no_issue_at_in_review(self):
+        # PR #295 closed no issue, so nothing put it on the board and it showed nowhere (#301). A
+        # PR that closes an issue shows in the issue's row instead, and a draft isn't waiting for
+        # review.
+        self.use(
+            FakeGh(
+                pages=[[item("Todo", 7, "a")]],
+                issues=[[open_issue(7)]],
+                prs=[
+                    [
+                        open_pr(295, title="docs: make try-plugin runs optional"),
+                        open_pr(20, [7], title="for #7"),
+                        open_pr(296, title="wip", draft=True),
+                    ]
+                ],
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            ["#7 is In Review on Printborn", "#295 is In Review on Printborn"],
+        )
+        self.assertEqual(self.moved(), [("I7", "R"), ("PR295", "R")])
+        shown = board.show("o/r", None)
+        self.assertIn(
+            "In Review:\n  #7 a\n  #295 docs: make try-plugin runs optional\n", shown
+        )
+        for pr in ("#20", "#296"):
+            self.assertNotIn(pr, shown)
+        self.assertEqual(board.sync("o/r", None), ["Nothing to move."])
+
+    def test_moves_such_a_pr_to_done_once_it_merges_or_closes(self):
+        fake = self.use(
+            FakeGh(prs=[[open_pr(295, title="merged"), open_pr(296, title="dropped")]])
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            ["#295 is In Review on Printborn", "#296 is In Review on Printborn"],
+        )
+        states = {"PR295": "MERGED", "PR296": "CLOSED"}
+        for page in fake.pages:
+            for i in page:
+                i["content"]["state"] = states[i["content"]["id"]]
+        fake.prs = [[]]
+        self.assertEqual(
+            board.sync("o/r", None),
+            ["#295 is Done on Printborn", "#296 is Done on Printborn"],
+        )
+        shown = board.show("o/r", None)
+        for pr in ("#295", "#296"):
+            self.assertNotIn(pr, shown)
+
+    def test_leaves_an_open_pr_on_the_board_where_the_user_put_it(self):
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item(None, 30, "unsorted", kind="PullRequest"),
+                        item("Todo", 31, "queued", kind="PullRequest"),
+                        item("In Progress", 32, "still changing", kind="PullRequest"),
+                        item("In Review", 33, "back to draft", kind="PullRequest"),
+                        item("Done", 34, "reopened", kind="PullRequest"),
+                        item("Todo", 38, "theirs", kind="PullRequest", repo="o/other"),
+                    ]
+                ],
+                prs=[
+                    [
+                        open_pr(30),
+                        open_pr(31),
+                        open_pr(32),
+                        open_pr(33, draft=True),
+                        open_pr(34),
+                    ]
+                ],
+            )
+        )
+        self.assertEqual(board.sync("o/r", None), ["Nothing to move."])
+
+    def test_on_a_board_without_in_review_a_pr_that_closes_no_issue_goes_to_in_progress(
+        self,
+    ):
+        self.use(
+            FakeGh(boards=[project(field=OLD_STATUS)], prs=[[open_pr(32, title="new")]])
+        )
+        self.assertEqual(board.sync("o/r", None), ["#32 is In Progress on Printborn"])
+
+    def test_a_pr_that_closes_only_an_issue_off_the_board_waits_for_review_on_its_own(
+        self,
+    ):
+        # o/other#3 isn't on the board, so the PR would show in no row on it.
+        self.use(
+            FakeGh(
+                prs=[
+                    [
+                        open_pr(
+                            50,
+                            [closes(3, "elsewhere", repo="o/other")],
+                            body="Fixes o/other#3\n",
+                        )
+                    ]
+                ]
+            )
+        )
+        self.assertEqual(board.sync("o/r", None), ["#50 is In Review on Printborn"])
+
+    def test_follows_the_closing_lines_of_a_pr_into_another_branch_than_the_default(
+        self,
+    ):
+        # GitHub links an issue only to a PR into the default branch. PR #297, stacked on #296's
+        # branch, said Closes #272, but closed no issue for GitHub, so #272 stayed at In
+        # Progress (#301). A PR that only mentions an issue closes none, and one that names no
+        # open issue sync can find, such as #275, which isn't there, waits for review on its own.
+        # GitHub shows no such PR in its issue's row, so it waits for review on its own too.
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item("In Progress", 272, "changes"),
+                        item("Todo", 273, "drafted"),
+                        item("Done", 260, "old", "CLOSED"),
+                    ]
+                ],
+                issues=[
+                    [
+                        open_issue(272),
+                        open_issue(273),
+                        open_issue(274, "loose", boards=()),
+                    ]
+                ],
+                prs=[
+                    [
+                        open_pr(
+                            297,
+                            body="Closes #272\n- Fixes o/r#274\nCloses #260\n",
+                            base="feat/271-board-sync",
+                        ),
+                        open_pr(298, body="Closes #273\n", base="feat/x", draft=True),
+                        open_pr(
+                            299,
+                            body="See #273, which this closes.\n",
+                            base="feat/x",
+                            title="mentions",
+                        ),
+                        open_pr(300, body="Closes #275\n", base="feat/y"),
+                    ]
+                ],
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "#272 is In Review on Printborn",
+                "#274 is In Review on Printborn",
+                "#297 is In Review on Printborn",
+                "#299 is In Review on Printborn",
+                "#300 is In Review on Printborn",
+                "Left for you to decide:",
+                (
+                    "  #273 drafted: PR #298 closes it, but it's a draft, so it stays at "
+                    "Todo. Run sync again once the PR is ready for review"
+                ),
+            ],
+        )
+
+    def test_a_pr_whose_only_linked_issues_are_closed_waits_for_review_on_its_own(self):
+        # Its issues' rows are at Done, so without its own item it would show nowhere.
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item("Done", 270, "old", "CLOSED"),
+                        item("Done", 271, "done since", "CLOSED"),
+                    ]
+                ],
+                prs=[
+                    [
+                        open_pr(
+                            276,
+                            [closes(270, "old", "CLOSED", "2026-11-01T00:00:00Z")],
+                            title="quotes an update",
+                        ),
+                        open_pr(
+                            277,
+                            [
+                                closes(
+                                    271, "done since", "CLOSED", "2026-12-05T00:00:00Z"
+                                )
+                            ],
+                            title="late",
+                        ),
+                    ]
+                ],
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "#276 is In Review on Printborn",
+                "#277 is In Review on Printborn",
+                "PR descriptions to reword:",
+                (
+                    "  PR #276 would close #270 old, which was closed before the PR opened. "
+                    "Reword the PR's description so no closing word comes before #270"
+                ),
+            ],
+        )
+
+    def test_a_pr_that_links_an_open_issue_by_mistake_stays_off_the_board(self):
+        # GitHub links it to #7, so it shows in #7's row.
+        self.use(
+            FakeGh(
+                pages=[[item("Todo", 7, "a")]],
+                prs=[[open_pr(40, [closes(7, "a")], body="This fixes #7 partly.\n")]],
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "Nothing to move.",
+                "PR descriptions to reword:",
+                (
+                    "  PR #40 would close #7 a, which its description links in a sentence. "
+                    "If the PR finishes it, put Closes #7 on a line of its own; if not, "
+                    "reword the description so no closing word comes before #7"
+                ),
+            ],
+        )
+
+    def test_leaves_off_the_board_a_pr_archived_on_it(self):
+        # An archived item isn't among the board's items, but the board is among the PR's.
+        self.use(
+            FakeGh(
+                prs=[[open_pr(295, boards=("PVT20",)), open_pr(296, boards=("PVT99",))]]
+            )
+        )
+        self.assertEqual(board.sync("o/r", None), ["#296 is In Review on Printborn"])
+
+    def test_a_number_too_long_to_be_an_issue_s_is_no_issue(self):
+        # Python refuses to read more than 4300 digits as a number, which stopped sync.
+        long = "Closes #" + "9" * 5000 + "\n"
+        self.assertEqual(board.closing_refs(long + "Closes #7\n", "o/r"), [("o/r", 7)])
+        self.use(FakeGh(prs=[[open_pr(30, body=long, base="feat/x")]]))
+        self.assertEqual(board.sync("o/r", None), ["#30 is In Review on Printborn"])
+
+    def test_a_closing_line_in_fenced_code_or_an_html_comment_closes_nothing(self):
+        # GitHub shows neither as text, so neither links an issue.
+        body = (
+            "<!-- An example:\nCloses #1\n-->\n"
+            "```\nFixes #2\n```\n"
+            "> ~~~\n> Resolves #3\n> ~~~\n"
+            "Closes #4\n"
+        )
+        self.assertEqual(board.closing_refs(body, "o/r"), [("o/r", 4)])
+
+    def test_reads_the_issues_a_description_closes_on_lines_of_their_own(self):
+        body = (
+            "Intro, which closes #1.\n"
+            "Closes #275 and fixes o/other#3\n"
+            "- Resolves https://github.com/O/Other/issues/4.\n"
+            "Closes #2750x and #9\n"
+        )
+        self.assertEqual(
+            board.closing_refs(body, "o/r"),
+            [("o/r", 275), ("o/other", 3), ("O/Other", 4)],
+        )
 
     def test_names_a_pr_whose_description_links_an_issue_by_mistake_and_leaves_the_issue(
         self,
@@ -4091,9 +4373,9 @@ class Views(BoardTest):
                     {
                         "name": "Open work",
                         "layout": "board",
-                        # Its Done column shows the issues closed in the last two weeks, but for those
-                        # closed as not planned.
-                        "filter": "is:issue -closed:<=@today-14d -reason:not-planned",
+                        # Its issues and PRs, and in its Done column those closed in the last two
+                        # weeks, but for issues closed as not planned.
+                        "filter": "-closed:<=@today-14d -reason:not-planned",
                         "visible_fields": [1, 20, 4, 6, 5, 10],
                         "vertical_group_by": [3],
                         "sort_by": [[20, "asc"]],
@@ -4359,6 +4641,24 @@ class Views(BoardTest):
             "Views to update: Open work, Milestones, Recently done",
             board.show("o/r", None).splitlines(),
         )
+
+    def test_makes_again_an_open_work_that_showed_issues_only(self):
+        # Open work showed no PR, so a PR that closes no issue showed nowhere (#301).
+        url = "https://github.com/users/o/projects/20/views"
+        old = made(board.VIEWS[0]) | {
+            "filter": "is:issue -closed:<=@today-14d -reason:not-planned",
+            "id": "V-old",
+        }
+        fake, out = self.made_again(
+            [old, *(made(v) for v in board.VIEWS[1:])], priority=PRIORITIES
+        )
+        self.assertEqual(
+            out[0],
+            "Added Open work again, with the pull requests that close no issue, at In Review"
+            f" while they wait for review: {url}/2",
+        )
+        self.assert_views_now(fake)
+        self.assertNotIn("is:", board.VIEWS[0]["filter"])
 
     def test_says_both_what_an_open_work_made_before_priority_lacks(self):
         old = made(board.VIEWS[0], before=True) | {"filter": "is:issue is:open"}
