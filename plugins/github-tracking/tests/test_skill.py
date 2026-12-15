@@ -226,6 +226,7 @@ class BoardSkillsTest(unittest.TestCase):
                 "close-milestone",
                 "merging",
                 "labels",
+                "label",
             },
         )
         self.assertEqual(named["init"], {"show", "views", "labels", "move", "merging"})
