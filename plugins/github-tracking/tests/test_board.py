@@ -7977,12 +7977,25 @@ class Answered(BoardTest):
                 self.assertEqual(self.moved(), [])
 
 
+# A board's workflows as GitHub makes them: those init asks to have on start on, and others off.
+GITHUB_WORKFLOWS = [
+    {"name": "Item closed", "enabled": True},
+    {"name": "Pull request merged", "enabled": True},
+    {"name": "Auto-add sub-issues", "enabled": True},
+    {"name": "Pull request linked to issue", "enabled": True},
+    {"name": "Auto-archive items", "enabled": False},
+    {"name": "Auto-add to project", "enabled": False},
+    {"name": "Code review approved", "enabled": False},
+    {"name": "Code changes requested", "enabled": False},
+]
+
+
 class DoctorGh:
     """Answers doctor's calls: the token's scopes itself, the REST reads of how the repo merges
     by a MergeGh, and the rest by a FakeGh. fail: every call fails with it, as gh's error."""
 
     def __init__(self, fake=None, merge=None, scopes="gist, project, repo", fail=None):
-        self.fake = fake or FakeGh(priority=PRIORITIES)
+        self.fake = fake or FakeGh(priority=PRIORITIES, workflows=GITHUB_WORKFLOWS)
         self.merge = merge or MergeGh(
             settings={**board.SQUASH_ONLY, "allow_auto_merge": True},
             rulesets=[ours(["CI passed"])],
@@ -8036,7 +8049,7 @@ class Doctor(BoardTest):
             self.assertRegex(line, r"^[^:]+: ok\b", line)
             self.assertNotIn("Fix:", line)
         self.assertIn(
-            "Workflows: ok, all on. The API can't read what Pull request linked to issue sets: "
+            "Workflows: ok, Item closed, Pull request merged and Auto-add sub-issues are on. The API can't read what Pull request linked to issue sets: "
             "check that it sets In Review at https://github.com/users/o/projects/20/workflows",
             lines,
         )
@@ -8143,8 +8156,7 @@ class Doctor(BoardTest):
                 (
                     "Merge settings: it allows more than squash merges; turn on auto-merge; require "
                     "CI passed on main with a ruleset named CI must pass that repo admins can "
-                    "bypass. Fix: /github-tracking:init, which offers merging.py auto-merge and "
-                    "squash"
+                    "bypass. Fix: merging.py squash; merging.py auto-merge"
                 ),
             ),
             "auto-merge that waits for nothing": (
@@ -8157,7 +8169,36 @@ class Doctor(BoardTest):
                 (
                     "Merge settings: auto-merge is on but main requires no checks, so gh pr merge "
                     "--auto merges at once; CI has no CI passed gate job for main to require. Fix: "
-                    "/github-tracking:init, which offers merging.py auto-merge and squash"
+                    "add CI's gate job, CI passed, by a pull request, which /github-tracking:init "
+                    "offers, then run merging.py auto-merge"
+                ),
+            ),
+            "auto-merge on a plan with no branch rules": (
+                DoctorGh(
+                    merge=MergeGh(
+                        settings={**board.SQUASH_ONLY, "allow_auto_merge": True},
+                        upgrade=True,
+                    )
+                ),
+                (
+                    "Merge settings: auto-merge is on but main can't require checks, as branch "
+                    "rules need GitHub Pro, Team or Enterprise, or a public repo, so gh pr merge "
+                    "--auto merges at once. Fix: turn auto-merge off in the repo's settings on "
+                    "GitHub"
+                ),
+            ),
+            "a check the repo's own rules require that no longer reports": (
+                DoctorGh(
+                    merge=MergeGh(
+                        settings={**board.SQUASH_ONLY, "allow_auto_merge": True},
+                        rulesets=[ours(["CI passed"])],
+                        protection=["ci/old"],
+                    )
+                ),
+                (
+                    "Merge settings: main requires ci/old, which #10, the latest merged pull "
+                    "request, didn't report. Fix: remove ci/old from the repo's own branch "
+                    "protection or ruleset on GitHub"
                 ),
             ),
         }
@@ -8174,12 +8215,29 @@ class Doctor(BoardTest):
             "/github-tracking:migrate",
         )
 
-    def test_it_checks_nothing_past_a_check_the_rest_need(self):
-        lines, _ = self.doctor(DoctorGh(FakeGh(boards=[])))
-        self.assertEqual(
-            lines[4:],
-            [f"{name}: not checked, as there's no board" for name in board.CHECKS[4:]],
-        )
+    def test_with_no_one_board_it_still_checks_what_needs_none(self):
+        # A corkboard repo has no board yet, and migrate is what sets one up (review of #341).
+        for boards, why in (
+            ([], "no board"),
+            ([project(20), project(21)], "no one board"),
+        ):
+            with self.subTest(why):
+                lines, root = self.doctor(
+                    DoctorGh(FakeGh(boards=boards)), project_folder=True
+                )
+                self.assertEqual(
+                    lines[4:7],
+                    [
+                        f"{name}: not checked, as there's {why}"
+                        for name in ("Statuses and Priority", "Views", "Workflows")
+                    ],
+                )
+                self.assertEqual(lines[7:9], ["Type labels: ok", "Merge settings: ok"])
+                self.assertEqual(
+                    lines[9],
+                    f".project folder: {root / '.project'} is left from corkboard. Fix: "
+                    "/github-tracking:migrate",
+                )
 
 
 if __name__ == "__main__":

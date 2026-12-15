@@ -3713,6 +3713,13 @@ CHECKS = (
     ".project folder",
 )
 INIT = "/github-tracking:init"
+# The board's workflows init asks to have on. GitHub makes others, such as Auto-archive items, off.
+WORKFLOWS = ("Item closed", "Pull request merged", "Auto-add sub-issues")
+# What adds CI's gate, without which auto-merge can't wait for CI.
+ADD_GATE = (
+    f"add CI's gate job, {GATE}, by a pull request, which {INIT} offers, then run merging.py "
+    "auto-merge"
+)
 
 
 def scopes() -> list[str] | None:
@@ -3741,24 +3748,56 @@ def repo_root() -> Path | None:
     return Path(done.stdout.strip()) if done.returncode == 0 else None
 
 
-def merge_problems(p: dict) -> list[str]:
-    """What's out of step in how the repo merges, as plan_merging reads it, as /github-tracking:init
-    would set it up: squash merges only, and auto-merge that waits for CI's gate."""
+def merge_problems(p: dict) -> list[tuple[str, str]]:
+    """What's out of step in how the repo merges, as plan_merging reads it, against how
+    /github-tracking:init sets it up, squash merges only and auto-merge that waits for CI's gate:
+    each as (the problem, what fixes it)."""
     out = []
+    branch = p["branch"]
     if not squash_only(p["settings"]):
-        out.append("it allows more than squash merges")
-    if p["settings"].get("allow_auto_merge") and not p["required"]:
+        out.append(("it allows more than squash merges", "merging.py squash"))
+    if p["settings"].get("allow_auto_merge") and not p["rules"]:
         out.append(
-            f"auto-merge is on but {p['branch']} requires no checks, so gh pr merge --auto "
-            "merges at once"
+            (
+                (
+                    f"auto-merge is on but {branch} can't require checks, as branch rules need "
+                    "GitHub Pro, Team or Enterprise, or a public repo, so gh pr merge --auto "
+                    "merges at once"
+                ),
+                "turn auto-merge off in the repo's settings on GitHub",
+            )
         )
-    out += auto_merge_changes(p)
-    if p["rules"] and not gate_ready(p) and not p["required"]:
-        out.append(f"CI has no {GATE} gate job for {p['branch']} to require")
-    if p["stale"]:
+    elif p["settings"].get("allow_auto_merge") and not p["required"]:
         out.append(
-            f"{p['branch']} requires {', '.join(p['stale'])}, which #{p['latest']}, the latest "
-            "merged pull request, didn't report"
+            (
+                (
+                    f"auto-merge is on but {branch} requires no checks, so gh pr merge --auto "
+                    "merges at once"
+                ),
+                "merging.py auto-merge" if gate_ready(p) else ADD_GATE,
+            )
+        )
+    out += [(change, "merging.py auto-merge") for change in auto_merge_changes(p)]
+    if p["rules"] and not gate_ready(p) and not p["required"]:
+        out.append(
+            (
+                f"{GATE} can't be required, as {p['gate_why_not']}"
+                if p["gate_why_not"]
+                else f"CI has no {GATE} gate job for {branch} to require",
+                ADD_GATE,
+            )
+        )
+    for check in p["stale"]:
+        out.append(
+            (
+                (
+                    f"{branch} requires {check}, which #{p['latest']}, the latest merged pull "
+                    "request, didn't report"
+                ),
+                ADD_GATE
+                if p["required"].get(check) == "ours"
+                else f"remove {check} from the repo's own branch protection or ruleset on GitHub",
+            )
         )
     return out
 
@@ -3825,8 +3864,8 @@ def doctor(repo: str | None, project: int | None, root: Path | None = None) -> s
     try:
         b = board(repo, project)
     except NoBoard:
+        b, unboarded = None, "there's no board"
         say("Board", f"no board is linked to {repo}", INIT)
-        return rest_unchecked("there's no board")
     except Fail as problem:
         several = "has several boards" in str(problem)
         say(
@@ -3836,14 +3875,20 @@ def doctor(repo: str | None, project: int | None, root: Path | None = None) -> s
             if several
             else None,
         )
-        return rest_unchecked("there's no one board")
-    say("Board", f"ok, {b['title']} (board {b['number']}): {b['url']}")
-    try:
-        page = graphql(ITEMS, id=b["id"])["node"]
-    except Fail as problem:
-        page = None
+        b, unboarded = None, "there's no one board"
+    else:
+        say("Board", f"ok, {b['title']} (board {b['number']}): {b['url']}")
+    # The board's checks. Those after them need no board, so a corkboard repo still gets migrate.
+    page = None
+    if b is None:
         for name in ("Statuses and Priority", "Views", "Workflows"):
-            say(name, f"couldn't check: {flat(problem)}")
+            say(name, f"not checked, as {unboarded}")
+    else:
+        try:
+            page = graphql(ITEMS, id=b["id"])["node"]
+        except Fail as problem:
+            for name in ("Statuses and Priority", "Views", "Workflows"):
+                say(name, f"couldn't check: {flat(problem)}")
     if page:
         lacking = missing_statuses(b)
         field = priority_field(page["fields"]["nodes"])
@@ -3869,12 +3914,16 @@ def doctor(repo: str | None, project: int | None, root: Path | None = None) -> s
             ", ".join(views_said) if views_said else "ok",
             INIT if views_said else None,
         )
-        off = [w["name"] for w in page["workflows"]["nodes"] if not w["enabled"]]
+        off = [
+            w["name"]
+            for w in page["workflows"]["nodes"]
+            if not w["enabled"] and w["name"] in WORKFLOWS
+        ]
         say(
             "Workflows",
             "off: " + ", ".join(off)
             if off
-            else "ok, all on. The API can't read what Pull request linked to issue sets: "
+            else f"ok, {listed(list(WORKFLOWS))} are on. The API can't read what Pull request linked to issue sets: "
             f"check that it sets In Review at {b['url']}/workflows",
             f"turn them on at {b['url']}/workflows" if off else None,
         )
@@ -3887,8 +3936,8 @@ def doctor(repo: str | None, project: int | None, root: Path | None = None) -> s
         wrong = merge_problems(plan_merging(repo))
         say(
             "Merge settings",
-            "; ".join(wrong) if wrong else "ok",
-            f"{INIT}, which offers merging.py auto-merge and squash" if wrong else None,
+            "; ".join(problem for problem, _ in wrong) if wrong else "ok",
+            "; ".join(dict.fromkeys(fix for _, fix in wrong)) if wrong else None,
         )
     except Fail as problem:
         say("Merge settings", f"couldn't check: {flat(problem)}")
