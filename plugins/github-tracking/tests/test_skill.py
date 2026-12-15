@@ -15,9 +15,9 @@ import approve
 import board
 import migrate
 
-SKILLS = ["track", "show", "start", "file", "update", "init", "migrate"]
+SKILLS = ["track", "show", "start", "file", "update", "plan", "init", "migrate"]
 # The skills a user runs as commands, which share track's allowed-tools (approve.LOADS).
-COMMAND_SKILLS = ["show", "start", "file", "update"]
+COMMAND_SKILLS = ["show", "start", "file", "update", "plan"]
 # A rule that pre-approves one of the plugin's scripts.
 SCRIPT_RULE = re.compile(
     r"Bash\(python3 (\$\{CLAUDE_PLUGIN_ROOT\}/scripts/\w+\.py)( [^)]*)?\)"
@@ -31,6 +31,7 @@ GH_READS = {
     "start": {"gh issue view"},
     "file": set(),
     "update": {"gh pr view"},
+    "plan": {"gh issue view"},
     "init": {"gh repo view"},
 }
 INIT_REPO_VIEW = "gh repo view --json nameWithOwner --jq .nameWithOwner"
@@ -230,6 +231,19 @@ class BoardSkillsTest(unittest.TestCase):
         self.assertEqual(named["start"], {"show", "move"})
         self.assertEqual(named["file"], {"show", "file"})
         self.assertEqual(named["update"], {"update", "sync", "changes"})
+        self.assertEqual(
+            named["plan"],
+            {
+                "show",
+                "milestones",
+                "file",
+                "sub",
+                "block",
+                "milestone",
+                "new-milestone",
+                "close-milestone",
+            },
+        )
         for command in set().union(*named.values()):
             code, _ = help_text(board.main, [command, "--help"])
             self.assertEqual(code, 0, command)
@@ -337,11 +351,11 @@ class TrackTest(unittest.TestCase):
     def test_every_operation_but_start_is_a_board_py_command(self):
         self.assertEqual(
             self.operations(),
-            ["show", "file", "start", "move", "priority", "sub", "update"],
+            ["show", "file", "start", "move", "priority", "sub", "update", "plan"],
         )
         _, out = help_text(board.main, ["--help"])
         commands = set(re.search(r"\{([a-z,-]+)\}", out).group(1).split(","))
-        self.assertLessEqual(set(self.operations()) - {"start"}, commands)
+        self.assertLessEqual(set(self.operations()) - {"start", "plan"}, commands)
 
     def test_it_moves_an_issue_to_the_status_views_adds_when_its_pr_opens(self):
         # The status by the name views gives it, which sync moves an issue to once its PR opens,
