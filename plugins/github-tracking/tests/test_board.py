@@ -557,9 +557,7 @@ class FakeGh:
         )
         if args[0] == "api" and with_label:
             query = urllib.parse.parse_qs(urllib.parse.urlparse(with_label).query)
-            return "".join(
-                f"{n}\n" for n in self.labeled.get(query["labels"][0], [])
-            )
+            return "".join(f"{n}\n" for n in self.labeled.get(query["labels"][0], []))
         issue = next(
             (a for a in args[1:4] if re.fullmatch(r"repos/[^/]+/[^/]+/issues/\d+", a)),
             None,
@@ -597,7 +595,9 @@ class FakeGh:
             )
             name = fields["name"]
             if name in self.label_race:
-                self.labels.append({"name": name, "color": "ededed", "description": None})
+                self.labels.append(
+                    {"name": name, "color": "ededed", "description": None}
+                )
             # GitHub matches a label's name in any case, and refuses one the repo has.
             if name.casefold() in {n["name"].casefold() for n in self.labels}:
                 raise board.Fail("gh: Validation Failed (HTTP 422)")
@@ -5637,7 +5637,11 @@ class Labels(BoardTest):
         self.assertEqual(
             fake.labels[1:],
             [
-                {"name": "Docs", "color": "0075ca", "description": "Documentation only"},
+                {
+                    "name": "Docs",
+                    "color": "0075ca",
+                    "description": "Documentation only",
+                },
                 {"name": "new", "color": "ededed", "description": None},
             ],
         )
@@ -5653,8 +5657,10 @@ class Labels(BoardTest):
                 "To describe: feat, Fix",
                 "To fold in: bug as fix (#3 and #7), enhancement as feat (on no issue or PR)",
                 "board.py labels --apply makes and describes them.",
-                "board.py labels --merge also moves those issues and PRs onto the type label "
-                "and deletes the stock label.",
+                (
+                    "board.py labels --merge also moves those issues and PRs onto the type "
+                    "label and deletes the stock label."
+                ),
             ],
         )
         self.assertEqual(
@@ -5688,7 +5694,10 @@ class Labels(BoardTest):
         self.assertEqual(
             fake.described,
             [
-                ("feat", {"description": "New capability for the user", "color": "a2eeef"}),
+                (
+                    "feat",
+                    {"description": "New capability for the user", "color": "a2eeef"},
+                ),
                 ("Fix", {"description": "Something that was wrong, made right"}),
             ],
         )
@@ -5716,7 +5725,9 @@ class Labels(BoardTest):
         )
 
     def test_merge_makes_the_type_label_before_it_moves_issues_onto_it(self):
-        fake = self.use(FakeGh(labels=("documentation",), labeled={"documentation": [4]}))
+        fake = self.use(
+            FakeGh(labels=("documentation",), labeled={"documentation": [4]})
+        )
         code, _, err = self.run_main("labels", "--merge")
         self.assertEqual(code, 0, err)
         self.assertIn("docs", fake.made_labels)

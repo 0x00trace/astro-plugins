@@ -7,7 +7,8 @@ issue onto the board, move issues and PRs to a status (adding them to the board 
 each item to the status GitHub's own state gives it (sync), list what changed since the latest
 status update, make
 issues sub-issues of another, set an issue's or PR's priority, tick an issue's acceptance criteria,
-post a status update, give the board its In Review status and its views, list the repo's
+post a status update, give the board its In Review status and its views, set up the repo's type
+labels, list the repo's
 milestones, put issues and PRs in one, make one, close one whose issues and PRs are closed, and
 show and set up how the repo merges.
 Stdlib only, so any python3 runs it.
@@ -576,7 +577,11 @@ def make_label(repo: str, name: str, said: list[str]) -> None:
             "POST",
             "-f",
             f"name={name}",
-            *(("-f", f"color={look[0]}", "-f", f"description={look[1]}") if look else ()),
+            *(
+                ("-f", f"color={look[0]}", "-f", f"description={look[1]}")
+                if look
+                else ()
+            ),
         )
         said.append(f"Made the label {name} in {repo}")
     except Fail as failed:
@@ -678,9 +683,7 @@ def set_up_labels(repo: str, apply: bool, merge: bool, said: list[str]) -> str:
         make_label(repo, name, said)
     for name in plan["describe"]:
         color, description = TYPE_LABELS[name.casefold()]
-        current = next(
-            label for label in repo_labels(repo) if label["name"] == name
-        )
+        current = next(label for label in repo_labels(repo) if label["name"] == name)
         change = {"description": description}
         # A color the user chose stays; GitHub's default, as make_label gave before, doesn't.
         if (current.get("color") or "").casefold() == DEFAULT_COLOR:
@@ -693,7 +696,12 @@ def set_up_labels(repo: str, apply: bool, merge: bool, said: list[str]) -> str:
                 rest(f"repos/{repo}/issues/{number}/labels", {"labels": [into]}, "POST")
             if numbers:
                 said.append(f"Labeled {numbered(numbers)} {into}, as they were {stock}")
-            gh("api", "-X", "DELETE", f"repos/{repo}/labels/{urllib.parse.quote(stock)}")
+            gh(
+                "api",
+                "-X",
+                "DELETE",
+                f"repos/{repo}/labels/{urllib.parse.quote(stock)}",
+            )
             said.append(f"Deleted the label {stock} from {repo}")
     if not said:
         return f"{repo}'s type labels are set up."
