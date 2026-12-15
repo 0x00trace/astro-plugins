@@ -1410,12 +1410,16 @@ def shown_bodies(ids: list[str]) -> dict[str, str]:
 # count the thread as answered until the user replies. GitHub doesn't show an HTML comment.
 WAITING = "<!-- board.py: waiting on the user -->"
 
-THREADS_LEFT = (
-    "... on PullRequest{state reviewThreads(first:100){nodes{isResolved "
-    "first:comments(first:1){nodes{viewerDidAuthor}} last:comments(last:1){nodes{body}}}}} "
+# The review threads of a PR, or of the PRs that close an issue, and whether each is resolved.
+THREADS_OPEN = (
+    "... on PullRequest{state reviewThreads(first:100){nodes{id isResolved}}} "
     "... on Issue{closedByPullRequestsReferences(first:20){nodes{state "
-    "reviewThreads(first:100){nodes{isResolved "
-    "first:comments(first:1){nodes{viewerDidAuthor}} last:comments(last:1){nodes{body}}}}}}}"
+    "reviewThreads(first:100){nodes{id isResolved}}}}}"
+)
+# A review thread's first and last comments, as to_answer reads them.
+THREAD_ENDS = (
+    "... on PullRequestReviewThread{first:comments(first:1){nodes{viewerDidAuthor}} "
+    "last:comments(last:1){nodes{body}}}"
 )
 
 
@@ -1430,33 +1434,55 @@ def to_answer(thread: dict, first: dict | None, last: dict | None) -> bool:
     )
 
 
-def threads_left(ids: list[str]) -> dict[str, int]:
-    """How many review threads are left to answer, as to_answer says, on each open PR, or on the
-    open PRs that close each issue, by node id. show asks for those of the items at In Review
-    alone, as for their bodies."""
-    left = {}
+def nodes_by_id(ids: list[str], fragment: str) -> dict[str, dict]:
+    """Each node in ids with the fields fragment asks for, by its id, asked for 50 at a time."""
+    found = {}
     for start in range(0, len(ids), 50):
         batch = ids[start : start + 50]
         query = " ".join(
-            f"i{n}:node(id:{json.dumps(id)}){{{THREADS_LEFT}}}"
+            f"i{n}:node(id:{json.dumps(id)}){{{fragment}}}"
             for n, id in enumerate(batch)
         )
-        found = graphql("query{" + query + "}")
-        for n, id in enumerate(batch):
-            node = found.get(f"i{n}") or {}
-            prs = (node.get("closedByPullRequestsReferences") or {}).get("nodes")
-            prs = [node] if prs is None else prs
-            left[id] = sum(
-                to_answer(
-                    t,
-                    next(iter((t.get("first") or {}).get("nodes") or []), None),
-                    next(iter((t.get("last") or {}).get("nodes") or []), None),
-                )
-                for pr in filter(None, prs)
-                if pr.get("state") == "OPEN"
-                for t in (pr.get("reviewThreads") or {}).get("nodes", [])
+        got = graphql("query{" + query + "}")
+        found.update((id, got.get(f"i{n}") or {}) for n, id in enumerate(batch))
+    return found
+
+
+def threads_left(ids: list[str]) -> dict[str, int]:
+    """How many review threads are left to answer, as to_answer says, on each open PR, or on the
+    open PRs that close each issue, by node id. show asks for those of the items at In Review
+    alone, as for their bodies. It reads the comments of only the threads not resolved, in a
+    second query: asked for under every thread at once, they'd cost GitHub's rate limit a hundred
+    times as much."""
+    unresolved = {}
+    for id, node in nodes_by_id(ids, THREADS_OPEN).items():
+        prs = (node.get("closedByPullRequestsReferences") or {}).get("nodes")
+        prs = [node] if prs is None else prs
+        unresolved[id] = [
+            t["id"]
+            for pr in filter(None, prs)
+            if pr.get("state") == "OPEN"
+            for t in (pr.get("reviewThreads") or {}).get("nodes", [])
+            if not t["isResolved"]
+        ]
+    ends = nodes_by_id(
+        sorted({t for ts in unresolved.values() for t in ts}), THREAD_ENDS
+    )
+
+    def first(connection: dict | None) -> dict | None:
+        return next(iter((connection or {}).get("nodes") or []), None)
+
+    return {
+        id: sum(
+            to_answer(
+                {"isResolved": False},
+                first(ends[t].get("first")),
+                first(ends[t].get("last")),
             )
-    return left
+            for t in ts
+        )
+        for id, ts in unresolved.items()
+    }
 
 
 def threads_said(count: int) -> str:
@@ -1464,9 +1490,13 @@ def threads_said(count: int) -> str:
 
 
 def one_line(text: str) -> str:
-    """text with its control characters written out, so a file name with a line break in it can't
-    print a line that looks like one of threads' own."""
-    return re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m[0]):02x}", text)
+    """text with each character that isn't printable written out, such as a line break, U+2028 or
+    a terminal's control code, so a file name with one in it can't print a line that looks like
+    one of threads' own."""
+    return "".join(
+        c if c.isprintable() else c.encode("unicode_escape").decode("ascii")
+        for c in text
+    )
 
 
 THREADS = """query($owner:String!,$name:String!,$number:Int!,$after:String){

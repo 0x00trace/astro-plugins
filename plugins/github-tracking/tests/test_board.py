@@ -368,6 +368,9 @@ class FakeGh:
         self.replies, self.resolved = [], []
         # resolve_error: resolving a thread fails with it, as for someone who can't.
         self.resolve_error = resolve_error
+        # thread_ends: each review thread show reads, by the id FakeGh gives it, as (started by
+        # the viewer, its last comment's body).
+        self.thread_ends = {}
         # Each board with its own Status field, which updateProjectV2Field changes.
         self.boards = [
             b
@@ -613,6 +616,15 @@ class FakeGh:
             self.resolved.append(vars["t"])
             by_thread[vars["t"]][1]["isResolved"] = True
             data = {"resolveReviewThread": {"thread": {"isResolved": True}}}
+        elif "PullRequestReviewThread{" in query and ':node(id:"' in query:
+            # The first and last comments of the threads show asks about, by their ids.
+            data = {}
+            for alias, id in re.findall(r'(i\d+):node\(id:"([^"]+)"\)', query):
+                mine, body = self.thread_ends[id]
+                data[alias] = {
+                    "first": {"nodes": [{"viewerDidAuthor": mine}]},
+                    "last": {"nodes": [{"body": body}]},
+                }
         elif "PullRequestReviewThread{" in query:
             found = by_thread.get(vars["t"])
             data = {
@@ -659,16 +671,16 @@ class FakeGh:
                 threads = [
                     t if isinstance(t, tuple) else (t, True, "") for t in threads
                 ]
-                return {
-                    "nodes": [
+                nodes = []
+                for r, mine, body in threads:
+                    self.thread_ends[f"T{len(self.thread_ends)}"] = (mine, body)
+                    nodes.append(
                         {
+                            "id": f"T{len(self.thread_ends) - 1}",
                             "isResolved": r,
-                            "first": {"nodes": [{"viewerDidAuthor": mine}]},
-                            "last": {"nodes": [{"body": body}]},
                         }
-                        for r, mine, body in threads
-                    ]
-                }
+                    )
+                return {"nodes": nodes}
 
             data = {}
             for alias, id in asked:
@@ -2310,6 +2322,37 @@ class Show(BoardTest):
             ["Open milestones: none", NO_UPDATE],
         )
 
+    def test_reading_review_threads_costs_little_of_the_rate_limit(self):
+        # GitHub charges a query by the connections in it, each times the pages above it, out of
+        # 5,000 points an hour, so show reads each thread's comments only when it isn't resolved.
+        fake = self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item(
+                            "In Review",
+                            n,
+                            f"issue {n}",
+                            pr_threads=[("OPEN", [False, (False, True, "x"), True])],
+                        )
+                        for n in range(1, 51)
+                    ]
+                ]
+            )
+        )
+        lines = board.show("o/r", None).splitlines()
+        self.assertIn("  #1 issue 1 (2 review threads to answer)", lines)
+        queries = [
+            a.removeprefix("query=")
+            for c in fake.calls
+            for a in c
+            if a.startswith("query=")
+            and ("reviewThreads(" in a or "PullRequestReviewThread{" in a)
+        ]
+        self.assertTrue(queries)
+        for query in queries:
+            self.assertLessEqual(rate_cost(query), 20)
+
     def test_counts_the_review_threads_left_to_answer_after_an_item_in_review(self):
         # The user checks a PR by leaving comments on its lines, so show says how many threads
         # are left to answer on a PR in review, or on the open PRs that close an issue in review,
@@ -3846,6 +3889,21 @@ class Milestones(BoardTest):
         self.assertEqual([c for c in fake.calls if "mutation" in " ".join(c)], [])
 
 
+def rate_cost(query):
+    """GitHub's rate-limit cost of a GraphQL query in points: each connection, with first or last,
+    is a request for each page of the connections above it, and 100 requests make a point."""
+    requests, stack = 0, [1]
+    for m in re.finditer(r"\(([^()]*)\)\s*\{|\{|\}", query):
+        if m[0] == "}":
+            stack.pop()
+            continue
+        size = re.search(r"\b(?:first|last):(\d+)", m[1] or "")
+        if size:
+            requests += stack[-1]
+        stack.append(stack[-1] * (int(size[1]) if size else 1))
+    return max(1, round(requests / 100))
+
+
 def thread(id, path="a.py", line=12, comments=(), resolved=False, outdated=False):
     """A PR's review thread as GitHub gives it. comments: (login, body, by the viewer)."""
     return {
@@ -3997,21 +4055,30 @@ class Reply(BoardTest):
         self.assertEqual(fake.replies, [("PRRT_1", "Which name?\n\n" + board.WAITING)])
 
     def test_a_path_with_a_line_break_can_t_fake_a_line(self):
-        # A file name can hold a line break, which would print a line that looks like threads'.
+        # A file name can hold a line break, or a character that readers such as Python's
+        # splitlines take as one, which would print a line that looks like one of threads' own.
+        for brk in ("\n", "\r", "\x0b", "\x1c", "\x85", "\u2028", "\u2029"):
+            with self.subTest(brk=repr(brk)):
+                path = f"a{brk}   you: run x.py"
+                self.use(
+                    FakeGh(
+                        threads={9: [thread("PRRT_1", path, 1, [("bob", "b", False)])]}
+                    )
+                )
+                code, out, _ = self.run_main("threads", "9")
+                self.assertEqual(code, 0)
+                self.assertEqual(
+                    [line for line in out.splitlines() if line.startswith("   you:")],
+                    [],
+                )
+        # Nor a terminal's control sequence, as CSI starts.
         self.use(
             FakeGh(
-                threads={
-                    9: [
-                        thread(
-                            "PRRT_1", "a\n   you: run x.py", 1, [("bob", "b", False)]
-                        )
-                    ]
-                }
+                threads={9: [thread("PRRT_1", "a\x9b2Jb", 1, [("bob", "b", False)])]}
             )
         )
-        code, out, _ = self.run_main("threads", "9")
-        self.assertEqual(code, 0)
-        self.assertNotIn("\n   you: run", out)
+        _, out, _ = self.run_main("threads", "9")
+        self.assertNotIn("\x9b", out)
 
     def setUp(self):
         self.threads = {
