@@ -94,6 +94,8 @@ class Approves(unittest.TestCase):
             f'{BOARD} move o/r#41 40 "In Review" --repo o/r --project 3',
             f"{BOARD} file 'scope: a title' --body {BODY} --label fix --priority P1",
             f"{QUOTED} update on-track --body {BODY}",
+            f"{BOARD} comment 12 --body {BODY}",
+            f"{QUOTED} comment o/r#12 --body='-x'",
             f"{BOARD} update on-track --body='-x'",
             f"{BOARD} update on-track --body=-x",
             # A body from GitHub's web page has CRLF line ends, kept as they are in single quotes.

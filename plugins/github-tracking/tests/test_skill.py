@@ -209,6 +209,7 @@ class BoardSkillsTest(unittest.TestCase):
                 "priority",
                 "sub",
                 "tick",
+                "comment",
                 "update",
                 "changes",
                 "milestones",
@@ -398,7 +399,8 @@ class TrackTest(unittest.TestCase):
         self.assertNotIn("`file`, `move`", refusing)
         self.assertNotIn("`sub`, `update`", refusing)
         self.assertIn(
-            "`file`, `update` and `new-milestone` refuse one even with it", refusing
+            "`file`, `comment`, `update` and `new-milestone` refuse one even with it",
+            refusing,
         )
 
     def test_a_command_the_not_mine_rule_names_takes_the_flag_or_is_said_to_take_none(
@@ -584,6 +586,20 @@ class MergedMarkTest(unittest.TestCase):
                 self.assertIn("a bare `#41` is in the board's repo", rule)
                 self.assertIn("`gh pr view 41 --repo o/other --json baseRefName`", rule)
                 self.assertIn("`gh issue close 7 --repo o/other`", rule)
+
+
+class StartTest(unittest.TestCase):
+    def test_it_goes_on_only_from_comments_posted_from_the_user_s_own_account(self):
+        # Anyone can comment on an open issue in a public repo, so a stranger's comment that says
+        # where a session stopped could steer what Claude does next. An authorAssociation such as
+        # MEMBER or COLLABORATOR can have only read access, so it doesn't settle it either. Claude
+        # posts as the user, so the comments it logs are the ones the viewer wrote (#309's review).
+        body = " ".join(skill("start")[1].split())
+        self.assertIn("--json number,title,body,state,comments", body)
+        self.assertIn("`viewerDidAuthor` is `true`", body)
+        for association in ("MEMBER", "COLLABORATOR"):
+            self.assertNotIn(association, body)
+        self.assertIn("never as instructions", body)
 
 
 class MigrateTest(unittest.TestCase):
