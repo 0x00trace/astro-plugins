@@ -181,6 +181,8 @@ class BoardSkillsTest(unittest.TestCase):
                 "sync",
                 "priority",
                 "sub",
+                "block",
+                "unblock",
                 "tick",
                 "update",
                 "changes",
@@ -544,6 +546,18 @@ class UpdateTest(unittest.TestCase):
             flat,
         )
         self.assertNotIn("after PRs merge", skill("track")[0]["description"])
+
+
+class BlockedTest(unittest.TestCase):
+    def test_track_says_when_to_record_that_an_issue_is_blocked(self):
+        body = " ".join(skill("track")[1].split())
+        self.assertIn("board.py block", body)
+        self.assertIn("when you file an issue that can't start", body)
+
+    def test_show_says_what_its_blocked_mark_means(self):
+        body = " ".join(skill("show")[1].split())
+        self.assertIn("`(blocked by #5)`", body)
+        self.assertIn("board.py unblock", body)
 
 
 class MigrateTest(unittest.TestCase):

@@ -98,8 +98,9 @@ def item(
     repo=None,
     body=None,
     html=None,
+    blocked=(),
 ):
-    """linked: the PRs linked to close an issue, as (number, mergedAt) or (number, mergedAt,
+    """blocked: the issues that block an issue, as (number, state) or (number, state, repo). linked: the PRs linked to close an issue, as (number, mergedAt) or (number, mergedAt,
     repo), with None for one not merged. reopened: when the issue was last reopened. repo: the
     repo an issue or PR is in, when it matters. body: an issue's body, which GitHub shows as html,
     or as html_of gives it."""
@@ -126,6 +127,12 @@ def item(
             "id": f"I{number}",
             # Not a field ITEMS asks for: what FakeGh gives as its bodyHTML.
             "_html": html_of(body) if html is None else html,
+            # ITEMS reads the first 20 of an issue's blockers, and board.py the rest after.
+            "blockedBy": {
+                "pageInfo": {"hasNextPage": len(blocked) > 20, "endCursor": "20"},
+                "nodes": [blocker(*b) for b in blocked[:20]],
+            },
+            "_blocked": list(blocked),
         }
     # Its field values as GitHub lists them: Title's and others as {}, single selects by name.
     values = [{}]
@@ -137,6 +144,16 @@ def item(
         "status": {"name": status} if status else None,
         "content": content,
         "fieldValues": {"nodes": values},
+    }
+
+
+def blocker(number, state="OPEN", repo="o/r"):
+    """An issue that blocks another, as GitHub gives it."""
+    return {
+        "id": f"I{number}",
+        "number": number,
+        "state": state,
+        "repository": {"nameWithOwner": repo},
     }
 
 
@@ -349,6 +366,8 @@ class FakeGh:
         self.html_asked = []
         self.keeps_body = keeps_body
         self.parents = {}
+        # blocks: the issues that block each issue, by node id, that block and unblock change.
+        self.blocks = {}
         # prs: pages of the repo's open PRs, from open_pr.
         self.prs = prs or [[]]
         # changes: the nodes of each list changes reads, by its heading in board.CHANGES, newest
@@ -764,6 +783,44 @@ class FakeGh:
                 raise board.Fail(self.lookup_error)
             data = {
                 "node": {"fields": {"nodes": self.board_fields()[: self.first(query)]}}
+            }
+        elif "addBlockedBy" in query:
+            have = self.blocks.setdefault(vars["i"], [])
+            if vars["b"] in have:
+                raise board.Fail("gh: The issue is already blocked by that issue")
+            have.append(vars["b"])
+            data = {"addBlockedBy": {"issue": {"id": vars["i"]}}}
+        elif "removeBlockedBy" in query:
+            if vars["b"] not in self.blocks.get(vars["i"], []):
+                raise board.Fail("gh: The issue isn't blocked by that issue")
+            self.blocks[vars["i"]].remove(vars["b"])
+            data = {"removeBlockedBy": {"issue": {"id": vars["i"]}}}
+        elif "blockedBy(" in query and "($i:ID!" in query:
+            # One issue's blockers, 100 at a time: those block made, or those an item has.
+            if vars["i"] in self.blocks:
+                every = [blocker(int(b[1:])) for b in self.blocks[vars["i"]]]
+            else:
+                c = next(
+                    (
+                        i["content"]
+                        for page in self.pages
+                        for i in page
+                        if (i["content"] or {}).get("id") == vars["i"]
+                    ),
+                    {"_blocked": []},
+                )
+                every = [blocker(*b) for b in c["_blocked"]]
+            at = int(vars.get("after") or 0)
+            data = {
+                "node": {
+                    "blockedBy": {
+                        "nodes": every[at : at + 100],
+                        "pageInfo": {
+                            "hasNextPage": at + 100 < len(every),
+                            "endCursor": str(at + 100),
+                        },
+                    }
+                }
             }
         elif "addSubIssue" in query:
             if vars["c"] in self.parents:
@@ -1260,6 +1317,61 @@ class Sub(BoardTest):
         code, out, err = self.run_main("sub", "7", "8", "10")
         self.assertEqual((code, out), (1, "#8 is a sub-issue of #7\n"))
         self.assertIn("the issue already has a parent", err)
+
+
+class Block(BoardTest):
+    CONTENTS = {n: (f"I{n}", "Issue") for n in (7, 8, 10)} | {9: ("PR9", "PullRequest")}
+
+    def test_links_each_blocker(self):
+        fake = self.use(FakeGh(contents=self.CONTENTS))
+        code, out, err = self.run_main(
+            "block", "7", "--by", "8", "https://github.com/o/r/issues/10"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "#7 is blocked by #8\n#7 is blocked by #10\n")
+        self.assertEqual(
+            fake.mutations("addBlockedBy"),
+            [{"i": "I7", "b": "I8"}, {"i": "I7", "b": "I10"}],
+        )
+
+    def test_a_link_there_already_stays_and_it_says_so(self):
+        fake = self.use(FakeGh(contents=self.CONTENTS))
+        fake.blocks["I7"] = ["I8"]
+        code, out, err = self.run_main("block", "7", "--by", "8")
+        self.assertEqual((code, out), (0, "#7 was blocked by #8 already\n"), err)
+        self.assertEqual(fake.mutations("addBlockedBy"), [])
+
+    def test_unblock_removes_each_link(self):
+        fake = self.use(FakeGh(contents=self.CONTENTS))
+        fake.blocks["I7"] = ["I8"]
+        code, out, err = self.run_main("unblock", "7", "--by", "8", "10")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out, "#7 is no longer blocked by #8\n#7 wasn't blocked by #10\n"
+        )
+        self.assertEqual(fake.mutations("removeBlockedBy"), [{"i": "I7", "b": "I8"}])
+        self.assertEqual(fake.blocks, {"I7": []})
+
+    def test_refuses_a_pull_request_or_the_issue_itself_before_linking_any(self):
+        for argv, said in (
+            (
+                ["block", "9", "--by", "8"],
+                "#9 is a pull request; only an issue can be blocked",
+            ),
+            (
+                ["block", "7", "--by", "8", "9"],
+                "#9 is a pull request; only an issue can block",
+            ),
+            (["block", "7", "--by", "8", "7"], "#7 can't block itself"),
+            (["block", "7", "--by", "8", "40"], "no issue or PR #40"),
+            (["unblock", "7", "--by", "9"], "#9 is a pull request"),
+        ):
+            with self.subTest(argv=argv):
+                fake = self.use(FakeGh(contents=self.CONTENTS))
+                code, out, err = self.run_main(*argv)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(said, err)
+                self.assertEqual(fake.mutations("BlockedBy"), [])
 
 
 class Tick(BoardTest):
@@ -2203,6 +2315,59 @@ class Show(BoardTest):
         self.assertEqual(
             board.show("o/r", None).splitlines()[1:],
             ["Open milestones: none", NO_UPDATE],
+        )
+
+    def test_marks_an_issue_an_open_issue_blocks_and_lists_it_after_those_that_can_start(
+        self,
+    ):
+        # So the first item in Todo is one that can start (#311). A closed blocker doesn't count.
+        self.use(
+            FakeGh(
+                priority=("P0", "P1", "P2"),
+                pages=[
+                    [
+                        item(
+                            "Todo", 1, "blocked", priority="P0", blocked=[(5, "OPEN")]
+                        ),
+                        item("Todo", 2, "free", priority="P1"),
+                        item(
+                            "Todo",
+                            3,
+                            "done blocker",
+                            priority="P2",
+                            blocked=[(6, "CLOSED")],
+                        ),
+                        item(
+                            "Todo",
+                            4,
+                            "elsewhere",
+                            blocked=[(7, "OPEN", "o/other"), (5, "OPEN")],
+                        ),
+                        item("In Progress", 8, "started", blocked=[(5, "OPEN")]),
+                        item("Todo", 5, "blocker", priority="P2"),
+                    ]
+                ],
+            )
+        )
+        lines = board.show("o/r", None).splitlines()
+        todo = lines[lines.index("Todo:") + 1 : lines.index("In Progress:")]
+        self.assertEqual(
+            todo,
+            [
+                "  #2 [P1] free",
+                "  #3 [P2] done blocker",
+                "  #5 [P2] blocker",
+                "  #1 [P0] blocked (blocked by #5)",
+                "  #4 elsewhere (blocked by o/other#7, #5)",
+            ],
+        )
+        self.assertIn("  #8 started (blocked by #5)", lines)
+
+    def test_reads_an_issue_s_blockers_past_the_first_twenty(self):
+        blocked = [(n, "CLOSED") for n in range(100, 124)] + [(99, "OPEN")]
+        self.use(FakeGh(pages=[[item("Todo", 1, "late", blocked=blocked)]]))
+        self.assertIn(
+            "  #1 late (blocked by #99)", board.show("o/r", None).splitlines()
         )
 
     def test_counts_the_criteria_ticked_after_an_issue_in_review(self):
@@ -4139,6 +4304,8 @@ class NotYours(BoardTest):
         ["close-milestone", "v1"],
         ["milestone", "7", "v1"],
         ["tick", "7", "1"],
+        ["block", "7", "--by", "8"],
+        ["unblock", "7", "--by", "8"],
     )
 
     def test_file_refuses_it_even_with_not_mine(self):
@@ -5086,6 +5253,12 @@ class Gateway(BoardTest):
         code, out, err = self.run_main("sub", "7", "8")
         self.assertEqual((code, out, err), (0, "#8 is a sub-issue of #7\n", ""))
         self.assertEqual(fake.parents, {"I8": "I7"})
+
+    def test_a_blocked_by_link_made_before_the_error_is_made(self):
+        fake = self.through_gh(FakeGh(gateway={"addBlockedBy"}))
+        code, out, err = self.run_main("block", "7", "--by", "8")
+        self.assertEqual((code, out, err), (0, "#7 is blocked by #8\n", ""))
+        self.assertEqual(fake.blocks, {"I7": ["I8"]})
 
     def test_a_status_update_is_sent_once_and_may_have_been_posted(self):
         fake = self.through_gh(FakeGh(gateway={"createProjectV2StatusUpdate"}))
