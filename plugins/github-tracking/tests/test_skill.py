@@ -260,7 +260,16 @@ class BoardSkillsTest(unittest.TestCase):
         )
         self.assertEqual(
             named["triage"],
-            {"show", "milestones", "priority", "milestone", "label", "sub", "file"},
+            {
+                "show",
+                "milestones",
+                "move",
+                "priority",
+                "milestone",
+                "label",
+                "sub",
+                "file",
+            },
         )
         for command in set().union(*named.values()):
             code, _ = help_text(board.main, [command, "--help"])
@@ -712,6 +721,19 @@ class TriageTest(unittest.TestCase):
             )
         )
 
+    def test_it_puts_an_issue_off_the_board_at_todo_before_its_priority(self):
+        # priority adds an item to the board and sets only its Priority, so it would sit under no
+        # status (review of #283).
+        self.assertIn(
+            "put each issue listed under `Not on the board:` on it at Todo first, with "
+            "`board.py move`, then set its priority",
+            self.body,
+        )
+        self.assertIn("board.py move 12 16 Todo", self.body)
+        self.assertNotIn(
+            "`priority` puts an issue that isn't on the board on it", self.body
+        )
+
     def test_it_links_sub_issues_and_makes_a_parent_only_with_a_yes(self):
         self.assertIn("Sub-issue links", self.body)
         self.assertIn("board.py sub 10 12 13", self.body)
@@ -777,6 +799,16 @@ class ShowSkillTest(unittest.TestCase):
         body = " ".join(skill("show")[1].split())
         self.assertIn("`(2 unresolved review threads)`", body)
         self.assertIn("board.py threads", body)
+
+    def test_it_labels_an_issue_only_once_the_user_says_yes(self):
+        # board.py label is pre-approved, so it would run with no prompt where gh issue edit asked
+        # first (review of #283).
+        body = " ".join(skill("show")[1].split())
+        self.assertIn(
+            "suggest the one that fits, and once the user says yes, add it with "
+            "`board.py label N fix`",
+            body,
+        )
 
 
 class MigrateTest(unittest.TestCase):

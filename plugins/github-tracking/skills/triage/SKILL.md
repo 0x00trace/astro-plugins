@@ -26,7 +26,7 @@ Read an issue whose title doesn't say enough with `gh issue view N --json title,
 
 For each open issue that lacks one of these, suggest what to give it:
 
-- A priority, one of the board's priorities, as `show` lists them, by how much the issue matters next to the others. An issue that isn't on the board goes on it with its priority.
+- A priority, one of the board's priorities, as `show` lists them, by how much the issue matters next to the others. An issue that isn't on the board goes on it at Todo, with its priority.
 - A milestone: the open milestone the issue gets to. An issue that fits none gets none, so suggest none for it, and don't suggest a new milestone here: `/github-tracking:plan` reviews the milestones.
 - A type label, `feat`, `fix`, `docs`, `test`, `chore` or `refactor`, by what the issue changes, and the repo's other labels where they fit.
 
@@ -45,13 +45,14 @@ Change nothing on GitHub until the user says yes: triage is a suggestion, and ap
 Apply each change with `board.py`, giving several issues at once where a command takes them:
 
 ```
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 12 16 Todo
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py priority 12 P1
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py milestone 12 13 'v1.2.0'
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py label 12 13 fix
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 12 13
 ```
 
-`priority` puts an issue that isn't on the board on it. `label` makes the label if the repo lacks it. Make a new parent issue only when the user said yes to it: file it with `board.py file`, by the track skill's rules, then link its sub-issues to the number `file` prints with `sub`.
+`priority` adds an issue that isn't on the board but sets only its priority, which leaves it under no status, so put each issue listed under `Not on the board:` on it at Todo first, with `board.py move`, then set its priority. `label` makes the label if the repo lacks it. Make a new parent issue only when the user said yes to it: file it with `board.py file`, by the track skill's rules, then link its sub-issues to the number `file` prints with `sub`.
 
 `board.py` closes no issue. Close each duplicate or stale issue the user said yes to with `gh issue close`, which asks first, as the skill doesn't pre-approve it:
 
