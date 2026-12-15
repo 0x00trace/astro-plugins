@@ -48,7 +48,7 @@ When the plan has a milestone, put each open issue it reuses that's in no milest
 From `show`, `milestones` and the `gh issue list` read, say for each open milestone what it's for, how many of its issues and PRs are closed, and which open issues are left in it. Then list what's out of step, each with the change you'd make:
 
 - A milestone named for a category, such as `Bugs` or `Docs`, rather than a target that ends: its issues go to the milestone they get to, or to none, and the category goes in their labels.
-- In the user's own repos, a milestone with no description: propose one, in a sentence or two, that says its goal. In a repo that isn't the user's, `milestones` leaves every description out, so don't flag one there.
+- In the user's own repos, a milestone with no description, or one that no longer says what its issues get to: propose one, in a sentence or two, that says its goal, and set it with `board.py edit-milestone`. In a repo that isn't the user's, `milestones` leaves every description out, so don't flag one there.
 - A milestone `show` marks `done`, its issues and PRs all closed: close it with `board.py close-milestone`, unless the user plans more work in it.
 - Open issues in no milestone, by the `gh issue list` read, that fit an open one: put them in it with `board.py milestone`. An issue that fits none stays in none.
 - Work left that fits no open milestone, such as several open issues that make a release: propose a next milestone, named the way the repo's others are, with the issues it would hold.
@@ -59,6 +59,7 @@ Say plainly when there's nothing to change. Ask the user which changes to make, 
 ```
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py milestone 12 13 'v1.2.0'
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py new-milestone 'v1.3.0' --description 'TEXT'
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py edit-milestone 'v1.2.0' --description 'TEXT'
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py close-milestone 'v1.1.0'
 ```
 
@@ -66,7 +67,7 @@ Pass `--due` to `new-milestone` only when the user gives a date.
 
 ## A repo that isn't the user's
 
-When `show` starts with `Not yours:`, the repo's maintainers decide its issues and milestones. Show the draft or the review, and change nothing there unless the user asks, by the repo's own process, as the track skill says: `board.py file` and `new-milestone` refuse such a repo.
+When `show` starts with `Not yours:`, the repo's maintainers decide its issues and milestones. Show the draft or the review, and change nothing there unless the user asks, by the repo's own process, as the track skill says: `board.py file`, `new-milestone` and `edit-milestone` refuse such a repo.
 
 ## Errors
 
