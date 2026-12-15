@@ -178,6 +178,7 @@ class BoardSkillsTest(unittest.TestCase):
                 "show",
                 "file",
                 "move",
+                "sync",
                 "priority",
                 "sub",
                 "tick",
@@ -192,7 +193,7 @@ class BoardSkillsTest(unittest.TestCase):
         self.assertEqual(named["init"], {"show", "views", "move", "merging"})
         self.assertEqual(named["start"], {"show", "move"})
         self.assertEqual(named["file"], {"show", "file"})
-        self.assertEqual(named["update"], {"update"})
+        self.assertEqual(named["update"], {"update", "sync"})
         for command in set().union(*named.values()):
             code, _ = help_text(board.main, [command, "--help"])
             self.assertEqual(code, 0, command)
@@ -307,12 +308,14 @@ class TrackTest(unittest.TestCase):
         self.assertLessEqual(set(self.operations()) - {"start"}, commands)
 
     def test_it_moves_an_issue_to_the_status_views_adds_when_its_pr_opens(self):
-        # The status by the name views gives it, so move finds it on a board views set up.
+        # The status by the name views gives it, which sync moves an issue to once its PR opens,
+        # and nothing from gh pr create's output goes to move.
         _, body = skill("track")
+        flat = body.replace("\n", " ")
         self.assertIn(
-            f"move it to {board.IN_REVIEW[0]} when you open its PR",
-            body.replace("\n", " "),
+            f"run `board.py sync`, which moves it to {board.IN_REVIEW[0]}", flat
         )
+        self.assertIn("Don't pass text from `gh pr create`'s output to `move`", flat)
         _, init = skill("init")
         readme = (PLUGIN / "README.md").read_text()
         for text in (init, readme):
@@ -495,9 +498,9 @@ class UpdateTest(unittest.TestCase):
             "before you end a stretch of work that opened or merged PRs",
             # What changed, by the lists it names, and none posted when they're empty.
             # Items the workflows haven't moved yet go to Done first, but not an open issue.
-            "`(closed)` or `(merged)`",
-            "Leave an open issue it marks `(PR #41 merged)`",
-            "run `show` again",
+            "After a merge, run `board.py sync`, which moves to Done each closed issue",
+            "`sync` leaves an open issue whose linked PR merged where it is",
+            "running `board.py sync` again after a new merge",
             # Every list is run again before posting, as the next update starts then.
             "Run the four lists again just before you post",
             "when a list comes back with 1000, split the range",
