@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -31,40 +32,86 @@ PR = re.compile(
     r"(?:^|[;&|(`\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+(create|merge)"
     r"(?![^\s;&|)`])([^;&|)`\n]*)"
 )
-# A PR as gh pr merge takes it: its number or URL.
-REF = re.compile(r"#?\d+|https://github\.com/[^/\s]+/[^/\s]+/pull/\d+")
+# gh pr merge's flags that take a value, as the word after them or after =.
+VALUED = frozenset(
+    ("-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--subject", "-A")
+    + ("--author-email", "--match-head-commit")
+)
+
+
+def words_of(rest: str) -> list[str]:
+    """The words of a command up to the next one, with quotes taken off as a shell does, as Code
+    Mode's $ single-quotes each value it splices in. An unclosed quote ends them."""
+    lexer = shlex.shlex(rest, posix=True, punctuation_chars=";&|()\n")
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    words = []
+    try:
+        for token in lexer:
+            if not token.strip(";&|()\n"):
+                break
+            words.append(token)
+    except ValueError:
+        pass
+    return words
+
+
+def merge_target(words: list[str]) -> tuple[str, list[str]]:
+    """gh pr merge's PR, as its number, URL or branch, or "" for the current branch's, and its
+    -R option as gh pr checks and gh pr view take it, or none."""
+    ref, repo, i = "", [], 0
+    while i < len(words):
+        word = words[i]
+        if word.startswith("-R") and len(word) > 2:
+            repo = ["-R", word[2:].removeprefix("=")]
+        elif word.startswith("-"):
+            name, eq, value = word.partition("=")
+            if name in VALUED and not eq:
+                value = words[i + 1] if i + 1 < len(words) else ""
+                i += 1
+            if name in ("-R", "--repo"):
+                repo = ["-R", value]
+        elif not ref:
+            ref = word
+        i += 1
+    return ref, repo
 
 
 def reminder(command: str, root: str, has_track: bool) -> str | None:
     """The line for a command that opened or merged a PR, or None for any other."""
-    head = HEAD_END.split(command, maxsplit=1)[0].replace("\\\n", " ")
+    joined = command.replace("\\\n", " ")
+    head = HEAD_END.split(joined, maxsplit=1)[0]
     found = PR.search(head)
     if not found:
         return None
-    verb, words = found[1], found[2].split()
+    verb, words = found[1], words_of(joined[found.end(1) :])
     board = f"python3 {root}/scripts/board.py"
+    theirs = "In a repo that isn't theirs, change its board only as they asked."
     if verb == "create":
         line = (
-            f"A pull request was opened. By the track skill's rules, run `{board} sync` now, "
+            f"A pull request was opened. In the user's own repo, run `{board} sync` now, "
             "which moves the issue it closes to In Review, and tick the issue's acceptance "
-            f"criteria you've checked with `{board} tick`."
+            f"criteria you've checked with `{board} tick`. {theirs}"
         )
     elif "--disable-auto" in words:
         return None
     elif "--auto" in words:
-        ref = next((w for w in words if REF.fullmatch(w)), "")
-        ref = f" {ref.lstrip('#')}" if ref else ""
+        ref, repo = merge_target(words)
+        pr = " ".join(shlex.quote(w) for w in ([ref] if ref else []) + repo)
+        pr = f" {pr}" if pr else ""
         line = (
             "Auto-merge is on, so the pull request merges once the checks its default branch "
-            f"requires pass. Wait for the merge (`gh pr checks{ref} --watch`, then "
-            f"`gh pr view{ref} --json state`) before you run `{board} sync` and post the "
-            "status update."
+            f"requires pass. Wait for the merge (`gh pr checks{pr} --watch`, then "
+            f"`gh pr view{pr} --json state`) before you run `{board} sync` and post the "
+            "status update, in the user's own repo."
         )
     else:
         line = (
-            f"A pull request was merged. Run `{board} sync` now, which moves what it closed to "
-            "Done, and once the last merge the user asked for is done, post the board's status "
-            "update by the update skill (`github-tracking:update`)."
+            f"A pull request was merged. In the user's own repo, run `{board} sync` now, which "
+            "moves what it closed to Done, and once the last merge the user asked for is done, "
+            "post the board's status update by the update skill (`github-tracking:update`). "
+            + theirs
         )
     if not has_track:
         line = (

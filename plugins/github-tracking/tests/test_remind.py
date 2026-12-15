@@ -54,6 +54,36 @@ def line(command, loaded=True, **extra):
 
 
 class Reminds(unittest.TestCase):
+    def test_it_reads_a_quoted_pr_number_as_code_mode_splices_it(self):
+        # Code Mode's $ single-quotes each value it splices in, so --auto comes after a quote.
+        said = line("gh pr merge '12' --squash --auto")
+        self.assertIn("Auto-merge is on", said)
+        self.assertIn("`gh pr checks 12 --watch`", said)
+        self.assertIsNone(line("gh pr merge '12' --disable-auto"))
+        self.assertIn("A pull request was merged.", line("gh pr merge '12' --squash"))
+
+    def test_it_waits_on_the_pr_named_by_branch_or_in_another_repo(self):
+        self.assertIn(
+            "`gh pr checks feat/12-x --watch`",
+            line("gh pr merge feat/12-x --auto --squash"),
+        )
+        said = line("gh pr merge 12 --auto -R owner/other")
+        self.assertIn("`gh pr checks 12 -R owner/other --watch`", said)
+        self.assertIn("`gh pr view 12 -R owner/other --json state`", said)
+        self.assertIn(
+            "`gh pr checks 12 -R owner/other --watch`",
+            line("gh pr merge --repo owner/other 12 --auto"),
+        )
+
+    def test_it_runs_sync_and_posts_updates_only_in_the_user_s_own_repos(self):
+        # The track skill changes the board of a repo that isn't the user's only as they ask, and
+        # board.py posts no status update there.
+        for command in ("gh pr create --fill", "gh pr merge 12"):
+            with self.subTest(command):
+                said = line(command)
+                self.assertIn("In the user's own repo", said)
+                self.assertIn("isn't theirs", said)
+
     def test_after_gh_pr_create_it_says_to_sync_and_tick(self):
         said = line("gh pr create --title 'T' --body 'Closes #12'")
         self.assertTrue(
@@ -70,7 +100,7 @@ class Reminds(unittest.TestCase):
     ):
         said = line("gh pr merge 12 --squash")
         self.assertIn("A pull request was merged.", said)
-        self.assertIn(f"Run {SYNC} now", said)
+        self.assertIn(f"run {SYNC} now", said)
         self.assertIn("once the last merge the user asked for is done", said)
         self.assertIn(
             "status update by the update skill (`github-tracking:update`)", said
