@@ -130,7 +130,7 @@ def item(
             # ITEMS reads the first 20 of an issue's blockers, and board.py the rest after.
             "blockedBy": {
                 "pageInfo": {"hasNextPage": len(blocked) > 20, "endCursor": "20"},
-                "nodes": [blocker(*b) for b in blocked[:20]],
+                "nodes": [b and blocker(*b) for b in blocked[:20]],
             },
             "_blocked": list(blocked),
         }
@@ -809,7 +809,7 @@ class FakeGh:
                     ),
                     {"_blocked": []},
                 )
-                every = [blocker(*b) for b in c["_blocked"]]
+                every = [b and blocker(*b) for b in c["_blocked"]]
             at = int(vars.get("after") or 0)
             data = {
                 "node": {
@@ -1351,6 +1351,23 @@ class Block(BoardTest):
         )
         self.assertEqual(fake.mutations("removeBlockedBy"), [{"i": "I7", "b": "I8"}])
         self.assertEqual(fake.blocks, {"I7": []})
+
+    def test_a_blocker_in_a_repo_that_isn_t_the_user_s_is_fine(self):
+        # GitHub keeps the link on the blocked issue, such as one waiting on a library's bug.
+        fake = self.use(
+            FakeGh(contents=self.CONTENTS, permission={"someone/lib": "READ"})
+        )
+        code, out, err = self.run_main("block", "7", "--by", "someone/lib#8")
+        self.assertEqual((code, out), (0, "#7 is blocked by someone/lib#8\n"), err)
+        self.assertEqual(fake.mutations("addBlockedBy"), [{"i": "I7", "b": "I8"}])
+        # The blocked issue in their repo is theirs to change.
+        fake = self.use(
+            FakeGh(contents=self.CONTENTS, permission={"someone/lib": "READ"})
+        )
+        code, _, err = self.run_main("block", "someone/lib#7", "--by", "8")
+        self.assertEqual(code, 1)
+        self.assertIn("add --not-mine", err)
+        self.assertEqual(fake.mutations("addBlockedBy"), [])
 
     def test_refuses_a_pull_request_or_the_issue_itself_before_linking_any(self):
         for argv, said in (
@@ -2362,6 +2379,15 @@ class Show(BoardTest):
             ],
         )
         self.assertIn("  #8 started (blocked by #5)", lines)
+
+    def test_leaves_out_a_blocker_github_doesn_t_show(self):
+        # As for an issue in a private repo the user can't see.
+        self.use(
+            FakeGh(pages=[[item("Todo", 1, "hidden", blocked=[None, (5, "OPEN")])]])
+        )
+        self.assertIn(
+            "  #1 hidden (blocked by #5)", board.show("o/r", None).splitlines()
+        )
 
     def test_reads_an_issue_s_blockers_past_the_first_twenty(self):
         blocked = [(n, "CLOSED") for n in range(100, 124)] + [(99, "OPEN")]

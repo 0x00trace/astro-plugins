@@ -685,7 +685,8 @@ def blocked_by(issue_id: str, page: dict | None = None) -> list[dict]:
             page = graphql(
                 BLOCKED_BY, i=issue_id, **({"after": after} if after else {})
             )["node"]["blockedBy"]
-        found += page["nodes"]
+        # GitHub gives null for a blocker the user can't see, as in a private repo.
+        found += filter(None, page["nodes"])
         if not page["pageInfo"]["hasNextPage"]:
             return found
         after, page = page["pageInfo"]["endCursor"], None
@@ -2931,11 +2932,10 @@ def main(argv: list[str] | None = None) -> int:
             changed = sorted(
                 {repo_of(repo, ref) for ref in (args.parent, *args.children)}
             )
-        # block and unblock change the issue and each blocker, which shows what it blocks.
+        # block and unblock change the blocked issue, which GitHub keeps the link on, so a blocker
+        # can be in another repo, such as a library's bug the issue waits on.
         if args.command in ("block", "unblock"):
-            changed = sorted(
-                {repo_of(repo, ref) for ref in (args.issue, *args.blockers)}
-            )
+            changed = [repo_of(repo, args.issue)]
         # tick changes the issue, which a URL can put in another repo too.
         if args.command == "tick":
             changed = [repo_of(repo, args.issue)]
