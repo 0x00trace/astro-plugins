@@ -195,7 +195,7 @@ It adds the ones the board lacks, by name, and removes View 1 if no one has chan
 
 `gh pr merge --auto` merges a pull request once the checks its default branch requires pass, so when you say to merge once CI is green, the merge happens even if the session ends first. With no checks required, it merges at once, before CI has run. `/github-tracking:init` sets that up in two steps:
 
-1. A pull request adds a gate job, `CI passed`, to the CI workflow that runs on every pull request. It needs every other job in the workflow and fails when one failed or was cancelled, so the default branch requires one check whose name doesn't change when a job is renamed, added or split. A job skipped by its own `if` counts as passed:
+1. A pull request adds a gate job, `CI passed`, to the CI workflow that runs on every pull request. It needs every other job in the workflow, but for one that runs after it, such as a deploy that needs it, and fails when one failed or was cancelled, so the default branch requires one check whose name doesn't change when a job is renamed, added or split. A job skipped by its own `if` counts as passed:
 
 ```yaml
   ci-passed:
@@ -204,9 +204,17 @@ It adds the ones the board lacks, by name, and removes View 1 if no one has chan
     needs: [lint, test]   # every other job in the workflow
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that this job needs every other job
+        working-directory: ${{ github.workspace }}
+        run: python3 .github/scripts/check_ci_gate.py .github/workflows/ci.yml
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1
 ```
+
+   The same pull request copies the plugin's `scripts/check_ci_gate.py` to `.github/scripts/check_ci_gate.py`, and the gate job runs it on its own workflow. It fails `CI passed` when a job in the workflow is left out of the gate's `needs`, such as one added later, which could otherwise fail while a pull request merges. It runs with the runner's `python3` and only Python's standard library.
 
    A workflow that skips pull requests by path moves the filter into its jobs, so `CI passed` reports on every pull request.
 2. Once that has merged, `merging.py auto-merge` turns on auto-merge and has the default branch require only `CI passed`, from GitHub Actions, with a ruleset named CI must pass. Repo admins can bypass it, to push something through in an emergency with `gh pr merge --admin` or a push. `board.py merging` says what it would change first.

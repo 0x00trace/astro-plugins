@@ -66,7 +66,7 @@ Skip this in a repo that isn't the user's. Run `board.py merging`. It says how t
 - `auto-merge` turns on auto-merge, and has the default branch require only `CI passed`, with a ruleset named CI must pass that repo admins can bypass in an emergency. `gh pr merge --auto` then merges a pull request once CI passes, even after the session that asked has ended. Without required checks it merges at once, before CI has run. Checks the repo already requires by a ruleset or branch protection of its own stay as they are.
 - `squash` allows only squash merges, with the pull request's title and description as the commit message.
 
-When the repo has CI that runs on pull requests and `merging` finds no `CI passed`, offer to add the gate job by a pull request, by the user's rules for branches and pull requests. It's one job in the workflow that runs on every pull request, that needs every other job in it and fails when one failed or was cancelled, so renaming or adding a job never changes the check the default branch requires:
+When the repo has CI that runs on pull requests and `merging` finds no `CI passed`, offer to add the gate job by a pull request, by the user's rules for branches and pull requests. It's one job in the workflow that runs on every pull request, that needs every other job in it, but for a job that runs after it, such as a deploy that needs it, and fails when one failed or was cancelled, so renaming or adding a job never changes the check the default branch requires. The pull request also copies `${CLAUDE_PLUGIN_ROOT}/scripts/check_ci_gate.py` to `.github/scripts/check_ci_gate.py`, and the gate job runs it on its own workflow, so a job left out of `needs`, such as one added later, fails `CI passed`, from the repo's root whatever the workflow's working directory, rather than letting a pull request merge while it fails. It runs with the runner's `python3` and only Python's standard library. Pass it the workflow's path, `.github/workflows/ci.yml` below:
 
 ```yaml
   ci-passed:
@@ -75,6 +75,12 @@ When the repo has CI that runs on pull requests and `merging` finds no `CI passe
     needs: [lint, test]   # every other job in the workflow
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that this job needs every other job
+        working-directory: ${{ github.workspace }}
+        run: python3 .github/scripts/check_ci_gate.py .github/workflows/ci.yml
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1
 ```
