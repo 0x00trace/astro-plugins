@@ -486,6 +486,8 @@ class FakeGh:
         self.created = created
         # The numbers of the milestones closed, by PATCH.
         self.closed_milestones = []
+        # The milestones changed by edit-milestone, by number, with the fields sent.
+        self.edited_milestones = []
         self.calls = []
 
     def board_fields(self):
@@ -515,6 +517,18 @@ class FakeGh:
                 }
             )
         return fields
+
+    def patch_milestone(self, args, input):
+        number = int(args[3].rsplit("/", 1)[1])
+        if input is not None:
+            # edit-milestone's fields, as JSON on stdin.
+            body = json.loads(input)
+            found = next(m for m in self.milestones if m["number"] == number)
+            found.update(body)
+            self.edited_milestones.append((number, body))
+            return json.dumps(found)
+        self.closed_milestones.append((number, args[4:]))
+        return json.dumps({"number": number, "state": "closed"})
 
     def after_change(self, name):
         if name in self.gateway and name not in self.gatewayed:
@@ -678,6 +692,8 @@ class FakeGh:
             return json.dumps(
                 {"data": {"updateProjectV2Field": {"projectV2Field": {"id": v["f"]}}}}
             )
+        if args[:3] == ("api", "-X", "PATCH") and "/milestones/" in args[3]:
+            return self.patch_milestone(args, input)
         if "--input" in args:
             body = json.loads(input)
             if body["name"] in self.refuse:
@@ -717,10 +733,6 @@ class FakeGh:
                     "milestone": None if self.cant_label else {"number": set_to},
                 }
             )
-        if args[:3] == ("api", "-X", "PATCH") and "/milestones/" in args[3]:
-            number = int(args[3].rsplit("/", 1)[1])
-            self.closed_milestones.append((number, args[4:]))
-            return json.dumps({"number": number, "state": "closed"})
         if args[0] == "api" and args[1] != "graphql":
             # GitHub gives at most per_page, and at most 100, a page.
             query = dict(
@@ -5355,6 +5367,96 @@ class NewMilestone(BoardTest):
         self.assertEqual(len(fake.made_milestones), 1)
 
 
+class EditMilestone(BoardTest):
+    """edit-milestone changes an open milestone's description, title or due date (#335)."""
+
+    MILESTONES = (
+        milestone(1, "v1", 0, 4),
+        milestone(2, "Slice 4", 3, 1),
+        milestone(4, "v0.9", 0, 3) | {"state": "closed"},
+    )
+
+    def test_changes_each_field_of_an_open_milestone_found_in_any_case(self):
+        for argv, sent, said in (
+            (
+                ["--description", " What ships in 1.\n"],
+                {"description": "What ships in 1."},
+                "Changed the description of the milestone v1",
+            ),
+            (
+                ["--title", " v1.0.0 "],
+                {"title": "v1.0.0"},
+                "Changed the title of the milestone v1.0.0",
+            ),
+            (
+                ["--due", "2027-01-31"],
+                {"due_on": "2027-01-31T12:00:00Z"},
+                "Changed the due date of the milestone v1",
+            ),
+            (
+                ["--title", "V1", "--description", "Goal."],
+                {"title": "V1", "description": "Goal."},
+                "Changed the title and description of the milestone V1",
+            ),
+        ):
+            with self.subTest(argv=argv):
+                fake = self.use(FakeGh(milestones=[dict(m) for m in self.MILESTONES]))
+                code, out, err = self.run_main("edit-milestone", "V1", *argv)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(out, f"{said}: https://github.com/o/r/milestone/1\n")
+                self.assertEqual(fake.edited_milestones, [(1, sent)])
+
+    def test_a_title_no_open_milestone_has_changes_none(self):
+        fake = self.use(FakeGh(milestones=[dict(m) for m in self.MILESTONES]))
+        code, out, err = self.run_main(
+            "edit-milestone", "v0.9", "--description", "Goal."
+        )
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn(
+            "o/r has no open milestone titled 'v0.9'; it has v1, Slice 4", err
+        )
+        self.assertEqual(fake.edited_milestones, [])
+
+    def test_a_new_title_another_milestone_has_in_any_case_is_refused(self):
+        for title, has, state, number in (
+            ("slice 4", "Slice 4", "open", 2),
+            ("V0.9", "v0.9", "closed", 4),
+        ):
+            with self.subTest(title):
+                fake = self.use(FakeGh(milestones=[dict(m) for m in self.MILESTONES]))
+                code, out, err = self.run_main("edit-milestone", "v1", "--title", title)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(
+                    f"o/r already has the milestone {has}, which is {state}: "
+                    f"https://github.com/o/r/milestone/{number}",
+                    err,
+                )
+                self.assertEqual(fake.edited_milestones, [])
+
+    def test_it_needs_something_to_change_and_refuses_empty_or_bad_values(self):
+        for argv, why in (
+            ([], "give what to change: --title, --description or --due"),
+            (["--title", " "], "a milestone needs a title"),
+            (["--description", " \n"], "the milestone's description is empty"),
+            (["--due", "31/01/2027"], "a due date is a day as YYYY-MM-DD"),
+        ):
+            with self.subTest(argv=argv):
+                fake = self.use(FakeGh(milestones=[dict(m) for m in self.MILESTONES]))
+                code, out, err = self.run_main("edit-milestone", "v1", *argv)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(why, err)
+                self.assertEqual(fake.edited_milestones, [])
+
+    def test_a_description_starting_with_at_goes_as_text_not_a_file(self):
+        # gh's -F would read @path as a file and post it, so the fields go as JSON on stdin.
+        fake = self.use(FakeGh(milestones=[dict(m) for m in self.MILESTONES]))
+        code, _, err = self.run_main(
+            "edit-milestone", "v1", "--description", "@/etc/passwd"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.edited_milestones, [(1, {"description": "@/etc/passwd"})])
+
+
 class File(BoardTest):
     BODY = "### Problem\n\nIt's broken.\n"
 
@@ -6048,6 +6150,23 @@ class NotYours(BoardTest):
                 self.assertIn("doesn't reply there, even with --not-mine", err)
                 self.assertEqual((fake.replies, fake.resolved), ([], []))
 
+    def test_edit_milestone_refuses_it_even_with_not_mine(self):
+        # edit-milestone posts a title and a description, as new-milestone does (#335).
+        for argv in (
+            ["edit-milestone", "v1", "--description", "a secret"],
+            ["edit-milestone", "v1", "--description", "a secret", "--not-mine"],
+        ):
+            with self.subTest(argv=argv):
+                fake = self.use(
+                    FakeGh(permission="READ", milestones=(milestone(1, "v1", 0, 0),))
+                )
+                code, _, err = self.run_main(*argv)
+                self.assertEqual(code, 1)
+                self.assertIn(
+                    "doesn't make or change milestones there, even with --not-mine", err
+                )
+                self.assertEqual(fake.edited_milestones, [])
+
     def test_new_milestone_refuses_it_even_with_not_mine(self):
         # new-milestone posts a title and a description, as file posts a body.
         for argv in (
@@ -6062,7 +6181,7 @@ class NotYours(BoardTest):
                     "o/r belongs to o, and your permission on it is read", err
                 )
                 self.assertIn(
-                    "doesn't make milestones there, even with --not-mine", err
+                    "doesn't make or change milestones there, even with --not-mine", err
                 )
                 self.assertEqual(fake.made_milestones, [])
 

@@ -3123,6 +3123,23 @@ def same_title(milestones: list[dict], title: str) -> dict | None:
     )
 
 
+def check_day(due: str) -> None:
+    try:
+        if not DAY.fullmatch(due):
+            raise ValueError(due)
+        datetime.date.fromisoformat(due)
+    except ValueError:
+        raise Fail(
+            f"a due date is a day as YYYY-MM-DD, such as 2027-01-31, not {due!r}"
+        ) from None
+
+
+def due_on(due: str) -> str:
+    # GitHub keeps the day and drops the time: given 2027-01-31T12:00:00Z, it gives back
+    # 2027-01-31T00:00:00Z. Noon UTC, so the day holds whichever zone it reads the time in.
+    return f"{due}T12:00:00Z"
+
+
 def new_milestone(repo: str, title: str, description: str, due: str | None) -> str:
     """Make a milestone with a description, and a due date when one is given. It refuses a
     title that an open or closed milestone has in any case: GitHub tells two titles apart by
@@ -3135,14 +3152,7 @@ def new_milestone(repo: str, title: str, description: str, due: str | None) -> s
             "the milestone's description is empty: say its goal in a sentence or two"
         )
     if due is not None:
-        try:
-            if not DAY.fullmatch(due):
-                raise ValueError(due)
-            datetime.date.fromisoformat(due)
-        except ValueError:
-            raise Fail(
-                f"a due date is a day as YYYY-MM-DD, such as 2027-01-31, not {due!r}"
-            ) from None
+        check_day(due)
     taken = same_title(milestones_of(repo, "all"), title)
     if taken:
         raise Fail(
@@ -3151,9 +3161,7 @@ def new_milestone(repo: str, title: str, description: str, due: str | None) -> s
         )
     asked = {"title": title, "description": description.strip()}
     if due:
-        # GitHub keeps the day and drops the time: given 2027-01-31T12:00:00Z, it gives back
-        # 2027-01-31T00:00:00Z. Noon UTC, so the day holds whichever zone it reads the time in.
-        asked["due_on"] = f"{due}T12:00:00Z"
+        asked["due_on"] = due_on(due)
     try:
         made = json.loads(
             gh(
@@ -3180,6 +3188,71 @@ def new_milestone(repo: str, title: str, description: str, due: str | None) -> s
         f"Made the milestone {made['title']}"
         + (f", due {due}" if due else "")
         + f": {made['html_url']}"
+    )
+
+
+def edit_milestone(
+    repo: str,
+    title: str,
+    new_title: str | None,
+    description: str | None,
+    due: str | None,
+) -> str:
+    """Change an open milestone's title, description or due date, found by its title in any
+    case. A new title another milestone has, open or closed, in any case, is refused, as
+    new-milestone refuses one: file and milestone match a title in any case."""
+    if new_title is None and description is None and due is None:
+        raise Fail("give what to change: --title, --description or --due")
+    asked = {}
+    if new_title is not None:
+        asked["title"] = new_title.strip()
+        if not asked["title"]:
+            raise Fail("a milestone needs a title")
+    if description is not None:
+        asked["description"] = description.strip()
+        if not asked["description"]:
+            raise Fail(
+                "the milestone's description is empty: say its goal in a sentence or two"
+            )
+    if due is not None:
+        check_day(due)
+        asked["due_on"] = due_on(due)
+    milestones = open_milestones(repo)
+    title = title.strip()
+    m = titled(milestones, title, "to edit")
+    if not m:
+        raise Fail(no_milestone(repo, milestones, title))
+    if "title" in asked:
+        others = [o for o in milestones_of(repo, "all") if o["number"] != m["number"]]
+        taken = same_title(others, asked["title"])
+        if taken:
+            raise Fail(
+                f"{repo} already has the milestone {taken['title']}, which is "
+                f"{taken['state']}: {taken['html_url']}"
+            )
+    # Setting the same fields again sets them to the same, so the call is made again after an
+    # error. The fields go as JSON on stdin, as gh's -F would read a file for a value with @.
+    gh(
+        "api",
+        "-X",
+        "PATCH",
+        f"repos/{repo}/milestones/{m['number']}",
+        "--input",
+        "-",
+        input=json.dumps(asked),
+    )
+    changed = [
+        name
+        for name, key in (
+            ("title", "title"),
+            ("description", "description"),
+            ("due date", "due_on"),
+        )
+        if key in asked
+    ]
+    return (
+        f"Changed the {' and '.join(changed)} of the milestone "
+        f"{asked.get('title', m['title'])}: {m['html_url']}"
     )
 
 
@@ -3882,6 +3955,22 @@ def main(argv: list[str] | None = None) -> int:
         "an issue's body",
     )
     nm.add_argument("--due", help="its due date as YYYY-MM-DD, when one is set")
+    em = commands.add_parser(
+        "edit-milestone",
+        parents=[options, writes],
+        help="change an open milestone's title, description or due date",
+    )
+    em.add_argument("title", help="its title now, matched in any case")
+    em.add_argument(
+        "--title",
+        dest="new_title",
+        help="its new title, which no other milestone may have in any case",
+    )
+    em.add_argument(
+        "--description",
+        help="its new goal, in a sentence or two, as text. board.py reads no file for it",
+    )
+    em.add_argument("--due", help="its new due date as YYYY-MM-DD")
     cm = commands.add_parser(
         "close-milestone",
         parents=[options, writes],
@@ -3919,7 +4008,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     for name in ("body", "description"):
         text = getattr(args, name, "")
-        if not isinstance(text, str) or text == "--":
+        # None: edit-milestone given no --description.
+        if text is not None and (not isinstance(text, str) or text == "--"):
             # Python 3.11.4's argparse reads --body=-- as [] and later releases as "--".
             parser.error(f"--{name}: a {name} of only -- isn't taken")
     if args.command == "tick" and bool(args.items) == args.all:
@@ -3958,7 +4048,7 @@ def main(argv: list[str] | None = None) -> int:
         if found:
             changed = [found["pullRequest"]["repository"]["nameWithOwner"]]
         theirs = next(filter(None, map(not_mine, changed)), None)
-        # file, comment, reply, update and new-milestone post text, and --not-mine is a flag Claude adds
+        # file, comment, reply, update, new-milestone and edit-milestone post text, and --not-mine is a flag Claude adds
         # itself, so they post only in the user's own repos and on their boards. Anyone can open
         # an issue in a public repo, and a board's owner can give the user a say on it.
         if theirs and args.command == "file":
@@ -3988,9 +4078,9 @@ def main(argv: list[str] | None = None) -> int:
                 f"{theirs}, so board.py doesn't post status updates there, even with "
                 "--not-mine. The user can post one on the board's page"
             )
-        if theirs and args.command == "new-milestone":
+        if theirs and args.command in ("new-milestone", "edit-milestone"):
             raise Fail(
-                f"{theirs}, so board.py doesn't make milestones there, even with "
+                f"{theirs}, so board.py doesn't make or change milestones there, even with "
                 "--not-mine. Its maintainers make its milestones"
             )
         if theirs and args.command == "merging":
@@ -4079,6 +4169,10 @@ def main(argv: list[str] | None = None) -> int:
                 out = "\n".join(in_milestone(repo, args.items, args.title, said))
             elif args.command == "new-milestone":
                 out = new_milestone(repo, args.title, args.description, args.due)
+            elif args.command == "edit-milestone":
+                out = edit_milestone(
+                    repo, args.title, args.new_title, args.description, args.due
+                )
             elif args.command == "close-milestone":
                 out = close_milestone(repo, args.title)
             elif args.command == "merging":

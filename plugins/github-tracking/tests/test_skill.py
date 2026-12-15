@@ -222,6 +222,7 @@ class BoardSkillsTest(unittest.TestCase):
                 "milestones",
                 "milestone",
                 "new-milestone",
+                "edit-milestone",
                 "close-milestone",
                 "merging",
                 "labels",
@@ -241,6 +242,7 @@ class BoardSkillsTest(unittest.TestCase):
                 "block",
                 "milestone",
                 "new-milestone",
+                "edit-milestone",
                 "close-milestone",
             },
         )
@@ -420,8 +422,8 @@ class TrackTest(unittest.TestCase):
         self.assertNotIn("`file`, `move`", refusing)
         self.assertNotIn("`sub`, `update`", refusing)
         self.assertIn(
-            "`file`, `comment`, `ask`, `reply`, `update` and `new-milestone` refuse one even "
-            "with it",
+            "`file`, `comment`, `ask`, `reply`, `update`, `new-milestone` and `edit-milestone` "
+            "refuse one even with it",
             refusing,
         )
 
