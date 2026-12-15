@@ -7,6 +7,36 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parents[1] / "skills" / "init" / "SKILL.md"
 
 
+# A git command that writes a file with --output, or deletes, moves or makes a branch. Claude Code
+# runs git's plain reads without a prompt and asks before these, unless a skill's broad rule, such
+# as Bash(git log *), approves them in the skill's own turn (#264, #312).
+WRITING_GIT = [
+    "git log -1 --output=/tmp/x",
+    "git log --output=/tmp/x -1",
+    "git diff --output=/tmp/x HEAD~1",
+    "git show --output=/tmp/x HEAD",
+    "git branch -D main",
+    "git branch -d main",
+    "git branch -f main HEAD~1",
+    "git branch -M main",
+    "git branch -c main",
+    "git branch new",
+]
+
+
+def claude_code_approves(allowed, command):
+    """Whether a Bash rule in allowed-tools approves command, as Claude Code matches one:
+    Bash(PREFIX *) approves PREFIX alone or followed by a space and anything, and Bash(COMMAND)
+    approves only that command."""
+    for rule in re.findall(r"Bash\(([^)]*)\)", allowed):
+        if rule.endswith(" *"):
+            if command == rule[:-2] or command.startswith(rule[:-1]):
+                return True
+        elif command == rule:
+            return True
+    return False
+
+
 def split(path):
     _, front, body = path.read_text().split("---\n", 2)
     fields = {}
@@ -38,6 +68,13 @@ class SkillTest(unittest.TestCase):
         )
         for script, rest in rules:
             self.assertIn(f"Bash(python3 '{script}'{rest})", self.allowed)
+
+    def test_no_rule_approves_a_git_command_that_writes_a_file_or_changes_a_branch(
+        self,
+    ):
+        for command in WRITING_GIT:
+            with self.subTest(command=command):
+                self.assertFalse(claude_code_approves(self.allowed, command))
 
     def test_every_check_py_it_runs_is_pre_approved(self):
         # An unapproved run stops the skill for a permission prompt, or fails under -p.

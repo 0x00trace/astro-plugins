@@ -52,6 +52,22 @@ LEAKY_READS = [
     "gh repo view --json nameWithOwner --jq env",
 ]
 
+# A git command that writes a file with --output, or deletes, moves or makes a branch. Claude Code
+# runs git's plain reads without a prompt and asks before these, unless a skill's broad rule, such
+# as Bash(git log *), approves them in the skill's own turn (#264, #312).
+WRITING_GIT = [
+    "git log -1 --output=/tmp/x",
+    "git log --output=/tmp/x -1",
+    "git diff --output=/tmp/x HEAD~1",
+    "git show --output=/tmp/x HEAD",
+    "git branch -D main",
+    "git branch -d main",
+    "git branch -f main HEAD~1",
+    "git branch -M main",
+    "git branch -c main",
+    "git branch new",
+]
+
 
 def claude_code_approves(allowed, command):
     """Whether a Bash rule in allowed-tools approves command, as Claude Code matches one:
@@ -109,6 +125,17 @@ class QuotedPathTest(unittest.TestCase):
                 self.assertTrue(rules)
                 for script, rest in rules:
                     self.assertIn(f"Bash(python3 '{script}'{rest})", allowed)
+
+
+class GitWritesTest(unittest.TestCase):
+    def test_no_skill_approves_a_git_command_that_writes_a_file_or_changes_a_branch(
+        self,
+    ):
+        for name in SKILLS:
+            allowed = skill(name)[0]["allowed-tools"]
+            for command in WRITING_GIT:
+                with self.subTest(skill=name, command=command):
+                    self.assertFalse(claude_code_approves(allowed, command))
 
 
 class GhReadsTest(unittest.TestCase):
@@ -551,8 +578,10 @@ class MigrateTest(unittest.TestCase):
         self.front, self.body = skill("migrate")
         self.allowed = self.front["allowed-tools"]
 
-    def test_scan_and_the_git_reads_are_pre_approved_and_run_is_not(self):
+    def test_scan_is_pre_approved_and_run_is_not(self):
         # run changes GitHub and the repo, so the user approves it at the prompt, after the plan.
+        # Claude Code runs git log, diff, show and branch --show-current without a prompt, and asks
+        # before one that writes a file or changes a branch, so no rule approves them (#264, #312).
         script = "${CLAUDE_PLUGIN_ROOT}/scripts/migrate.py"
         self.assertIn(f"Bash(python3 {script} scan)", self.allowed)
         self.assertIn(f"Bash(python3 {script} scan *)", self.allowed)
@@ -560,8 +589,9 @@ class MigrateTest(unittest.TestCase):
         self.assertNotIn(f"Bash(python3 '{script}' *)", self.allowed)
         self.assertNotIn(f"{script} run", self.allowed)
         self.assertNotIn(f"{script}' run", self.allowed)
-        for command in re.findall(r"`(git (?:log|show)) ", self.body):
-            self.assertIn(f"Bash({command} *)", self.allowed)
+        self.assertTrue(re.findall(r"`(git (?:log|show)) ", self.body))
+        for command in ("git log", "git diff", "git show", "git branch"):
+            self.assertNotIn(f"Bash({command} *)", self.allowed)
         self.assertTrue((PLUGIN / "scripts" / "migrate.py").is_file())
 
     def test_every_command_and_option_it_names_is_one_migrate_py_has(self):
