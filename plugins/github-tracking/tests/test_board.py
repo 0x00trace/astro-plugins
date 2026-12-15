@@ -108,6 +108,8 @@ def item(
         content |= {"number": number, "state": state}
     if repo:
         content["repository"] = {"nameWithOwner": repo}
+    if kind == "PullRequest" and number is not None:
+        content["id"] = f"PR{number}"
     if kind == "Issue" and number is not None:
         content |= {
             "closedByPullRequestsReferences": {
@@ -141,6 +143,7 @@ def item(
 def open_issue(number, title="t", boards=("PVT20",)):
     """One of the repo's open issues, as GitHub gives it with the boards it's on."""
     return {
+        "id": f"I{number}",
         "number": number,
         "title": title,
         "projectItems": {"nodes": [{"project": {"id": b}} for b in boards]},
@@ -300,6 +303,7 @@ class FakeGh:
         bodies=None,
         html=None,
         keeps_body=False,
+        prs=None,
     ):
         """priority is the board's Priority field: None for none, its option names for a
         single select, or ("text", name) for a text field with that name."""
@@ -344,6 +348,8 @@ class FakeGh:
         self.html_asked = []
         self.keeps_body = keeps_body
         self.parents = {}
+        # prs: pages of the repo's open PRs, from open_pr.
+        self.prs = prs or [[]]
         # Each board with its own Status field, which updateProjectV2Field changes.
         self.boards = [
             b
@@ -654,6 +660,24 @@ class FakeGh:
             }
         elif "addProjectV2ItemById" in query:
             data = {"addProjectV2ItemById": {"item": {"id": "ITEM-" + vars["c"]}}}
+        elif "updateProjectV2ItemFieldValue" in query:
+            self.set_status(vars)
+            data = {
+                "updateProjectV2ItemFieldValue": {"projectV2Item": {"id": vars["i"]}}
+            }
+        elif "pullRequests(states:OPEN" in query:
+            index = 0 if "after" not in vars else int(vars["after"])
+            data = {
+                "repository": {
+                    "pullRequests": {
+                        "nodes": self.prs[index],
+                        "pageInfo": {
+                            "hasNextPage": index + 1 < len(self.prs),
+                            "endCursor": str(index + 1),
+                        },
+                    }
+                }
+            }
         elif "databaseId" in query:
             data = {
                 "node": {
@@ -735,10 +759,39 @@ class FakeGh:
                 self.after_change(name)
         return json.dumps({"data": data})
 
+    def set_status(self, v):
+        """Give an item the status set, as GitHub does: on the board's pages, adding an open issue
+        that wasn't on the board to the last page. A Priority or an item the fake doesn't list
+        changes nothing."""
+        field = next(
+            (
+                b["field"]
+                for b in self.boards
+                if b["field"] and b["field"]["id"] == v["f"]
+            ),
+            None,
+        )
+        if not field:
+            return
+        name = next(o["name"] for o in field["options"] if o["id"] == v["o"])
+        node = v["i"].removeprefix("ITEM-")
+        for page in self.pages:
+            for i in page:
+                if (i["content"] or {}).get("id") == node:
+                    i["status"] = {"name": name}
+                    return
+        for page in self.issues:
+            for issue in page:
+                if issue.get("id") == node:
+                    issue["projectItems"]["nodes"].append({"project": {"id": v["p"]}})
+                    self.pages[-1].append(item(name, issue["number"], issue["title"]))
+                    return
+
     @staticmethod
     def first(query):
-        # The board's fields, not a view's.
-        return int(re.search(r"[{\n]\s*fields\(first:(\d+)\)", query)[1])
+        # The board's fields, not a view's: all of them when the query asks for none.
+        found = re.search(r"[{\n]\s*fields\(first:(\d+)\)", query)
+        return int(found[1]) if found else None
 
     def mutations(self, name):
         return [
@@ -2328,6 +2381,377 @@ class Show(BoardTest):
             query,
             r"timelineItems\(last:1,itemTypes:\[REOPENED_EVENT\]\)\{nodes\{\.\.\. on ReopenedEvent\{createdAt\}\}\}",
         )
+
+
+def closes(number, title="t", state="OPEN", closed_at=None, repo="o/r"):
+    """An issue a PR closes, as GitHub gives it among the PR's closingIssuesReferences."""
+    return {
+        "id": f"I{number}" if repo == "o/r" else f"I-{repo}-{number}",
+        "number": number,
+        "title": title,
+        "state": state,
+        "closedAt": closed_at,
+        "repository": {"nameWithOwner": repo},
+    }
+
+
+def open_pr(
+    number,
+    issues=(),
+    body=None,
+    draft=False,
+    created="2026-12-01T00:00:00Z",
+    by_hand=(),
+):
+    """One of the repo's open PRs. issues: those it closes, each as its number in o/r or from
+    closes. body: its description, a Closes line for each by default. by_hand: the numbers of
+    those linked in its Development box."""
+    linked = [closes(i) if isinstance(i, int) else i for i in issues]
+    if body is None:
+        body = "".join(f"Closes #{i['number']}\n" for i in linked)
+    return {
+        "number": number,
+        "isDraft": draft,
+        "createdAt": created,
+        "body": body,
+        "closes": {"nodes": linked},
+        "byHand": {
+            "nodes": [{"id": i["id"]} for i in linked if i["number"] in by_hand]
+        },
+    }
+
+
+class Sync(BoardTest):
+    def moved(self):
+        return [
+            (m["i"].removeprefix("ITEM-"), m["o"])
+            for m in self.fake.mutations("updateProjectV2ItemFieldValue")
+        ]
+
+    def test_moves_closed_issues_and_merged_or_closed_prs_to_done(self):
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item("In Progress", 31, "merged work", "CLOSED"),
+                        item("In Review", 40, "its pr", "MERGED", kind="PullRequest"),
+                    ],
+                    [
+                        item("Todo", 41, "dropped", "CLOSED", kind="PullRequest"),
+                        item("Done", 30, "old", "CLOSED"),
+                        item("Todo", 7, "next"),
+                        item("In Review", 42, "open pr", kind="PullRequest"),
+                    ],
+                ]
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "#31 is Done on Printborn",
+                "#40 is Done on Printborn",
+                "#41 is Done on Printborn",
+            ],
+        )
+        self.assertEqual(self.moved(), [("I31", "D"), ("PR40", "D"), ("PR41", "D")])
+
+    def test_puts_open_issues_off_the_board_or_with_no_status_on_it_at_todo(self):
+        self.use(
+            FakeGh(
+                pages=[[item(None, 14, "unsorted")]],
+                issues=[
+                    [
+                        open_issue(7),
+                        open_issue(12, "loose", boards=()),
+                        open_issue(13, "elsewhere", boards=("PVT99",)),
+                    ]
+                ],
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "#14 is Todo on Printborn",
+                "#12 is Todo on Printborn",
+                "#13 is Todo on Printborn",
+            ],
+        )
+
+    def test_moves_an_open_issue_an_open_pr_closes_to_in_review(self):
+        # A draft PR isn't waiting for review, and an issue already at In Review stays.
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item("Todo", 7, "a"),
+                        item("In Progress", 8, "b"),
+                        item("In Progress", 10, "drafted"),
+                        item("In Review", 11, "c"),
+                        item("Todo", 12, "no pr"),
+                    ]
+                ],
+                issues=[
+                    [open_issue(n) for n in (7, 8, 10, 11, 12)]
+                    + [open_issue(13, "loose", boards=())]
+                ],
+                prs=[
+                    [open_pr(20, [7]), open_pr(21, [10], draft=True)],
+                    [open_pr(22, [11, 8]), open_pr(23, [13])],
+                ],
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "#7 is In Review on Printborn",
+                "#8 is In Review on Printborn",
+                "#13 is In Review on Printborn",
+                "Left for you to decide:",
+                (
+                    "  #10 drafted: PR #21 closes it, but it's a draft, so it stays at In "
+                    "Progress. Run sync again once the PR is ready for review"
+                ),
+            ],
+        )
+        self.assertEqual(self.moved(), [("I7", "R"), ("I8", "R"), ("I13", "R")])
+
+    def test_names_an_issue_a_draft_pr_closes_which_stays_where_it_is(self):
+        # A draft isn't waiting for review, so sync says why the issue didn't move.
+        self.use(
+            FakeGh(
+                pages=[
+                    [item("In Progress", 10, "drafted"), item("In Review", 11, "c")]
+                ],
+                prs=[[open_pr(21, [10, 11], draft=True)]],
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "Nothing to move.",
+                "Left for you to decide:",
+                (
+                    "  #10 drafted: PR #21 closes it, but it's a draft, so it stays at In "
+                    "Progress. Run sync again once the PR is ready for review"
+                ),
+            ],
+        )
+
+    def test_on_a_board_without_in_review_leaves_the_issue_and_says_so(self):
+        self.use(
+            FakeGh(
+                boards=[project(field=OLD_STATUS)],
+                pages=[[item("Todo", 7, "a")]],
+                issues=[[open_issue(7), open_issue(13, "loose", boards=())]],
+                prs=[[open_pr(20, [7]), open_pr(23, [13])]],
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "#13 is In Progress on Printborn",
+                "Left for you to decide:",
+                (
+                    "  #7 a: PR #20 closes it, but the board has no In Review status, so it "
+                    "stays at Todo. board.py views adds In Review"
+                ),
+            ],
+        )
+
+    def test_leaves_what_needs_a_decision_and_names_each(self):
+        # An open issue at Done, and one in progress whose linked PR merged since it was last
+        # opened, as show marks them. A PR merged before the issue was reopened doesn't count.
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item("Done", 29, "reopened"),
+                        item(
+                            "In Progress",
+                            32,
+                            "travel",
+                            linked=[(40, "2026-12-01T00:00:00Z")],
+                        ),
+                        item(
+                            "In Review",
+                            33,
+                            "older",
+                            linked=[(41, "2026-11-01T00:00:00Z")],
+                            reopened="2026-11-05T00:00:00Z",
+                        ),
+                    ]
+                ],
+                prs=[[open_pr(24, [29, 32])]],
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "Nothing to move.",
+                "Left for you to decide:",
+                "  #29 reopened: open, but at Done. Move it to Todo if work is left, or close it",
+                (
+                    "  #32 travel: open at In Progress, but PR #40 merged. Check where with gh "
+                    "pr view 40 --json baseRefName, and close it once the work is on the "
+                    "default branch"
+                ),
+            ],
+        )
+        self.assertEqual(self.moved(), [])
+
+    def test_a_board_in_step_has_nothing_to_move(self):
+        self.use(FakeGh(pages=[[item("Todo", 7), item("Done", 8, state="CLOSED")]]))
+        self.assertEqual(board.sync("o/r", None), ["Nothing to move."])
+
+    def test_after_sync_show_marks_nothing_out_of_step_and_a_second_run_moves_nothing(
+        self,
+    ):
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item("In Progress", 31, "merged work", "CLOSED"),
+                        item("In Review", 40, "its pr", "MERGED", kind="PullRequest"),
+                        item("Todo", 7, "a"),
+                    ]
+                ],
+                issues=[[open_issue(7), open_issue(12, "loose", boards=())]],
+                prs=[[open_pr(20, [7])]],
+            )
+        )
+        before = board.show("o/r", None)
+        self.assertIn("(closed)", before)
+        self.assertIn("Not on the board:", before)
+        self.assertEqual(len(board.sync("o/r", None)), 4)
+        after = board.show("o/r", None)
+        for mark in ("(closed)", "(merged)", "(open)", "Not on the board:"):
+            self.assertNotIn(mark, after)
+        self.assertIn("In Review:\n  #7 a", after)
+        self.assertEqual(board.sync("o/r", None), ["Nothing to move."])
+
+    def test_names_a_pr_whose_description_links_an_issue_by_mistake_and_leaves_the_issue(
+        self,
+    ):
+        # PR #276's description quoted a status update, which linked #270, closed days before.
+        # The board's Pull request linked to issue workflow then moved #270 off Done.
+        body = (
+            "Closes #275\n"
+            "- Fixes #277\n\n"
+            "The latest status update said: Merged: #274 (milestones), which closed #270 "
+            "(milestones).\n"
+            "This also fixes #278 along the way.\n"
+        )
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item("Todo", 275, "a"),
+                        item("Done", 270, "milestones", "CLOSED"),
+                        item("Todo", 277, "b"),
+                        item("Todo", 278, "in a sentence"),
+                        item("Todo", 279, "by hand"),
+                    ]
+                ],
+                prs=[
+                    [
+                        open_pr(
+                            276,
+                            [
+                                275,
+                                closes(
+                                    270, "milestones", "CLOSED", "2026-12-10T00:00:00Z"
+                                ),
+                                277,
+                                closes(278, "in a sentence"),
+                                closes(279, "by hand"),
+                            ],
+                            body=body,
+                            created="2026-12-12T00:00:00Z",
+                            by_hand=[279],
+                        )
+                    ]
+                ],
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "#275 is In Review on Printborn",
+                "#277 is In Review on Printborn",
+                "#279 is In Review on Printborn",
+                "PR descriptions to reword:",
+                (
+                    "  PR #276 would close #270 milestones, which was closed before the PR "
+                    "opened. Reword the PR's description so no closing word comes before #270"
+                ),
+                (
+                    "  PR #276 would close #278 in a sentence, which its description links in "
+                    "a sentence. If the PR finishes it, put Closes #278 on a line of its own; "
+                    "if not, reword the description so no closing word comes before #278"
+                ),
+            ],
+        )
+
+    def test_a_closing_line_starts_with_a_closing_word_before_the_issue(self):
+        cases = {
+            "Closes #275": True,
+            "  - Fixes #275.": True,
+            "> 1. resolved: #275": True,
+            "**Closes #275**": True,
+            "Closes o/r#275 and fixes #9": True,
+            "Closes https://github.com/o/r/issues/275": True,
+            "CLOSES #275": True,
+            "Closes #2750": False,
+            "See #8, which closes #275": False,
+            "Merged #274, which closed #275": False,
+            "Closes other/r#275": False,
+            "## Closes #275": True,
+            "- [x] Fixes #275": True,
+            "* [ ] resolves #275": True,
+            "| Closes #275 |": True,
+        }
+        for line, expected in cases.items():
+            with self.subTest(line=line):
+                self.assertIs(
+                    board.closing_line(f"Intro.\n{line}\n", "o/r", "o/r", 275), expected
+                )
+        self.assertTrue(board.closing_line("Closes o/other#3", "o/r", "o/other", 3))
+        # #3 in o/r's PR is o/r's #3, not o/other's.
+        self.assertFalse(board.closing_line("Closes #3", "o/r", "o/other", 3))
+
+    def test_refuses_a_repo_that_isn_t_yours_without_not_mine(self):
+        fake = self.use(
+            FakeGh(permission="WRITE", pages=[[item("Todo", 31, state="CLOSED")]])
+        )
+        code, _, err = self.run_main("sync")
+        self.assertEqual(code, 1)
+        self.assertIn("add --not-mine", err)
+        self.assertEqual(fake.mutations("updateProjectV2ItemFieldValue"), [])
+        code, out, err = self.run_main("sync", "--not-mine")
+        self.assertEqual((code, out), (0, "#31 is Done on Printborn\n"), err)
+
+    def test_says_the_moves_made_before_a_stop(self):
+        fake = FakeGh(
+            pages=[[item("Todo", 31, state="CLOSED"), item("Todo", 32, state="CLOSED")]]
+        )
+        calls = 0
+
+        def stop_at_the_second(*args, **kwargs):
+            nonlocal calls
+            if any("updateProjectV2ItemFieldValue" in a for a in args):
+                calls += 1
+                if calls == 2:
+                    raise board.Fail("gh: Something went wrong")
+            return fake(*args, **kwargs)
+
+        self.use(stop_at_the_second)
+        code, out, err = self.run_main("sync")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            out,
+            "#31 is Done on Printborn\n#32 is on Printborn, but its status may not be Done\n",
+        )
+        self.assertIn("Something went wrong", err)
 
 
 def milestone(number, title, open_issues, closed_issues):
