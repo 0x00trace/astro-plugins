@@ -1504,8 +1504,11 @@ OPEN_PRS = """query($owner:String!,$name:String!,$after:String){repository(owner
 # GitHub's closing words. One before an issue's reference anywhere in a PR's description links the
 # issue, so the PR closes it when it merges into the default branch.
 CLOSING = r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
-# What can come before a line's first word: indentation, a quote, a list marker or bold.
-LEAD = re.compile(r"(?:\s|>|[-*+](?=\s)|\d+[.)](?=\s)|\*\*|__)*")
+# What can come before a line's first word: indentation, a quote, a heading's #s, a list marker, a
+# task list's box, a table's | or bold.
+LEAD = re.compile(
+    r"(?:\s|>|#{1,6}(?=\s)|[-*+](?=\s)|\d+[.)](?=\s)|\[[ xX]\]|\||\*\*|__)*"
+)
 
 
 def open_prs(repo: str) -> list[dict]:
@@ -1576,14 +1579,17 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
     options = b["field"]["options"]
     review = pick(options, IN_REVIEW[0])
 
-    # The open issues each open PR that isn't a draft closes, by node id, with the PRs' numbers.
-    closing, reword = defaultdict(list), []
+    # The open issues each open PR closes, by node id, with the PRs' numbers: those that aren't
+    # drafts in closing, and drafts in drafted.
+    closing, drafted, reword = defaultdict(list), defaultdict(list), []
     for pr in open_prs(repo):
         wrong = mislinked(repo, pr)
         reword += wrong.values()
         for issue in filter(None, pr["closes"]["nodes"]):
-            if not pr["isDraft"] and issue["id"] not in wrong:
-                closing[issue["id"]].append(f"#{pr['number']}")
+            if issue["id"] not in wrong:
+                (drafted if pr["isDraft"] else closing)[issue["id"]].append(
+                    f"#{pr['number']}"
+                )
 
     def waiting(label: str, status: str | None, prs: list[str]) -> dict | None:
         """Where an open issue that open PRs close goes: In Review. On a board without it, an
@@ -1646,6 +1652,17 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
                 moves.append((c["id"], ref, option))
         elif not status:
             moves.append((c["id"], ref, status_option(b, "Todo")))
+        elif drafted.get(c["id"]) and status.casefold() in ("todo", "in progress"):
+            drafts = drafted[c["id"]]
+            decide.append(
+                f"{label}: {'PR' if len(drafts) == 1 else 'PRs'} {', '.join(drafts)} "
+                + (
+                    "closes it, but it's a draft"
+                    if len(drafts) == 1
+                    else "close it, but they're drafts"
+                )
+                + f", so it stays at {status}. Run sync again once the PR is ready for review"
+            )
     for issue in issues_off_board(repo, b["id"]):
         ref = f"#{issue['number']}"
         prs = closing.get(issue["id"])

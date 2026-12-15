@@ -2506,9 +2506,36 @@ class Sync(BoardTest):
                 "#7 is In Review on Printborn",
                 "#8 is In Review on Printborn",
                 "#13 is In Review on Printborn",
+                "Left for you to decide:",
+                (
+                    "  #10 drafted: PR #21 closes it, but it's a draft, so it stays at In "
+                    "Progress. Run sync again once the PR is ready for review"
+                ),
             ],
         )
         self.assertEqual(self.moved(), [("I7", "R"), ("I8", "R"), ("I13", "R")])
+
+    def test_names_an_issue_a_draft_pr_closes_which_stays_where_it_is(self):
+        # A draft isn't waiting for review, so sync says why the issue didn't move.
+        self.use(
+            FakeGh(
+                pages=[
+                    [item("In Progress", 10, "drafted"), item("In Review", 11, "c")]
+                ],
+                prs=[[open_pr(21, [10, 11], draft=True)]],
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "Nothing to move.",
+                "Left for you to decide:",
+                (
+                    "  #10 drafted: PR #21 closes it, but it's a draft, so it stays at In "
+                    "Progress. Run sync again once the PR is ready for review"
+                ),
+            ],
+        )
 
     def test_on_a_board_without_in_review_leaves_the_issue_and_says_so(self):
         self.use(
@@ -2678,6 +2705,10 @@ class Sync(BoardTest):
             "See #8, which closes #275": False,
             "Merged #274, which closed #275": False,
             "Closes other/r#275": False,
+            "## Closes #275": True,
+            "- [x] Fixes #275": True,
+            "* [ ] resolves #275": True,
+            "| Closes #275 |": True,
         }
         for line, expected in cases.items():
             with self.subTest(line=line):
