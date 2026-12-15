@@ -608,6 +608,8 @@ class PlanTest(unittest.TestCase):
             "gh issue list --state open --limit 1000 --json number,title,milestone,parent",
             self.body,
         )
+        # An older gh has no parent field, so the read is run again without it.
+        self.assertIn("takes the read again without `,parent`", self.body)
         # The hook approves the read, as it does track's.
         self.assertIn("gh issue list", approve.READS)
         self.assertTrue(
@@ -628,7 +630,10 @@ class PlanTest(unittest.TestCase):
         # --milestone (review of #284).
         self.assertIn("One that already has a parent stays under it", self.body)
         self.assertIn("leave it out of `sub`", self.body)
-        self.assertIn("Put each open issue the plan reuses in its milestone", self.body)
+        self.assertIn(
+            "put each open issue it reuses that's in no milestone, or that the user agreed to move",
+            self.body,
+        )
 
     def test_it_changes_nothing_until_the_user_says_yes(self):
         self.assertIn("change nothing on GitHub until the user says yes", self.body)

@@ -10,7 +10,7 @@ allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(pyth
 This skill was invoked with: `$ARGUMENTS`
 
 1. Unless this session has loaded the track skill (`github-tracking:track`), load it first, on its own: its sections on writing issues and on milestones are the rules this plan follows, and the plugin's hook holds back `gh issue` commands until it's loaded.
-2. Run `board.py show` and `board.py milestones`, and list the open issues with their milestones and parents. The first line of `show` says whether the repo is the user's. `show` lists the board's priorities and its open items, and `milestones` lists the repo's milestones, open and closed, with their descriptions in the user's own repos. Neither says which milestone or parent an issue has, so the `gh issue list` read does:
+2. Run `board.py show` and `board.py milestones`, and list the open issues with their milestones and parents. The first line of `show` says whether the repo is the user's. `show` lists the board's priorities and its open items, and `milestones` lists the repo's milestones, open and closed, with their descriptions in the user's own repos. Neither says which milestone or parent an issue has, so the `gh issue list` read does. An older gh that stops with `Unknown JSON field: "parent"` takes the read again without `,parent`: then tell the user that parents go unchecked until they update gh, and skip the checks on parents below.
 
 ```
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py show
@@ -41,7 +41,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py block 12 --by 11
 ```
 
-Put each open issue the plan reuses in its milestone with `board.py milestone`, as only the issues you file get `--milestone`. Make a new milestone with `board.py new-milestone` before you file into it, only when the user said yes to it. Give the user the parent's number, title and URL, and the sub-issues by number and title.
+When the plan has a milestone, put each open issue it reuses that's in no milestone, or that the user agreed to move, in it with `board.py milestone`, as only the issues you file get `--milestone`. Make a new milestone with `board.py new-milestone` before you file into it, only when the user said yes to it. Give the user the parent's number, title and URL, and the sub-issues by number and title.
 
 ## Review the roadmap
 
