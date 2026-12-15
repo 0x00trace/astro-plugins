@@ -596,6 +596,15 @@ def make_label(repo: str, name: str, said: list[str]) -> None:
         said.append(f"{repo} has the label {name} now")
 
 
+def types_of(node: dict) -> list[str]:
+    """The type labels of an issue or PR, as a query that asks for its labels gives them."""
+    return [
+        label["name"]
+        for label in filter(None, (node.get("labels") or {}).get("nodes") or [])
+        if label["name"].casefold() in TYPE_LABELS
+    ]
+
+
 def plan_labels(repo: str) -> dict:
     """What labels would change: the type labels the repo lacks, those it has with no description,
     and the stock labels it has that fold into a type label, as (stock name, type label)."""
@@ -1749,7 +1758,8 @@ ITEMS = (
     content{__typename ... on Issue{number title state repository{nameWithOwner} id
       closedByPullRequestsReferences(first:100,includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}}
       timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}
-      blockedBy(first:20){pageInfo{hasNextPage endCursor} nodes{number state repository{nameWithOwner}}}}
+      blockedBy(first:20){pageInfo{hasNextPage endCursor} nodes{number state repository{nameWithOwner}}}
+      labels(first:50){nodes{name}}}
     ... on PullRequest{number title state repository{nameWithOwner} id} ... on DraftIssue{title}}}}}}}"""
 )
 
@@ -2343,6 +2353,16 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         )
         if blockers:
             label += f" (blocked by {', '.join(blockers)})"
+        # An open issue of the user's own repo says its commit type in a label, as file gives it.
+        if (
+            not theirs
+            and not closed
+            and c.get("__typename") == "Issue"
+            and where.casefold() == repo.casefold()
+            and "labels" in c
+            and not types_of(c)
+        ):
+            label += " (no type label)"
         # The question an issue that waits on the user asks them, as ask posted it.
         if not closed and asked.get(c.get("id")):
             label += f" (question: {asked[c['id']]})"
@@ -2417,7 +2437,8 @@ SYNC_ITEMS = """query($id:ID!,$after:String){node(id:$id){... on ProjectV2{
     status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
     content{__typename ... on Issue{number title state repository{nameWithOwner} id
       closedByPullRequestsReferences(first:100,includeClosedPrs:true){nodes{id number mergedAt state repository{nameWithOwner}}}
-      timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}
+      timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}
+      labels(first:50){nodes{name}}}
     ... on PullRequest{number title state repository{nameWithOwner} id}}}}}}}"""
 
 # The repo's open PRs with the issues GitHub says each closes, and those of them linked by hand,
@@ -2426,7 +2447,9 @@ OPEN_PRS = """query($owner:String!,$name:String!,$after:String){repository(owner
   defaultBranchRef{name}
   pullRequests(states:OPEN,first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{
     id number title isDraft createdAt body baseRefName projectItems(first:100){nodes{project{id}}}
-    closes:closingIssuesReferences(first:50){nodes{id number title state closedAt repository{nameWithOwner}}}
+    labels(first:50){nodes{name}}
+    closes:closingIssuesReferences(first:50){nodes{id number title state closedAt repository{nameWithOwner}
+      labels(first:50){nodes{name}}}}
     byHand:closingIssuesReferences(first:50,userLinkedOnly:true){nodes{id}}}}}}"""
 
 # GitHub's closing words. One before an issue's reference anywhere in a PR's description links the
@@ -2604,7 +2627,9 @@ def mislinked(repo: str, pr: dict) -> dict[str, str]:
     return wrong
 
 
-def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[str]:
+def sync(
+    repo: str, project: int | None, said: list[str] | None = None, label: bool = True
+) -> list[str]:
     """Move each item whose status GitHub's own state settles: a closed issue or a merged or
     closed PR to Done, an open issue that an open PR closes to In Review, the repo's open issues
     off the board onto it, and the repo's open PRs that wait for review and close no open issue
@@ -2615,7 +2640,11 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
     off the board. An open PR on the board is where the user put it. GitHub links an issue to a PR
     only when the PR merges into the default branch, so for a PR into another branch, such as one
     stacked on another PR's branch, the issues it closes are those its description names on lines
-    that start with a closing word."""
+    that start with a closing word.
+
+    label: give each of the repo's open PRs the type labels of the issues it closes that it
+    lacks, so a PR says its type as its issue does. Only in the user's own repos, whose labels
+    are theirs to set."""
     said = [] if said is None else said
     b = board(repo, project)
     options = b["field"]["options"]
@@ -2640,6 +2669,16 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
             where = (c.get("repository") or {}).get("nameWithOwner") or repo
             known[(where.casefold(), c["number"])] = c["id"]
     on_board = set(known.values())
+    # The type labels of each issue of the repo's on the board, by node id, for the PRs that close
+    # it. An issue in another repo is left out, as the PR's repo may not have its labels.
+    types = {
+        c["id"]: types_of(c)
+        for c in (((i or {}).get("content") or {}) for i in items)
+        if c.get("__typename") == "Issue"
+        and c.get("id")
+        and ((c.get("repository") or {}).get("nameWithOwner") or repo).casefold()
+        == repo.casefold()
+    }
     shown = {
         ((i or {}).get("content") or {}).get("id")
         for i in items
@@ -2650,9 +2689,17 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
     # drafts in closing, and drafts in drafted. waits: the open PRs off the board that aren't
     # drafts and that GitHub links to no open issue on it, so they show in no issue's row.
     closing, drafted, reword, waits = defaultdict(list), defaultdict(list), [], []
+    # The open PRs to give type labels, each with the labels it lacks.
+    to_label = []
     for pr in open_prs(repo):
         wrong = mislinked(repo, pr)
         reword += wrong.values()
+        for issue in filter(None, pr["closes"]["nodes"]):
+            if (
+                "labels" in issue
+                and issue["repository"]["nameWithOwner"].casefold() == repo.casefold()
+            ):
+                types.setdefault(issue["id"], types_of(issue))
         # An issue it links by mistake counts, as GitHub shows the PR in its row.
         linked = [
             i["id"] for i in filter(None, pr["closes"]["nodes"]) if i["id"] in on_board
@@ -2664,8 +2711,21 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
             )
             if (w.casefold(), n) in known
         ]
-        for id in dict.fromkeys([i for i in linked if i not in wrong] + named_):
+        ids = list(dict.fromkeys([i for i in linked if i not in wrong] + named_))
+        for id in ids:
             (drafted if pr["isDraft"] else closing)[id].append(f"#{pr['number']}")
+        # The type labels of the issues it closes in its own repo, which has those labels.
+        has = {n.casefold() for n in types_of(pr)}
+        lacks = list(
+            dict.fromkeys(
+                name
+                for id in ids
+                for name in types.get(id, [])
+                if name.casefold() not in has
+            )
+        )
+        if label and lacks:
+            to_label.append((pr["number"], lacks))
         if waits_off_board(pr, b["id"], on_board, shown):
             waits.append(pr)
 
@@ -2771,6 +2831,11 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
 
     for node, ref, option in moves:
         set_status(b, node, ref, option, said)
+    for number, names in to_label:
+        rest(f"repos/{repo}/issues/{number}/labels", {"labels": names}, "POST")
+        said.append(
+            f"Labeled PR #{number} {', '.join(names)}, as the issue it closes is"
+        )
     lines = list(said) or ["Nothing to move."]
     if decide:
         lines += ["Left for you to decide:", *(f"  {line}" for line in decide)]
@@ -3908,7 +3973,7 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "move":
                 out = "\n".join(move(repo, args.project, args.items, args.status, said))
             elif args.command == "sync":
-                out = "\n".join(sync(repo, args.project, said))
+                out = "\n".join(sync(repo, args.project, said, label=not theirs))
             elif args.command == "priority":
                 out = "\n".join(
                     priority(repo, args.project, args.item, args.priority, said)

@@ -103,8 +103,10 @@ def item(
     pr_threads=(),
     blocked=(),
     refs=(),
+    labels=None,
 ):
-    """refs: the PRs that cross-reference an issue, from ref().
+    """labels: an issue's label names, or None to leave them out, as an older query did.
+    refs: the PRs that cross-reference an issue, from ref().
     blocked: the issues that block an issue, as (number, state) or (number, state, repo).
     threads: a PR's review threads, each True when resolved. pr_threads: the open or closed
     PRs that close an issue, as (state, threads). linked: the PRs linked to close an issue, as (number, mergedAt) or (number, mergedAt,
@@ -148,6 +150,8 @@ def item(
             "_blocked": list(blocked),
             "_pr_threads": list(pr_threads),
         }
+        if labels is not None:
+            content["labels"] = {"nodes": [{"name": n} for n in labels]}
     # Its field values as GitHub lists them: Title's and others as {}, single selects by name.
     values = [{}]
     if status:
@@ -3600,9 +3604,12 @@ class Show(BoardTest):
         )
 
 
-def closes(number, title="t", state="OPEN", closed_at=None, repo="o/r"):
-    """An issue a PR closes, as GitHub gives it among the PR's closingIssuesReferences."""
-    return {
+def closes(number, title="t", state="OPEN", closed_at=None, repo="o/r", labels=None):
+    """An issue a PR closes, as GitHub gives it among the PR's closingIssuesReferences, with its
+    label names when labels isn't None."""
+    return (
+        {} if labels is None else {"labels": {"nodes": [{"name": n} for n in labels]}}
+    ) | {
         "id": f"I{number}" if repo == "o/r" else f"I-{repo}-{number}",
         "number": number,
         "title": title,
@@ -3628,8 +3635,9 @@ def open_pr(
     base="main",
     boards=(),
     repo="o/r",
+    labels=(),
 ):
-    """One of the repo's open PRs, or with repo, another repo's. issues: those GitHub says it closes, each as its number in o/r
+    """labels: its label names. One of the repo's open PRs, or with repo, another repo's. issues: those GitHub says it closes, each as its number in o/r
     or from closes. body: its description, a Closes line for each by default. by_hand: the numbers
     of those linked in its Development box. base: the branch it merges into, where the repo's
     default is main. boards: the boards it's on, archived there or not."""
@@ -3649,6 +3657,7 @@ def open_pr(
         "body": body,
         "baseRefName": base,
         "projectItems": {"nodes": [{"project": {"id": b}} for b in boards]},
+        "labels": {"nodes": [{"name": n} for n in labels]},
         "closes": {"nodes": linked},
         "byHand": {
             "nodes": [{"id": i["id"]} for i in linked if i["number"] in by_hand]
@@ -5765,6 +5774,85 @@ class Labels(BoardTest):
         self.assertNotIn(
             "Labels to set up", board.show("o/r", None, theirs="o/r is a fork of p/r")
         )
+
+
+class TypeLabels(BoardTest):
+    def test_show_marks_an_open_issue_of_the_repo_s_with_no_type_label(self):
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item("Todo", 1, "bare", labels=()),
+                        item("Todo", 2, "question", labels=("question",)),
+                        item("Todo", 3, "typed", labels=("question", "Fix")),
+                        item("Todo", 4, "theirs", labels=(), repo="o/other"),
+                        item("In Progress", 5, "closed", "CLOSED", labels=()),
+                        item("Todo", 6, "a pr", kind="PullRequest"),
+                    ]
+                ]
+            )
+        )
+        lines = board.show("o/r", None).splitlines()
+        for line in (
+            "  #1 bare (no type label)",
+            "  #2 question (no type label)",
+            "  #3 typed",
+            "  o/other#4 theirs",
+            "  #5 closed (closed)",
+            "  #6 a pr",
+        ):
+            self.assertIn(line, lines)
+        self.assertNotIn(
+            "no type label",
+            board.show("o/r", None, theirs="o/r is a fork of p/r"),
+        )
+
+    def test_sync_gives_an_open_pr_the_type_labels_of_the_issues_it_closes(self):
+        fake = self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item("In Review", 12, labels=("fix", "question")),
+                        item("In Review", 13, labels=("feat",)),
+                        item("In Review", 14, labels=("docs",), repo="o/other"),
+                    ]
+                ],
+                prs=[
+                    [
+                        # Closes #12 and #13, and already has fix.
+                        open_pr(41, issues=[12, 13], labels=("fix",)),
+                        # Has what its issue has.
+                        open_pr(42, issues=[12], labels=("Fix",)),
+                        # Stacked on another PR's branch: its description closes #13.
+                        open_pr(43, body="Closes #13\n", base="feat/x"),
+                        # Closes an issue off the board, as GitHub links it.
+                        open_pr(44, issues=[closes(20, labels=("chore",))]),
+                        # Closes an issue in another repo, whose labels o/r may not have.
+                        open_pr(45, body="Closes o/other#14\n", base="feat/y"),
+                    ]
+                ],
+                issues=[[open_issue(20, boards=())]],
+            )
+        )
+        out = board.sync("o/r", None)
+        self.assertEqual(
+            fake.relabeled, [(41, ["feat"]), (43, ["feat"]), (44, ["chore"])]
+        )
+        self.assertIn("Labeled PR #41 feat, as the issue it closes is", out)
+
+    def test_sync_labels_no_pr_in_a_repo_that_isn_t_yours(self):
+        fake = self.use(
+            FakeGh(
+                permission="WRITE",
+                pages=[[item("In Review", 12, labels=("fix",))]],
+                prs=[[open_pr(41, issues=[12])]],
+            )
+        )
+        code, _, err = self.run_main("sync", "--not-mine")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.relabeled, [])
+        board.sync("o/r", None)
+        self.assertEqual(fake.relabeled, [(41, ["fix"])])
 
 
 class NotYours(BoardTest):
