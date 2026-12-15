@@ -15,9 +15,9 @@ import approve
 import board
 import migrate
 
-SKILLS = ["track", "show", "start", "file", "update", "init", "migrate"]
+SKILLS = ["track", "show", "start", "file", "update", "plan", "init", "migrate"]
 # The skills a user runs as commands, which share track's allowed-tools (approve.LOADS).
-COMMAND_SKILLS = ["show", "start", "file", "update"]
+COMMAND_SKILLS = ["show", "start", "file", "update", "plan"]
 # A rule that pre-approves one of the plugin's scripts.
 SCRIPT_RULE = re.compile(
     r"Bash\(python3 (\$\{CLAUDE_PLUGIN_ROOT\}/scripts/\w+\.py)( [^)]*)?\)"
@@ -31,6 +31,7 @@ GH_READS = {
     "start": {"gh issue view"},
     "file": set(),
     "update": {"gh pr view"},
+    "plan": {"gh issue view", "gh issue list"},
     "init": {"gh repo view"},
 }
 INIT_REPO_VIEW = "gh repo view --json nameWithOwner --jq .nameWithOwner"
@@ -230,6 +231,19 @@ class BoardSkillsTest(unittest.TestCase):
         self.assertEqual(named["start"], {"show", "move"})
         self.assertEqual(named["file"], {"show", "file"})
         self.assertEqual(named["update"], {"update", "sync", "changes"})
+        self.assertEqual(
+            named["plan"],
+            {
+                "show",
+                "milestones",
+                "file",
+                "sub",
+                "block",
+                "milestone",
+                "new-milestone",
+                "close-milestone",
+            },
+        )
         for command in set().union(*named.values()):
             code, _ = help_text(board.main, [command, "--help"])
             self.assertEqual(code, 0, command)
@@ -337,11 +351,11 @@ class TrackTest(unittest.TestCase):
     def test_every_operation_but_start_is_a_board_py_command(self):
         self.assertEqual(
             self.operations(),
-            ["show", "file", "start", "move", "priority", "sub", "update"],
+            ["show", "file", "start", "move", "priority", "sub", "update", "plan"],
         )
         _, out = help_text(board.main, ["--help"])
         commands = set(re.search(r"\{([a-z,-]+)\}", out).group(1).split(","))
-        self.assertLessEqual(set(self.operations()) - {"start"}, commands)
+        self.assertLessEqual(set(self.operations()) - {"start", "plan"}, commands)
 
     def test_it_moves_an_issue_to_the_status_views_adds_when_its_pr_opens(self):
         # The status by the name views gives it, which sync moves an issue to once its PR opens,
@@ -581,6 +595,49 @@ class UpdateTest(unittest.TestCase):
             flat,
         )
         self.assertNotIn("after PRs merge", skill("track")[0]["description"])
+
+
+class PlanTest(unittest.TestCase):
+    def setUp(self):
+        self.body = " ".join(skill("plan")[1].split())
+
+    def test_it_reads_each_open_issue_s_milestone_and_parent(self):
+        # show and milestones print no issue's milestone or parent, so the review couldn't tell
+        # which open issues were in none (review of #284).
+        self.assertIn(
+            "gh issue list --state open --limit 1000 --json number,title,milestone,parent",
+            self.body,
+        )
+        # An older gh has no parent field, and a plan made without parents could link an issue
+        # that already has one, so the skill stops there (review of #284).
+        self.assertIn("ask the user to update gh", self.body)
+        # The hook approves the read, as it does track's.
+        self.assertIn("gh issue list", approve.READS)
+        self.assertTrue(
+            approve.approves(
+                "gh issue list --state open --limit 1000 --json number,title,milestone,parent",
+                list(approve.READS),
+            )
+        )
+
+    def test_it_flags_no_missing_description_in_a_repo_that_isn_t_the_user_s(self):
+        # milestones leaves every description out there (review of #284).
+        self.assertIn("`milestones` leaves every description out", self.body)
+
+    def test_it_keeps_a_reused_issue_under_its_parent_and_puts_it_in_the_milestone(
+        self,
+    ):
+        # sub doesn't move an issue from one parent to another, and only filed issues got
+        # --milestone (review of #284).
+        self.assertIn("One that already has a parent stays under it", self.body)
+        self.assertIn("leave it out of `sub`", self.body)
+        self.assertIn(
+            "put each open issue it reuses that's in no milestone, or that the user agreed to move",
+            self.body,
+        )
+
+    def test_it_changes_nothing_until_the_user_says_yes(self):
+        self.assertIn("change nothing on GitHub until the user says yes", self.body)
 
 
 class BlockedTest(unittest.TestCase):
