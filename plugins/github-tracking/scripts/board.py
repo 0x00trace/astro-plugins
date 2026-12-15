@@ -1759,7 +1759,7 @@ ITEMS = (
       closedByPullRequestsReferences(first:100,includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}}
       timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}
       blockedBy(first:20){pageInfo{hasNextPage endCursor} nodes{number state repository{nameWithOwner}}}
-      labels(first:50){nodes{name}}}
+      labels(first:20){nodes{name}}}
     ... on PullRequest{number title state repository{nameWithOwner} id} ... on DraftIssue{title}}}}}}}"""
 )
 
@@ -2438,7 +2438,7 @@ SYNC_ITEMS = """query($id:ID!,$after:String){node(id:$id){... on ProjectV2{
     content{__typename ... on Issue{number title state repository{nameWithOwner} id
       closedByPullRequestsReferences(first:100,includeClosedPrs:true){nodes{id number mergedAt state repository{nameWithOwner}}}
       timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}
-      labels(first:50){nodes{name}}}
+      labels(first:20){nodes{name}}}
     ... on PullRequest{number title state repository{nameWithOwner} id}}}}}}}"""
 
 # The repo's open PRs with the issues GitHub says each closes, and those of them linked by hand,
@@ -2447,9 +2447,9 @@ OPEN_PRS = """query($owner:String!,$name:String!,$after:String){repository(owner
   defaultBranchRef{name}
   pullRequests(states:OPEN,first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{
     id number title isDraft createdAt body baseRefName projectItems(first:100){nodes{project{id}}}
-    labels(first:50){nodes{name}}
+    labels(first:20){nodes{name}}
     closes:closingIssuesReferences(first:50){nodes{id number title state closedAt repository{nameWithOwner}
-      labels(first:50){nodes{name}}}}
+      labels(first:20){nodes{name}}}}
     byHand:closingIssuesReferences(first:50,userLinkedOnly:true){nodes{id}}}}}}"""
 
 # GitHub's closing words. One before an issue's reference anywhere in a PR's description links the
