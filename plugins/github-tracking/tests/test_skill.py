@@ -209,6 +209,7 @@ class BoardSkillsTest(unittest.TestCase):
                 "priority",
                 "sub",
                 "tick",
+                "comment",
                 "update",
                 "changes",
                 "milestones",
@@ -398,7 +399,8 @@ class TrackTest(unittest.TestCase):
         self.assertNotIn("`file`, `move`", refusing)
         self.assertNotIn("`sub`, `update`", refusing)
         self.assertIn(
-            "`file`, `update` and `new-milestone` refuse one even with it", refusing
+            "`file`, `comment`, `update` and `new-milestone` refuse one even with it",
+            refusing,
         )
 
     def test_a_command_the_not_mine_rule_names_takes_the_flag_or_is_said_to_take_none(
