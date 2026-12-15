@@ -1849,7 +1849,8 @@ def active_issues(items: list[dict]) -> list[dict]:
 # is still among its projectItems.
 OPEN_ISSUES = """query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
   issues(states:OPEN,first:100,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){
-  pageInfo{hasNextPage endCursor} nodes{id number title projectItems(first:100){nodes{project{id}}}}}}}"""
+  pageInfo{hasNextPage endCursor} nodes{id number title projectItems(first:100){nodes{project{id}}}
+    closedByPullRequestsReferences(first:100){nodes{id state repository{nameWithOwner}}}}}}}"""
 
 
 def issues_off_board(repo: str, board_id: str) -> list[dict]:
@@ -2075,7 +2076,7 @@ SYNC_ITEMS = """query($id:ID!,$after:String){node(id:$id){... on ProjectV2{
   items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
     status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
     content{__typename ... on Issue{number title state repository{nameWithOwner} id
-      closedByPullRequestsReferences(first:100,includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}}
+      closedByPullRequestsReferences(first:100,includeClosedPrs:true){nodes{id number mergedAt state repository{nameWithOwner}}}
       timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}
     ... on PullRequest{number title state repository{nameWithOwner} id}}}}}}}"""
 
@@ -2155,28 +2156,108 @@ def closing_line(body: str, repo: str, where: str, number: int) -> bool:
     )
 
 
+# What sync reads of an open PR in another repo that GitHub links to an issue on the board, and
+# of such an issue, the PRs linked to it in its Development box.
+OTHER_PR = (
+    "... on PullRequest{id number isDraft createdAt body repository{nameWithOwner}}"
+)
+HAND_LINKS = "... on Issue{closedByPullRequestsReferences(first:100,userLinkedOnly:true){nodes{id}}}"
+
+
+def nodes(ids: list[str], fragment: str) -> list[dict | None]:
+    """The nodes with these ids, 50 at a time, each as fragment reads it."""
+    found = []
+    for start in range(0, len(ids), 50):
+        batch = ids[start : start + 50]
+        got = graphql(
+            "query{"
+            + " ".join(
+                f"n{n}:node(id:{json.dumps(id)}){{{fragment}}}"
+                for n, id in enumerate(batch)
+            )
+            + "}"
+        )
+        found += [got.get(f"n{n}") for n in range(len(batch))]
+    return found
+
+
+def prs_elsewhere(repo: str, issues: list[dict]) -> list[dict]:
+    """The open PRs in other repos that GitHub links to these open issues, each as open_prs gives
+    a PR, for mislinked: closes holds the issues among these it closes, and byHand those linked
+    in its Development box. Both come from the issues' side, which lists the PRs linked to each,
+    as a PR lists only the first 50 issues it closes. GitHub links only a PR into its repo's
+    default branch, so these are all the issues such a PR closes."""
+    closes = defaultdict(list)
+    for issue in issues:
+        for pr in filter(
+            None, (issue.get("closedByPullRequestsReferences") or {}).get("nodes", [])
+        ):
+            if (
+                pr.get("state") == "OPEN"
+                and pr["repository"]["nameWithOwner"].casefold() != repo.casefold()
+            ):
+                closes[pr["id"]].append(issue)
+    linked = list({i["id"]: i for each in closes.values() for i in each}.values())
+    by_hand = defaultdict(set)
+    for issue, got in zip(linked, nodes([i["id"] for i in linked], HAND_LINKS)):
+        for pr in filter(
+            None,
+            ((got or {}).get("closedByPullRequestsReferences") or {}).get("nodes", []),
+        ):
+            by_hand[pr["id"]].add(issue["id"])
+    return [
+        pr
+        | {
+            "closes": {
+                "nodes": [
+                    {
+                        "id": i["id"],
+                        "number": i["number"],
+                        "title": i["title"],
+                        "state": "OPEN",
+                        "closedAt": None,
+                        "repository": {
+                            "nameWithOwner": (i.get("repository") or {}).get(
+                                "nameWithOwner"
+                            )
+                            or repo
+                        },
+                    }
+                    for i in closes[pr["id"]]
+                ]
+            },
+            "byHand": {"nodes": [{"id": i} for i in by_hand[pr["id"]]]},
+        }
+        for pr in filter(None, nodes(list(closes), OTHER_PR))
+    ]
+
+
 def mislinked(repo: str, pr: dict) -> dict[str, str]:
     """The issues an open PR closes by mistake, by node id, each with why: one its description
     links in a sentence rather than on a line of its own, such as a status update it quotes, or one
     closed before the PR opened. The board's Pull request linked to issue workflow moves such an
-    issue, and the merge closes it."""
+    issue, and the merge closes it. The PR may be in another repo than the board's, which names
+    issues from its own."""
     by_hand = {i["id"] for i in filter(None, pr["byHand"]["nodes"])}
+    home = (pr.get("repository") or {}).get("nameWithOwner") or repo
     wrong = {}
     for issue in filter(None, pr["closes"]["nodes"]):
         where = issue["repository"]["nameWithOwner"]
-        ref = named(repo, where, issue["number"])
+        # Named as the PR's description would name it.
+        ref = named(home, where, issue["number"])
+        pr_ref = named(repo, home, pr["number"])
         # GitHub gives each time as UTC in one format, so the strings sort as the times do.
         if issue["state"] == "CLOSED" and (issue["closedAt"] or "") < pr["createdAt"]:
             wrong[issue["id"]] = (
-                f"PR #{pr['number']} would close {ref} {issue['title']}, which was closed "
+                f"PR {pr_ref} would close {ref} {issue['title']}, which was closed "
                 f"before the PR opened. Reword the PR's description so no closing word comes "
                 f"before {ref}"
             )
         elif issue["id"] not in by_hand and not closing_line(
-            pr["body"] or "", repo, where, issue["number"]
+            pr["body"] or "", home, where, issue["number"]
         ):
             wrong[issue["id"]] = (
-                f"PR #{pr['number']} would close {ref} {issue['title']}, which its description "
+                f"PR {pr_ref} would close {ref} {issue['title']}, which its description "
                 f"links in a sentence. If the PR finishes it, put Closes {ref} on a line of its "
                 f"own; if not, reword the description so no closing word comes before {ref}"
             )
@@ -2254,6 +2335,22 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
         # for review on its own.
         if not (linked or pr["isDraft"] or placed):
             waits.append(pr)
+
+    # The open PRs in other repos that close an open issue on the board or off it, which open_prs,
+    # reading the board's repo alone, doesn't see.
+    open_issues = [
+        c
+        for c in (((i or {}).get("content") or {}) for i in items)
+        if c.get("__typename") == "Issue" and c.get("state") == "OPEN"
+    ] + off
+    for pr in prs_elsewhere(repo, open_issues):
+        wrong = mislinked(repo, pr)
+        reword += wrong.values()
+        for issue in pr["closes"]["nodes"]:
+            if issue["id"] not in wrong:
+                (drafted if pr["isDraft"] else closing)[issue["id"]].append(
+                    named(repo, pr["repository"]["nameWithOwner"], pr["number"])
+                )
 
     def waiting(label: str, status: str | None, prs: list[str]) -> dict | None:
         """Where an open issue that open PRs close goes: In Review. On a board without it, an

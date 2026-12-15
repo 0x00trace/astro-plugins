@@ -127,6 +127,8 @@ def item(
                         "number": pr[0],
                         "mergedAt": pr[1],
                         "repository": {"nameWithOwner": pr[2] if pr[2:] else "o/r"},
+                        "state": pr[3] if pr[3:] else "MERGED" if pr[1] else "OPEN",
+                        "id": pr_id(pr[0], pr[2] if pr[2:] else "o/r"),
                     }
                     for pr in linked
                 ]
@@ -182,13 +184,20 @@ def ref(number, merged, body, repo="o/r", base="feat/stack", default="main"):
     }
 
 
-def open_issue(number, title="t", boards=("PVT20",)):
-    """One of the repo's open issues, as GitHub gives it with the boards it's on."""
+def open_issue(number, title="t", boards=("PVT20",), linked=()):
+    """One of the repo's open issues, as GitHub gives it with the boards it's on. linked: the
+    open PRs GitHub links to it, each as its number and repo."""
     return {
         "id": f"I{number}",
         "number": number,
         "title": title,
         "projectItems": {"nodes": [{"project": {"id": b}} for b in boards]},
+        "closedByPullRequestsReferences": {
+            "nodes": [
+                {"id": pr_id(n, r), "state": "OPEN", "repository": {"nameWithOwner": r}}
+                for n, r in linked
+            ]
+        },
     }
 
 
@@ -349,6 +358,7 @@ class FakeGh:
         changes=None,
         threads=None,
         fail_on=None,
+        others=(),
     ):
         """priority is the board's Priority field: None for none, its option names for a
         single select, or ("text", name) for a text field with that name."""
@@ -399,6 +409,8 @@ class FakeGh:
         self.blocks = {}
         # prs: pages of the repo's open PRs, from open_pr.
         self.prs = prs or [[]]
+        # others: open PRs in other repos, from open_pr with repo, which sync reads by node id.
+        self.others = {pr["id"]: pr for pr in others}
         # changes: the nodes of each list changes reads, by its heading in board.CHANGES, newest
         # first, given 100 a page.
         self.changes = changes or {}
@@ -884,6 +896,25 @@ class FakeGh:
             self.set_status(vars)
             data = {
                 "updateProjectV2ItemFieldValue": {"projectV2Item": {"id": vars["i"]}}
+            }
+        elif "on PullRequest{id number isDraft createdAt body" in query:
+            data = {
+                alias: self.others.get(id)
+                for alias, id in re.findall(r'(n\d+):node\(id:"([^"]+)"\)', query)
+            }
+        elif "closedByPullRequestsReferences(first:100,userLinkedOnly:true)" in query:
+            # The PRs linked to each issue by hand, from the others that list it in byHand.
+            data = {
+                alias: {
+                    "closedByPullRequestsReferences": {
+                        "nodes": [
+                            {"id": pr["id"]}
+                            for pr in self.others.values()
+                            if id in {i["id"] for i in pr["byHand"]["nodes"]}
+                        ]
+                    }
+                }
+                for alias, id in re.findall(r'(n\d+):node\(id:"([^"]+)"\)', query)
             }
         elif "pullRequests(states:OPEN" in query:
             index = 0 if "after" not in vars else int(vars["after"])
@@ -3371,6 +3402,11 @@ def closes(number, title="t", state="OPEN", closed_at=None, repo="o/r"):
     }
 
 
+def pr_id(number, repo="o/r"):
+    """A PR's node id, as item, open_issue and open_pr give it."""
+    return f"PR{number}" if repo == "o/r" else f"PR-{repo}-{number}"
+
+
 def open_pr(
     number,
     issues=(),
@@ -3381,16 +3417,21 @@ def open_pr(
     title="t",
     base="main",
     boards=(),
+    repo="o/r",
 ):
-    """One of the repo's open PRs. issues: those GitHub says it closes, each as its number in o/r
+    """One of the repo's open PRs, or with repo, another repo's. issues: those GitHub says it closes, each as its number in o/r
     or from closes. body: its description, a Closes line for each by default. by_hand: the numbers
     of those linked in its Development box. base: the branch it merges into, where the repo's
     default is main. boards: the boards it's on, archived there or not."""
     linked = [closes(i) if isinstance(i, int) else i for i in issues]
     if body is None:
-        body = "".join(f"Closes #{i['number']}\n" for i in linked)
+        body = "".join(
+            f"Closes {board.named(repo, i['repository']['nameWithOwner'], i['number'])}\n"
+            for i in linked
+        )
     return {
-        "id": f"PR{number}",
+        "id": pr_id(number, repo),
+        "repository": {"nameWithOwner": repo},
         "number": number,
         "title": title,
         "isDraft": draft,
@@ -3498,6 +3539,161 @@ class Sync(BoardTest):
             ],
         )
         self.assertEqual(self.moved(), [("I7", "R"), ("I8", "R"), ("I13", "R")])
+
+    def test_moves_an_issue_an_open_pr_in_another_repo_closes(self):
+        # sync reads the board repo's open PRs, and GitHub links an issue to those in other repos
+        # that close it (#304). A draft one leaves it where it is, as here, and a closed one
+        # doesn't count.
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item(
+                            "In Progress",
+                            7,
+                            "fixed elsewhere",
+                            linked=[(5, None, "o/other", "OPEN")],
+                        ),
+                        item(
+                            "Todo",
+                            8,
+                            "drafted elsewhere",
+                            linked=[(6, None, "o/other", "OPEN")],
+                        ),
+                        item(
+                            "Todo",
+                            9,
+                            "closed elsewhere",
+                            linked=[(4, None, "o/other", "CLOSED")],
+                        ),
+                    ]
+                ],
+                others=[
+                    open_pr(5, [closes(7)], repo="o/other"),
+                    open_pr(6, [closes(8)], draft=True, repo="o/other"),
+                    open_pr(4, [closes(9)], repo="o/other"),
+                ],
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "#7 is In Review on Printborn",
+                "Left for you to decide:",
+                (
+                    "  #8 drafted elsewhere: PR o/other#6 closes it, but it's a draft, so it "
+                    "stays at Todo. Run sync again once the PR is ready for review"
+                ),
+            ],
+        )
+        self.assertEqual(self.moved(), [("I7", "R")])
+
+    def test_leaves_an_issue_a_pr_in_another_repo_links_by_mistake(self):
+        # As for a PR in the board's repo, it says how to reword the PR, naming the issue as the
+        # PR's description must. Only the issues on this board count.
+        self.use(
+            FakeGh(
+                pages=[
+                    [item("In Progress", 7, "a", linked=[(5, None, "o/other", "OPEN")])]
+                ],
+                others=[
+                    open_pr(
+                        5,
+                        [closes(7, "a"), closes(3, repo="o/other")],
+                        body="This used to fix o/r#7 and o/other#3, but no longer does.\n",
+                        repo="o/other",
+                    )
+                ],
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "Nothing to move.",
+                "PR descriptions to reword:",
+                (
+                    "  PR o/other#5 would close o/r#7 a, which its description links in a "
+                    "sentence. If the PR finishes it, put Closes o/r#7 on a line of its own; if "
+                    "not, reword the description so no closing word comes before o/r#7"
+                ),
+            ],
+        )
+
+    def test_moves_an_issue_past_the_first_fifty_a_pr_in_another_repo_closes(self):
+        # sync reads the first 50 issues a PR closes, but the link from the issue's side.
+        self.use(
+            FakeGh(
+                pages=[[item("Todo", 7, "a", linked=[(5, None, "o/other", "OPEN")])]],
+                others=[
+                    open_pr(
+                        5,
+                        [closes(n, repo="o/other") for n in range(100, 150)],
+                        body="".join(f"Closes #{n}\n" for n in range(100, 150))
+                        + "Closes o/r#7\n",
+                        repo="o/other",
+                    )
+                ],
+            )
+        )
+        self.assertEqual(board.sync("o/r", None), ["#7 is In Review on Printborn"])
+
+    def test_names_an_issue_past_the_first_fifty_a_pr_in_another_repo_links_by_mistake(
+        self,
+    ):
+        self.use(
+            FakeGh(
+                pages=[[item("Todo", 7, "a", linked=[(5, None, "o/other", "OPEN")])]],
+                others=[
+                    open_pr(
+                        5,
+                        [closes(n, repo="o/other") for n in range(100, 150)],
+                        body="".join(f"Closes #{n}\n" for n in range(100, 150))
+                        + "This fixes o/r#7 too.\n",
+                        repo="o/other",
+                    )
+                ],
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "Nothing to move.",
+                "PR descriptions to reword:",
+                (
+                    "  PR o/other#5 would close o/r#7 a, which its description links in a "
+                    "sentence. If the PR finishes it, put Closes o/r#7 on a line of its own; if "
+                    "not, reword the description so no closing word comes before o/r#7"
+                ),
+            ],
+        )
+
+    def test_moves_an_issue_a_pr_in_another_repo_links_by_hand(self):
+        # Linked in the PR's Development box, with no Closing line, it's linked on purpose.
+        self.use(
+            FakeGh(
+                pages=[[item("Todo", 7, "a", linked=[(5, None, "o/other", "OPEN")])]],
+                others=[
+                    open_pr(
+                        5,
+                        [closes(7)],
+                        body="Work on it.\n",
+                        by_hand=(7,),
+                        repo="o/other",
+                    )
+                ],
+            )
+        )
+        self.assertEqual(board.sync("o/r", None), ["#7 is In Review on Printborn"])
+
+    def test_puts_an_issue_a_pr_in_another_repo_closes_on_the_board_at_in_review(self):
+        # So a second run moves nothing.
+        self.use(
+            FakeGh(
+                issues=[[open_issue(9, "loose", boards=(), linked=[(3, "o/other")])]],
+                others=[open_pr(3, [closes(9)], repo="o/other")],
+            )
+        )
+        self.assertEqual(board.sync("o/r", None), ["#9 is In Review on Printborn"])
 
     def test_names_an_issue_a_draft_pr_closes_which_stays_where_it_is(self):
         # A draft isn't waiting for review, so sync says why the issue didn't move.
