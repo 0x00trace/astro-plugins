@@ -28,6 +28,22 @@ LEAKY_PR_VIEWS = [
     "gh pr view --json number --web",
 ]
 
+# A git command that writes a file with --output, or deletes, moves or makes a branch. Claude Code
+# runs git's plain reads without a prompt and asks before these, unless a skill's broad rule, such
+# as Bash(git log *), approves them in the skill's own turn (#264, #312).
+WRITING_GIT = [
+    "git log -1 --output=/tmp/x",
+    "git log --output=/tmp/x -1",
+    "git diff --output=/tmp/x HEAD~1",
+    "git show --output=/tmp/x HEAD",
+    "git branch -D main",
+    "git branch -d main",
+    "git branch -f main HEAD~1",
+    "git branch -M main",
+    "git branch -c main",
+    "git branch new",
+]
+
 
 def claude_code_approves(allowed, command):
     """Whether a Bash rule in allowed-tools approves command, as Claude Code matches one:
@@ -86,6 +102,8 @@ class SkillTest(unittest.TestCase):
 
     def test_every_git_and_gh_command_it_runs_is_pre_approved(self):
         # An unapproved command stops the skill for a permission prompt, or fails under -p.
+        # Claude Code runs git log, diff, show and branch --show-current without a prompt, and asks
+        # before one that writes a file or changes a branch, so no rule approves them (#264, #312).
         runs = set(re.findall(r"`(git [a-z-]+)", self.body)) | set(
             re.findall(r"^(git [a-z-]+)", self.body, re.MULTILINE)
         )
@@ -106,7 +124,7 @@ class SkillTest(unittest.TestCase):
                 "git merge-base",
             },
         )
-        for command in runs - forbidden:
+        for command in runs - forbidden - {"git branch"}:
             self.assertIn(f"Bash({command} *)", self.allowed)
         # A gh command is approved only as the skill runs it, whole, so a flag added to it, such
         # as --jq, --web or -R, asks first (#263).
@@ -115,10 +133,19 @@ class SkillTest(unittest.TestCase):
         )
         self.assertIn("Bash(gh pr view --json number)", self.allowed)
         self.assertNotIn("Bash(gh pr view *)", self.allowed)
+        for command in ("git log", "git diff", "git show", "git branch"):
+            self.assertNotIn(f"Bash({command} *)", self.allowed)
 
     def test_commands_that_lose_uncommitted_work_are_never_pre_approved(self):
         for command in ("checkout", "restore", "reset", "stash", "clean"):
             self.assertNotIn(f"git {command}", self.allowed)
+
+    def test_no_rule_approves_a_git_command_that_writes_a_file_or_changes_a_branch(
+        self,
+    ):
+        for command in WRITING_GIT:
+            with self.subTest(command=command):
+                self.assertFalse(claude_code_approves(self.allowed, command))
 
     def test_the_map_script_is_pre_approved_with_and_without_paths(self):
         run = "python3 ${CLAUDE_SKILL_DIR}/scripts/inventory.py"

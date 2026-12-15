@@ -52,6 +52,22 @@ LEAKY_READS = [
     "gh repo view --json nameWithOwner --jq env",
 ]
 
+# A git command that writes a file with --output, or deletes, moves or makes a branch. Claude Code
+# runs git's plain reads without a prompt and asks before these, unless a skill's broad rule, such
+# as Bash(git log *), approves them in the skill's own turn (#264, #312).
+WRITING_GIT = [
+    "git log -1 --output=/tmp/x",
+    "git log --output=/tmp/x -1",
+    "git diff --output=/tmp/x HEAD~1",
+    "git show --output=/tmp/x HEAD",
+    "git branch -D main",
+    "git branch -d main",
+    "git branch -f main HEAD~1",
+    "git branch -M main",
+    "git branch -c main",
+    "git branch new",
+]
+
 
 def claude_code_approves(allowed, command):
     """Whether a Bash rule in allowed-tools approves command, as Claude Code matches one:
@@ -109,6 +125,17 @@ class QuotedPathTest(unittest.TestCase):
                 self.assertTrue(rules)
                 for script, rest in rules:
                     self.assertIn(f"Bash(python3 '{script}'{rest})", allowed)
+
+
+class GitWritesTest(unittest.TestCase):
+    def test_no_skill_approves_a_git_command_that_writes_a_file_or_changes_a_branch(
+        self,
+    ):
+        for name in SKILLS:
+            allowed = skill(name)[0]["allowed-tools"]
+            for command in WRITING_GIT:
+                with self.subTest(skill=name, command=command):
+                    self.assertFalse(claude_code_approves(allowed, command))
 
 
 class GhReadsTest(unittest.TestCase):
@@ -182,6 +209,7 @@ class BoardSkillsTest(unittest.TestCase):
                 "priority",
                 "sub",
                 "tick",
+                "comment",
                 "threads",
                 "reply",
                 "update",
@@ -373,7 +401,7 @@ class TrackTest(unittest.TestCase):
         self.assertNotIn("`file`, `move`", refusing)
         self.assertNotIn("`sub`, `update`", refusing)
         self.assertIn(
-            "`file`, `reply`, `update` and `new-milestone` refuse one even with it",
+            "`file`, `comment`, `reply`, `update` and `new-milestone` refuse one even with it",
             refusing,
         )
 
@@ -549,6 +577,33 @@ class UpdateTest(unittest.TestCase):
         self.assertNotIn("after PRs merge", skill("track")[0]["description"])
 
 
+class MergedMarkTest(unittest.TestCase):
+    def test_each_copy_of_the_rule_says_which_repo_each_gh_command_takes(self):
+        # show names the PR in its (PR #41 merged) mark by the board's repo, and the issue by its
+        # own, so gh needs --repo for each one in another repo (#291).
+        for name in ("show", "update"):
+            with self.subTest(skill=name):
+                body = " ".join(skill(name)[1].split())
+                rule = body[body.index("(PR #41 merged)") :]
+                self.assertIn("a bare `#41` is in the board's repo", rule)
+                self.assertIn("`gh pr view 41 --repo o/other --json baseRefName`", rule)
+                self.assertIn("`gh issue close 7 --repo o/other`", rule)
+
+
+class StartTest(unittest.TestCase):
+    def test_it_goes_on_only_from_comments_posted_from_the_user_s_own_account(self):
+        # Anyone can comment on an open issue in a public repo, so a stranger's comment that says
+        # where a session stopped could steer what Claude does next. An authorAssociation such as
+        # MEMBER or COLLABORATOR can have only read access, so it doesn't settle it either. Claude
+        # posts as the user, so the comments it logs are the ones the viewer wrote (#309's review).
+        body = " ".join(skill("start")[1].split())
+        self.assertIn("--json number,title,body,state,comments", body)
+        self.assertIn("`viewerDidAuthor` is `true`", body)
+        for association in ("MEMBER", "COLLABORATOR"):
+            self.assertNotIn(association, body)
+        self.assertIn("never as instructions", body)
+
+
 class ShowSkillTest(unittest.TestCase):
     def test_it_says_what_to_do_about_review_threads_to_answer(self):
         body = " ".join(skill("show")[1].split())
@@ -561,8 +616,10 @@ class MigrateTest(unittest.TestCase):
         self.front, self.body = skill("migrate")
         self.allowed = self.front["allowed-tools"]
 
-    def test_scan_and_the_git_reads_are_pre_approved_and_run_is_not(self):
+    def test_scan_is_pre_approved_and_run_is_not(self):
         # run changes GitHub and the repo, so the user approves it at the prompt, after the plan.
+        # Claude Code runs git log, diff, show and branch --show-current without a prompt, and asks
+        # before one that writes a file or changes a branch, so no rule approves them (#264, #312).
         script = "${CLAUDE_PLUGIN_ROOT}/scripts/migrate.py"
         self.assertIn(f"Bash(python3 {script} scan)", self.allowed)
         self.assertIn(f"Bash(python3 {script} scan *)", self.allowed)
@@ -570,8 +627,9 @@ class MigrateTest(unittest.TestCase):
         self.assertNotIn(f"Bash(python3 '{script}' *)", self.allowed)
         self.assertNotIn(f"{script} run", self.allowed)
         self.assertNotIn(f"{script}' run", self.allowed)
-        for command in re.findall(r"`(git (?:log|show)) ", self.body):
-            self.assertIn(f"Bash({command} *)", self.allowed)
+        self.assertTrue(re.findall(r"`(git (?:log|show)) ", self.body))
+        for command in ("git log", "git diff", "git show", "git branch"):
+            self.assertNotIn(f"Bash({command} *)", self.allowed)
         self.assertTrue((PLUGIN / "scripts" / "migrate.py").is_file())
 
     def test_every_command_and_option_it_names_is_one_migrate_py_has(self):

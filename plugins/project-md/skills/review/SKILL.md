@@ -2,7 +2,7 @@
 name: review
 description: Review the repo's PROJECT.md, a committed file that describes the project's purpose, goals, non-goals and constraints. Compares the file with the changes made since it was last committed, and asks the user about work outside the goals, lines that are out of date, and open questions. If the argument names a section, reviews only that section. If the argument describes an idea, checks whether the idea fits the project's scope. Use when the user asks to review, refine or update PROJECT.md or the project's scope or goals, or asks whether an idea fits the project. If the repo has no PROJECT.md yet, use /project-md:init instead.
 argument-hint: "[a section to review, or an idea to check against the scope]"
-allowed-tools: Bash(git rev-parse *), Bash(git status *), Bash(git log *), Bash(git diff *)
+allowed-tools: Bash(git rev-parse *), Bash(git status *)
 ---
 
 # Review PROJECT.md
