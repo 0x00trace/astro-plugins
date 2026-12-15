@@ -14,6 +14,33 @@ HUNTER = PLUGIN / "agents" / "hunter.md"
 sys.path.insert(0, str(SKILL.parent / "scripts"))
 import inventory
 
+# A gh pr view that sends what it names to another host, opens a browser at a URL that holds it,
+# or runs jq or a template, which read the environment, such as GH_TOKEN (#263).
+LEAKY_PR_VIEWS = [
+    "gh pr view 1 --json title --jq env",
+    "gh pr view 1 --json title --jq '$ENV.GH_TOKEN'",
+    "gh pr view 1 --json title --template '{{.title}}'",
+    "gh pr view 1 --web",
+    "gh pr view 1 -w",
+    "gh pr view -R example.invalid/o/r 1",
+    "gh pr view https://example.invalid/o/r/pull/1",
+    "gh pr view --json number --jq env",
+    "gh pr view --json number --web",
+]
+
+
+def claude_code_approves(allowed, command):
+    """Whether a Bash rule in allowed-tools approves command, as Claude Code matches one:
+    Bash(PREFIX *) approves PREFIX alone or followed by a space and anything, and Bash(COMMAND)
+    approves only that command."""
+    for rule in re.findall(r"Bash\(([^)]*)\)", allowed):
+        if rule.endswith(" *"):
+            if command == rule[:-2] or command.startswith(rule[:-1]):
+                return True
+        elif command == rule:
+            return True
+    return False
+
 
 def split(path):
     _, front, body = path.read_text().split("---\n", 2)
@@ -62,7 +89,6 @@ class SkillTest(unittest.TestCase):
         runs = set(re.findall(r"`(git [a-z-]+)", self.body)) | set(
             re.findall(r"^(git [a-z-]+)", self.body, re.MULTILINE)
         )
-        runs |= set(re.findall(r"`(gh [a-z]+ [a-z]+)", self.body))
         forbidden = {
             "git checkout",
             "git restore",
@@ -78,11 +104,17 @@ class SkillTest(unittest.TestCase):
                 "git branch",
                 "git ls-files",
                 "git merge-base",
-                "gh pr view",
             },
         )
         for command in runs - forbidden:
             self.assertIn(f"Bash({command} *)", self.allowed)
+        # A gh command is approved only as the skill runs it, whole, so a flag added to it, such
+        # as --jq, --web or -R, asks first (#263).
+        self.assertEqual(
+            set(re.findall(r"`(gh [^`]*)`", self.body)), {"gh pr view --json number"}
+        )
+        self.assertIn("Bash(gh pr view --json number)", self.allowed)
+        self.assertNotIn("Bash(gh pr view *)", self.allowed)
 
     def test_commands_that_lose_uncommitted_work_are_never_pre_approved(self):
         for command in ("checkout", "restore", "reset", "stash", "clean"):
@@ -94,6 +126,29 @@ class SkillTest(unittest.TestCase):
         self.assertIn(f"Bash({run})", self.allowed)
         self.assertIn(f"Bash({run} *)", self.allowed)
         self.assertTrue((SKILL.parent / "scripts" / "inventory.py").is_file())
+
+    def test_no_gh_pr_view_that_leaves_github_com_or_reads_the_environment_is_approved(
+        self,
+    ):
+        # The skill's allowed-tools approve a command that matches them in the turn it was invoked
+        # in, whatever its arguments. Claude loads the skill on its own after a change, so text it
+        # read, such as a PR body, could steer it to one of these in that turn (#263).
+        for command in LEAKY_PR_VIEWS:
+            with self.subTest(command=command):
+                self.assertFalse(claude_code_approves(self.allowed, command))
+
+    def test_claude_code_approves_as_the_rules_say(self):
+        allowed = "Bash(git log *), Bash(gh pr view --json number)"
+        for command, approved in (
+            ("git log", True),
+            ("git log --oneline", True),
+            ("git logx", False),
+            ("gh pr view --json number", True),
+            ("gh pr view --json number --web", False),
+            ("gh pr view 1 --json number", False),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(claude_code_approves(allowed, command), approved)
 
     def test_the_hunter_it_sends_is_the_plugins_own_agent(self):
         manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
