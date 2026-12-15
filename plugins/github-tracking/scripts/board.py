@@ -1628,7 +1628,7 @@ SYNC_ITEMS = """query($id:ID!,$after:String){node(id:$id){... on ProjectV2{
   items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
     status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}
     content{__typename ... on Issue{number title state repository{nameWithOwner} id
-      closedByPullRequestsReferences(first:100,includeClosedPrs:true){nodes{number mergedAt repository{nameWithOwner}}}
+      closedByPullRequestsReferences(first:100,includeClosedPrs:true){nodes{number mergedAt state isDraft repository{nameWithOwner}}}
       timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}
     ... on PullRequest{number title state repository{nameWithOwner} id}}}}}}}"""
 
@@ -1807,6 +1807,21 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
         # for review on its own.
         if not (linked or pr["isDraft"] or placed):
             waits.append(pr)
+
+    # The open PRs in other repos that close an issue on the board, which GitHub links to it and
+    # open_prs, reading the board's repo alone, doesn't see.
+    for item in items:
+        c = (item or {}).get("content") or {}
+        if c.get("__typename") != "Issue" or c.get("state") != "OPEN":
+            continue
+        for pr in filter(
+            None, (c.get("closedByPullRequestsReferences") or {}).get("nodes", [])
+        ):
+            where = pr["repository"]["nameWithOwner"]
+            if where.casefold() != repo.casefold() and pr.get("state") == "OPEN":
+                (drafted if pr.get("isDraft") else closing)[c["id"]].append(
+                    named(repo, where, pr["number"])
+                )
 
     def waiting(label: str, status: str | None, prs: list[str]) -> dict | None:
         """Where an open issue that open PRs close goes: In Review. On a board without it, an

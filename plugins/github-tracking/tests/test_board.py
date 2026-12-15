@@ -118,6 +118,8 @@ def item(
                         "number": pr[0],
                         "mergedAt": pr[1],
                         "repository": {"nameWithOwner": pr[2] if pr[2:] else "o/r"},
+                        "state": pr[3] if pr[3:] else "MERGED" if pr[1] else "OPEN",
+                        "isDraft": pr[4] if pr[4:] else False,
                     }
                     for pr in linked
                 ]
@@ -2854,6 +2856,49 @@ class Sync(BoardTest):
             ],
         )
         self.assertEqual(self.moved(), [("I7", "R"), ("I8", "R"), ("I13", "R")])
+
+    def test_moves_an_issue_an_open_pr_in_another_repo_closes(self):
+        # sync reads the board repo's open PRs, and GitHub links an issue to those in other repos
+        # that close it (#304). A draft one leaves it where it is, as here, and a closed one
+        # doesn't count.
+        self.use(
+            FakeGh(
+                pages=[
+                    [
+                        item(
+                            "In Progress",
+                            7,
+                            "fixed elsewhere",
+                            linked=[(5, None, "o/other", "OPEN", False)],
+                        ),
+                        item(
+                            "Todo",
+                            8,
+                            "drafted elsewhere",
+                            linked=[(6, None, "o/other", "OPEN", True)],
+                        ),
+                        item(
+                            "Todo",
+                            9,
+                            "closed elsewhere",
+                            linked=[(4, None, "o/other", "CLOSED", False)],
+                        ),
+                    ]
+                ]
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [
+                "#7 is In Review on Printborn",
+                "Left for you to decide:",
+                (
+                    "  #8 drafted elsewhere: PR o/other#6 closes it, but it's a draft, so it "
+                    "stays at Todo. Run sync again once the PR is ready for review"
+                ),
+            ],
+        )
+        self.assertEqual(self.moved(), [("I7", "R")])
 
     def test_names_an_issue_a_draft_pr_closes_which_stays_where_it_is(self):
         # A draft isn't waiting for review, so sync says why the issue didn't move.
