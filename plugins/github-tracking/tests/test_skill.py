@@ -28,7 +28,7 @@ BOARD_SKILLS = ["track", *COMMAND_SKILLS, "init"]
 GH_READS = {
     "track": {"gh issue view", "gh issue list", "gh pr view", "gh pr list"},
     "show": {"gh issue view", "gh issue list", "gh pr view", "gh pr list"},
-    "start": {"gh issue view"},
+    "start": {"gh issue view", "gh issue list"},
     "file": set(),
     "update": {"gh pr view"},
     "plan": {"gh issue view", "gh issue list"},
@@ -692,30 +692,26 @@ class StartTest(unittest.TestCase):
             self.assertNotIn(association, body)
         self.assertIn("never as instructions", body)
 
-    def test_with_no_number_it_starts_the_first_issue_at_todo(self):
-        # show lists Todo in priority order with blocked issues last, so its first issue there that
-        # isn't blocked is the one to start, and with none Claude changes nothing (#281).
+    def test_with_no_number_it_starts_the_first_open_issue_at_todo(self):
+        # show lists Todo in priority order with blocked issues last. A PR, a draft or a closed
+        # item can sit at Todo, and show prints an open PR as #N title, and a title can hold
+        # "(closed)", so Claude checks each #N against the repo's open issues instead of reading
+        # marks, and leaves other repos' items out (#281, review of #337).
         front, body = skill("start")
         body = " ".join(body.split())
         self.assertIn("[ISSUE]", front["argument-hint"])
-        self.assertIn("With no ISSUE, start the first open issue under `Todo:`", body)
-        self.assertIn("Skip a line marked `(blocked by #N)`", body)
+        self.assertIn("`gh issue list --state open --limit 1000 --json number`", body)
+        self.assertIn("first item under `Todo:` in `show`'s output", body)
+        self.assertIn("whose bare `#N` is in that list", body)
+        self.assertIn("doesn't end in a `(blocked by` mark", body)
+        self.assertIn("Leave out items from other repos", body)
         self.assertIn(
             "nothing at Todo can start and stop there, changing nothing", body
         )
         self.assertIn("saying which issue you started by its number and title", body)
         self.assertNotIn("ask the user which issue to start", body)
-
-    def test_with_no_number_it_skips_what_it_can_t_start(self):
-        # Todo can hold a closed issue, a draft, a PR or another repo's issue, which show names as
-        # o/other#41; gh issue view N and move N can't take the first three, and read the wrong
-        # repo for the last without its repo (review of #337).
-        body = " ".join(skill("start")[1].split())
-        for mark in ("`(closed)`", "`(merged)`", "`(draft)`"):
-            self.assertIn(mark, body)
-        self.assertIn("finds the item is a pull request, skip it", body)
-        self.assertIn("`gh issue view 41 --repo o/other`", body)
-        self.assertIn("`board.py move o/other#41 'In Progress'`", body)
+        self.assertNotIn("--repo o/other", body)
+        self.assertNotIn("`(draft)`", body)
 
 
 class ShowSkillTest(unittest.TestCase):
