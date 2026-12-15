@@ -1847,24 +1847,22 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
         for c in (((i or {}).get("content") or {}) for i in items)
         if c.get("__typename") == "Issue" and c.get("state") == "OPEN"
     ] + off
-    others = [
-        pr["id"]
-        for issue in open_issues
+    # The issues each closes, from the issues' side, as a PR's own list stops at 50.
+    others = defaultdict(list)
+    for issue in open_issues:
         for pr in filter(
             None, (issue.get("closedByPullRequestsReferences") or {}).get("nodes", [])
-        )
-        if pr.get("state") == "OPEN"
-        and pr["repository"]["nameWithOwner"].casefold() != repo.casefold()
-    ]
-    for pr in prs_by_id(list(dict.fromkeys(others))):
+        ):
+            if (
+                pr.get("state") == "OPEN"
+                and pr["repository"]["nameWithOwner"].casefold() != repo.casefold()
+            ):
+                others[pr["id"]].append(issue["id"])
+    for pr in prs_by_id(list(others)):
         # What it links by mistake on this board alone: the rest is its own repo's business.
         wrong = {k: v for k, v in mislinked(repo, pr).items() if k in on_board}
         reword += wrong.values()
-        for id in dict.fromkeys(
-            i["id"]
-            for i in filter(None, pr["closes"]["nodes"])
-            if i["id"] in on_board and i["id"] not in wrong
-        ):
+        for id in dict.fromkeys(i for i in others[pr["id"]] if i not in wrong):
             (drafted if pr["isDraft"] else closing)[id].append(
                 named(repo, pr["repository"]["nameWithOwner"], pr["number"])
             )

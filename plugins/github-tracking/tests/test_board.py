@@ -2961,6 +2961,24 @@ class Sync(BoardTest):
             ],
         )
 
+    def test_moves_an_issue_past_the_first_fifty_a_pr_in_another_repo_closes(self):
+        # sync reads the first 50 issues a PR closes, but the link from the issue's side.
+        self.use(
+            FakeGh(
+                pages=[[item("Todo", 7, "a", linked=[(5, None, "o/other", "OPEN")])]],
+                others=[
+                    open_pr(
+                        5,
+                        [closes(n, repo="o/other") for n in range(100, 150)],
+                        body="".join(f"Closes #{n}\n" for n in range(100, 150))
+                        + "Closes o/r#7\n",
+                        repo="o/other",
+                    )
+                ],
+            )
+        )
+        self.assertEqual(board.sync("o/r", None), ["#7 is In Review on Printborn"])
+
     def test_puts_an_issue_a_pr_in_another_repo_closes_on_the_board_at_in_review(self):
         # So a second run moves nothing.
         self.use(
