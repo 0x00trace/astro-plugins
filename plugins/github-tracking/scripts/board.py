@@ -1406,87 +1406,43 @@ def shown_bodies(ids: list[str]) -> dict[str, str]:
     return bodies
 
 
-# What reply adds to a reply that leaves its thread open for the user's answer, so threads and show
-# count the thread as answered until the user replies. GitHub doesn't show an HTML comment.
-WAITING = "<!-- board.py: waiting on the user -->"
-
 # The review threads of a PR, or of the PRs that close an issue, and whether each is resolved.
 THREADS_OPEN = (
-    "... on PullRequest{state reviewThreads(first:100){nodes{id isResolved}}} "
+    "... on PullRequest{state reviewThreads(first:100){nodes{isResolved}}} "
     "... on Issue{closedByPullRequestsReferences(first:20){nodes{state "
-    "reviewThreads(first:100){nodes{id isResolved}}}}}"
+    "reviewThreads(first:100){nodes{isResolved}}}}}"
 )
-# A review thread's first and last comments, as to_answer reads them.
-THREAD_ENDS = (
-    "... on PullRequestReviewThread{first:comments(first:1){nodes{viewerDidAuthor}} "
-    "last:comments(last:1){nodes{body}}}"
-)
-
-
-def to_answer(thread: dict, first: dict | None, last: dict | None) -> bool:
-    """Whether a review thread is left for Claude to answer: not resolved, started from the user's
-    own account, and not waiting on the user's answer to a reply that kept it open. A thread
-    someone else started is theirs, and the skill acts only on the user's comments."""
-    return (
-        not thread["isResolved"]
-        and bool((first or {}).get("viewerDidAuthor"))
-        and WAITING not in ((last or {}).get("body") or "")
-    )
-
-
-def nodes_by_id(ids: list[str], fragment: str) -> dict[str, dict]:
-    """Each node in ids with the fields fragment asks for, by its id, asked for 50 at a time."""
-    found = {}
-    for start in range(0, len(ids), 50):
-        batch = ids[start : start + 50]
-        query = " ".join(
-            f"i{n}:node(id:{json.dumps(id)}){{{fragment}}}"
-            for n, id in enumerate(batch)
-        )
-        got = graphql("query{" + query + "}")
-        found.update((id, got.get(f"i{n}") or {}) for n, id in enumerate(batch))
-    return found
 
 
 def threads_left(ids: list[str]) -> dict[str, int]:
-    """How many review threads are left to answer, as to_answer says, on each open PR, or on the
-    open PRs that close each issue, by node id. show asks for those of the items at In Review
-    alone, as for their bodies. It reads the comments of only the threads not resolved, in a
-    second query: asked for under every thread at once, they'd cost GitHub's rate limit a hundred
-    times as much."""
-    unresolved = {}
-    for id, node in nodes_by_id(ids, THREADS_OPEN).items():
-        prs = (node.get("closedByPullRequestsReferences") or {}).get("nodes")
-        prs = [node] if prs is None else prs
-        unresolved[id] = [
-            t["id"]
-            for pr in filter(None, prs)
-            if pr.get("state") == "OPEN"
-            for t in (pr.get("reviewThreads") or {}).get("nodes", [])
-            if not t["isResolved"]
-        ]
-    ends = nodes_by_id(
-        sorted({t for ts in unresolved.values() for t in ts}), THREAD_ENDS
-    )
-
-    def first(connection: dict | None) -> dict | None:
-        return next(iter((connection or {}).get("nodes") or []), None)
-
-    return {
-        id: sum(
-            to_answer(
-                {"isResolved": False},
-                first(ends[t].get("first")),
-                first(ends[t].get("last")),
-            )
-            for t in ts
+    """How many review threads aren't resolved on each open PR, or on the open PRs that close each
+    issue, by node id. As Claude replies from the user's account, only a thread's resolved state
+    tells one answered from one left to answer. show asks for those of the items at In Review
+    alone, as for their bodies, and no thread's comments, which would cost GitHub's rate limit a
+    hundred times as much."""
+    left = {}
+    for start in range(0, len(ids), 50):
+        batch = ids[start : start + 50]
+        query = " ".join(
+            f"i{n}:node(id:{json.dumps(id)}){{{THREADS_OPEN}}}"
+            for n, id in enumerate(batch)
         )
-        for id, ts in unresolved.items()
-    }
+        found = graphql("query{" + query + "}")
+        for n, id in enumerate(batch):
+            node = found.get(f"i{n}") or {}
+            prs = (node.get("closedByPullRequestsReferences") or {}).get("nodes")
+            prs = [node] if prs is None else prs
+            left[id] = sum(
+                not t["isResolved"]
+                for pr in filter(None, prs)
+                if pr.get("state") == "OPEN"
+                for t in (pr.get("reviewThreads") or {}).get("nodes", [])
+            )
+    return left
 
 
 def threads_said(count: int) -> str:
-    return f"{count} review thread{'s' if count != 1 else ''} to answer"
+    return f"{count} unresolved review thread{'s' if count != 1 else ''}"
 
 
 def one_line(text: str) -> str:
@@ -1499,6 +1455,10 @@ def one_line(text: str) -> str:
     )
 
 
+def author(comment: dict) -> str:
+    return "@" + ((comment.get("author") or {}).get("login") or "ghost")
+
+
 THREADS = """query($owner:String!,$name:String!,$number:Int!,$after:String){
   repository(owner:$owner,name:$name){pullRequest(number:$number){
   reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
@@ -1507,9 +1467,8 @@ THREADS = """query($owner:String!,$name:String!,$number:Int!,$after:String){
 
 
 def threads(repo: str, ref: str) -> str:
-    """A PR's review threads not resolved yet: first how many are left to answer, as to_answer
-    says, then each with its file and line, its id for reply, and its comments, each by you, when
-    the viewer wrote it, or by its author's login."""
+    """A PR's review threads not resolved yet, each with its file and line, its id for reply, and
+    its comments, each by you, when the viewer wrote it, or by its author's login."""
     owner, name, number = parse(repo, ref)
     shown = named(repo, f"{owner}/{name}", number)
     found, after = [], None
@@ -1529,35 +1488,20 @@ def threads(repo: str, ref: str) -> str:
         after = pr["reviewThreads"]["pageInfo"]["endCursor"]
     left = [t for t in found if not t["isResolved"]]
     if not left:
-        return f"{shown} has no review threads to answer."
-    comments = [t["comments"]["nodes"] for t in left]
-    answer = [
-        to_answer(t, c[0] if c else None, c[-1] if c else None)
-        for t, c in zip(left, comments)
-    ]
-    count = sum(answer)
-    head = threads_said(count) if count else "no review threads to answer"
-    if count < len(left):
-        head += f", of {len(left)} unresolved"
-    lines = [f"{shown} has {head}:"]
-    for n, (t, said) in enumerate(zip(left, comments), 1):
+        return f"{shown} has no unresolved review threads."
+    lines = [f"{shown} has {threads_said(len(left))}:"]
+    for n, t in enumerate(left, 1):
+        said = t["comments"]["nodes"]
         where = one_line(t["path"]) + (f":{t['line']}" if t["line"] else "")
-        marks = [" (outdated)"] if t["isOutdated"] else []
+        marks = " (outdated)" if t["isOutdated"] else ""
         if said and not said[0]["viewerDidAuthor"]:
-            marks.append(
-                f" (started by @{(said[0].get('author') or {}).get('login') or 'ghost'})"
-            )
-        elif said and WAITING in (said[-1]["body"] or ""):
-            marks.append(" (waiting on you)")
-        lines.append(f"{n}. {where}, thread {t['id']}" + "".join(marks))
+            marks += f" (started by {author(said[0])})"
+        lines.append(f"{n}. {where}, thread {t['id']}{marks}")
         for c in said:
-            who = (
-                "you"
-                if c["viewerDidAuthor"]
-                else "@" + ((c.get("author") or {}).get("login") or "ghost")
+            text = (c["body"] or "").splitlines() or [""]
+            lines.append(
+                f"   {'you' if c['viewerDidAuthor'] else author(c)}: {text[0]}"
             )
-            text = (c["body"] or "").replace(WAITING, "").rstrip().splitlines() or [""]
-            lines.append(f"   {who}: {text[0]}")
             lines += [f"     {line}" for line in text[1:]]
     return "\n".join(lines)
 
@@ -1579,19 +1523,16 @@ def thread_of(id: str) -> dict:
     return found
 
 
-def reply(
-    repo: str, id: str, found: dict, body: str, keep_open: bool, said: list[str]
-) -> str:
-    """Reply on a PR's review thread, found by thread_of, and resolve it unless keep_open, which
-    marks the reply as waiting on the user instead. A thread someone else started is refused."""
+def reply(repo: str, id: str, found: dict, body: str, said: list[str]) -> str:
+    """Reply on a PR's review thread, found by thread_of, and resolve it. A thread someone else
+    started is refused: it's theirs to answer and resolve."""
     if not body.strip():
         raise Fail("the reply's body is empty")
     first = next(iter((found.get("first") or {}).get("nodes") or []), None) or {}
     if not first.get("viewerDidAuthor"):
-        who = (first.get("author") or {}).get("login") or "someone else"
         raise Fail(
-            f"{id} was started by @{who}, not your account, so board.py doesn't reply there: "
-            "it's theirs to answer and resolve"
+            f"{id} was started by {author(first)}, not your account, so board.py doesn't reply "
+            "there: it's theirs to answer and resolve"
         )
     where = found["pullRequest"]["repository"]["nameWithOwner"]
     number = found["pullRequest"]["number"]
@@ -1601,7 +1542,7 @@ def reply(
             pullRequestReviewThreadId:$t,body:$b}){comment{url}}}""",
             once=True,
             t=id,
-            b=f"{body.rstrip()}\n\n{WAITING}" if keep_open else body,
+            b=body,
         )
     except Unsure as unsure:
         raise Fail(
@@ -1613,22 +1554,20 @@ def reply(
         f"Replied on {named(repo, where, number)}'s thread at {spot}: "
         + made["addPullRequestReviewThreadReply"]["comment"]["url"]
     )
-    if keep_open:
-        said.append("Left the thread open")
-    elif found["isResolved"]:
+    if found["isResolved"]:
         said.append("The thread was resolved already")
-    else:
-        try:
-            graphql(
-                "mutation($t:ID!){resolveReviewThread(input:{threadId:$t}){thread{isResolved}}}",
-                t=id,
-            )
-        except Fail as failed:
-            raise Fail(
-                f"the reply is posted, so don't reply again, but resolving the thread failed: "
-                f"{failed}. Resolve it on the PR's page"
-            ) from None
-        said.append("Resolved the thread")
+        return "\n".join(said)
+    try:
+        graphql(
+            "mutation($t:ID!){resolveReviewThread(input:{threadId:$t}){thread{isResolved}}}",
+            t=id,
+        )
+    except Fail as failed:
+        raise Fail(
+            f"the reply is posted, so don't reply again, but resolving the thread failed: "
+            f"{failed}. Resolve it on the PR's page"
+        ) from None
+    said.append("Resolved the thread")
     return "\n".join(said)
 
 
@@ -2995,11 +2934,6 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="its body, as Markdown text, as for file",
     )
-    rp.add_argument(
-        "--keep-open",
-        action="store_true",
-        help="leave the thread unresolved, when it waits on the user's answer",
-    )
     t = commands.add_parser(
         "tick",
         parents=[options, writes],
@@ -3187,7 +3121,7 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "threads":
                 out = threads(repo, args.pr)
             elif args.command == "reply":
-                out = reply(repo, args.thread, found, args.body, args.keep_open, said)
+                out = reply(repo, args.thread, found, args.body, said)
             elif args.command == "milestones":
                 out = milestones(repo, theirs)
             elif args.command == "milestone":

@@ -552,7 +552,7 @@ class UpdateTest(unittest.TestCase):
 class ShowSkillTest(unittest.TestCase):
     def test_it_says_what_to_do_about_review_threads_to_answer(self):
         body = " ".join(skill("show")[1].split())
-        self.assertIn("`(2 review threads to answer)`", body)
+        self.assertIn("`(2 unresolved review threads)`", body)
         self.assertIn("board.py threads", body)
 
 
