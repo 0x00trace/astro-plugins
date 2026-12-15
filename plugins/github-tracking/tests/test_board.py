@@ -3190,6 +3190,13 @@ class Sync(BoardTest):
             ],
         )
 
+    def test_a_number_too_long_to_be_an_issue_s_is_no_issue(self):
+        # Python refuses to read more than 4300 digits as a number, which stopped sync.
+        long = "Closes #" + "9" * 5000 + "\n"
+        self.assertEqual(board.closing_refs(long + "Closes #7\n", "o/r"), [("o/r", 7)])
+        self.use(FakeGh(prs=[[open_pr(30, body=long, base="feat/x")]]))
+        self.assertEqual(board.sync("o/r", None), ["#30 is In Review on Printborn"])
+
     def test_reads_the_issues_a_description_closes_on_lines_of_their_own(self):
         body = (
             "Intro, which closes #1.\n"

@@ -1662,10 +1662,11 @@ def open_prs(repo: str) -> list[dict]:
         after = page["pageInfo"]["endCursor"]
 
 
-# An issue after a closing word: by its URL, as OWNER/NAME#N, or as #N in the PR's own repo.
+# An issue after a closing word: by its URL, as OWNER/NAME#N, or as #N in the PR's own repo. Its
+# number has at most 9 digits, as Python refuses to read more than 4300 as a number.
 CLOSES = re.compile(
-    rf"\b{CLOSING}:?\s+(?:https://github\.com/([\w.-]+)/([\w.-]+)/issues/(\d+)"
-    r"|([\w.-]+)/([\w.-]+)#(\d+)|#(\d+))(?!\w)",
+    rf"\b{CLOSING}:?\s+(?:https://github\.com/([\w.-]+)/([\w.-]+)/issues/(\d{{1,9}})"
+    r"|([\w.-]+)/([\w.-]+)#(\d{1,9})|#(\d{1,9}))(?!\w)",
     re.IGNORECASE,
 )
 
