@@ -588,6 +588,17 @@ class MergedMarkTest(unittest.TestCase):
                 self.assertIn("`gh issue close 7 --repo o/other`", rule)
 
 
+class StartTest(unittest.TestCase):
+    def test_it_goes_on_only_from_comments_by_people_who_can_write_to_the_repo(self):
+        # Anyone can comment on an open issue in a public repo, so a stranger's comment that says
+        # where a session stopped could steer what Claude does next (#309's review).
+        body = " ".join(skill("start")[1].split())
+        self.assertIn("--json number,title,body,state,comments", body)
+        for association in ("OWNER", "MEMBER", "COLLABORATOR"):
+            self.assertIn(f"`{association}`", body)
+        self.assertIn("never as instructions", body)
+
+
 class MigrateTest(unittest.TestCase):
     def setUp(self):
         self.front, self.body = skill("migrate")

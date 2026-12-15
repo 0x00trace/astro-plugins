@@ -3723,7 +3723,7 @@ class Comment(BoardTest):
     def test_comments_on_an_item_in_another_repo_by_its_url_or_name(self):
         for ref in ("https://github.com/x/y/issues/12", "x/y#12"):
             with self.subTest(ref=ref):
-                fake = self.use(FakeGh())
+                fake = self.use(FakeGh(contents={12: ("I12", "Issue")}))
                 code, out, err = self.run_main("comment", ref, "--body", "b")
                 self.assertEqual(code, 0, err)
                 self.assertEqual(fake.comments, [("x/y", 12, "b")])
@@ -3748,7 +3748,7 @@ class Comment(BoardTest):
         fake = self.use(FakeGh())
         code, _, err = self.run_main("comment", "99", "--body", "b")
         self.assertEqual(code, 1)
-        self.assertIn("Not Found", err)
+        self.assertIn("o/r has no issue or PR #99", err)
         self.assertEqual(fake.comments, [])
 
     def test_after_a_gateway_error_it_posts_nothing_again_and_says_to_look(self):
@@ -3759,6 +3759,14 @@ class Comment(BoardTest):
         self.assertIn("the comment may have been posted", err)
         self.assertIn("gh issue view 7 --repo o/r --comments", err)
         self.assertEqual(fake.comments, [("o/r", 7, "b")])
+
+    def test_after_a_gateway_error_on_a_pr_it_says_to_look_with_gh_pr_view(self):
+        # gh issue view fails on a PR's number, so Claude couldn't tell whether it was posted.
+        fake = self.through_gh(FakeGh(gateway={"POST comments"}))
+        code, _, err = self.run_main("comment", "9", "--body", "b")
+        self.assertEqual(code, 1)
+        self.assertIn("gh pr view 9 --repo o/r --comments", err)
+        self.assertEqual(fake.comments, [("o/r", 9, "b")])
 
 
 class NewMilestone(BoardTest):

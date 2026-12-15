@@ -905,6 +905,10 @@ def comment(repo: str, ref: str, body: str) -> str:
         raise Fail("the comment's body is empty")
     owner, name, number = parse(repo, ref)
     where = f"{owner}/{name}"
+    # Its kind, for the command that looks for the comment after a gateway error: gh issue view
+    # fails on a PR's number.
+    _, kind, shown = content(repo, ref)
+    view = "pr" if kind == "PullRequest" else "issue"
     try:
         made = json.loads(
             gh(
@@ -920,10 +924,10 @@ def comment(repo: str, ref: str, body: str) -> str:
         )
     except Unsure as unsure:
         raise Fail(
-            f"the comment may have been posted: {unsure}. Look for it with gh issue view "
+            f"the comment may have been posted: {unsure}. Look for it with gh {view} view "
             f"{number} --repo {shlex.quote(where)} --comments before you post it again"
         ) from None
-    return f"Commented on {named(repo, where, number)}: {made['html_url']}"
+    return f"Commented on {shown}: {made['html_url']}"
 
 
 def update(repo: str, project: int | None, status: str, body: str) -> str:
