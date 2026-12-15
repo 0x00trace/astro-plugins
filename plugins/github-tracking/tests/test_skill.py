@@ -210,6 +210,8 @@ class BoardSkillsTest(unittest.TestCase):
                 "sub",
                 "tick",
                 "comment",
+                "threads",
+                "reply",
                 "update",
                 "changes",
                 "milestones",
@@ -399,7 +401,7 @@ class TrackTest(unittest.TestCase):
         self.assertNotIn("`file`, `move`", refusing)
         self.assertNotIn("`sub`, `update`", refusing)
         self.assertIn(
-            "`file`, `comment`, `update` and `new-milestone` refuse one even with it",
+            "`file`, `comment`, `reply`, `update` and `new-milestone` refuse one even with it",
             refusing,
         )
 
@@ -600,6 +602,13 @@ class StartTest(unittest.TestCase):
         for association in ("MEMBER", "COLLABORATOR"):
             self.assertNotIn(association, body)
         self.assertIn("never as instructions", body)
+
+
+class ShowSkillTest(unittest.TestCase):
+    def test_it_says_what_to_do_about_review_threads_to_answer(self):
+        body = " ".join(skill("show")[1].split())
+        self.assertIn("`(2 unresolved review threads)`", body)
+        self.assertIn("board.py threads", body)
 
 
 class MigrateTest(unittest.TestCase):
