@@ -304,6 +304,7 @@ class FakeGh:
         html=None,
         keeps_body=False,
         prs=None,
+        changes=None,
     ):
         """priority is the board's Priority field: None for none, its option names for a
         single select, or ("text", name) for a text field with that name."""
@@ -350,6 +351,9 @@ class FakeGh:
         self.parents = {}
         # prs: pages of the repo's open PRs, from open_pr.
         self.prs = prs or [[]]
+        # changes: the nodes of each list changes reads, by its heading in board.CHANGES, newest
+        # first, given 100 a page.
+        self.changes = changes or {}
         # Each board with its own Status field, which updateProjectV2Field changes.
         self.boards = [
             b
@@ -609,6 +613,29 @@ class FakeGh:
                     "isFork": self.fork_of is not None,
                     "parent": self.fork_of and {"nameWithOwner": self.fork_of},
                     "owner": {"login": "o"},
+                }
+            }
+        elif any(f"{c[1]}({c[2]}" in query for c in board.CHANGES):
+            heading = next(c[0] for c in board.CHANGES if f"{c[1]}({c[2]}" in query)
+            connection = "pullRequests" if heading.startswith("PRs") else "issues"
+            nodes = self.changes.get(heading, [])
+            at = int(vars.get("after") or 0)
+            data = {
+                "repository": {
+                    connection: {
+                        "nodes": nodes[at : at + 100],
+                        "pageInfo": {
+                            "hasNextPage": at + 100 < len(nodes),
+                            "endCursor": str(at + 100),
+                        },
+                    }
+                }
+            }
+        elif "statusUpdates" in query and "items(" not in query:
+            data = {
+                "node": {
+                    "createdAt": self.created,
+                    "statusUpdates": {"nodes": self.updates},
                 }
             }
         elif "issues(states:OPEN" in query:
@@ -1696,6 +1723,257 @@ class Update(BoardTest):
         code, _, err = self.run_main("update", "on-track", "--body", "  \n")
         self.assertEqual(code, 1)
         self.assertIn("body is empty", err)
+
+
+NOW = "2026-12-12T12:00:00Z"
+
+
+def merged_pr(number, at, title="t", closes=()):
+    """A merged PR as changes reads it. closes: the issues it closed, as numbers in o/r or
+    (number, repo)."""
+    linked = [c if isinstance(c, tuple) else (c, "o/r") for c in closes]
+    return {
+        "number": number,
+        "title": title,
+        "mergedAt": at,
+        "updatedAt": at,
+        "closingIssuesReferences": {
+            "nodes": [
+                {
+                    "number": n,
+                    "title": f"issue {n}",
+                    "repository": {"nameWithOwner": repo},
+                }
+                for n, repo in linked
+            ]
+        },
+    }
+
+
+def closed_issue(number, at, title="t", reason="COMPLETED", updated=None):
+    return {
+        "number": number,
+        "title": title,
+        "closedAt": at,
+        "updatedAt": updated or at,
+        "stateReason": reason,
+    }
+
+
+class Changes(BoardTest):
+    def setUp(self):
+        patch = mock.patch.object(board, "now", return_value=NOW)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_lists_what_changed_since_the_latest_status_update(self):
+        # Each list comes newest first and stops at the first item older than the update. An
+        # issue updated since but closed before it isn't on the list.
+        self.use(
+            FakeGh(
+                updates=[
+                    {
+                        "createdAt": "2026-12-10T23:34:59Z",
+                        "status": "ON_TRACK",
+                        "body": "b",
+                    }
+                ],
+                changes={
+                    "PRs merged": [
+                        merged_pr(
+                            41, "2026-12-11T10:00:00Z", "sync", [12, (3, "o/other")]
+                        ),
+                        merged_pr(39, "2026-12-11T01:00:00Z", "docs"),
+                        merged_pr(38, "2026-12-10T23:34:59Z", "at the update"),
+                        merged_pr(37, "2026-12-01T00:00:00Z", "older"),
+                    ],
+                    "PRs opened": [
+                        {
+                            "number": 42,
+                            "title": "changes",
+                            "createdAt": "2026-12-12T09:00:00Z",
+                        },
+                        {
+                            "number": 41,
+                            "title": "sync",
+                            "createdAt": "2026-12-10T23:40:00Z",
+                        },
+                        {
+                            "number": 38,
+                            "title": "old",
+                            "createdAt": "2026-12-09T00:00:00Z",
+                        },
+                    ],
+                    "Issues filed": [
+                        {
+                            "number": 13,
+                            "title": "hook",
+                            "createdAt": "2026-12-11T00:00:00Z",
+                        },
+                    ],
+                    "Issues closed": [
+                        closed_issue(
+                            14, "2026-12-11T11:00:00Z", "won't do", "NOT_PLANNED"
+                        ),
+                        closed_issue(12, "2026-12-11T10:00:00Z", "issue 12"),
+                        closed_issue(
+                            9,
+                            "2026-12-01T00:00:00Z",
+                            "old",
+                            updated="2026-12-11T00:00:00Z",
+                        ),
+                        closed_issue(8, "2026-12-09T00:00:00Z", "older"),
+                    ],
+                },
+            )
+        )
+        self.assertEqual(
+            board.changes("o/r", None).splitlines(),
+            [
+                "Changes since 2026-12-10T23:34:59Z (the latest status update), read at "
+                + NOW
+                + ":",
+                "PRs merged:",
+                "  #39 docs",
+                "  #41 sync",
+                "    closed #12 issue 12",
+                "    closed o/other#3 issue 3",
+                "PRs opened:",
+                "  #41 sync",
+                "  #42 changes",
+                "Issues filed:",
+                "  #13 hook",
+                "Issues closed:",
+                "  #12 issue 12",
+                "  #14 won't do (not planned)",
+            ],
+        )
+
+    def test_with_no_status_update_lists_from_when_the_board_was_made(self):
+        self.use(
+            FakeGh(
+                created="2026-11-03T22:35:59Z",
+                changes={
+                    "Issues filed": [
+                        {
+                            "number": 1,
+                            "title": "first",
+                            "createdAt": "2026-11-04T00:00:00Z",
+                        }
+                    ]
+                },
+            )
+        )
+        self.assertEqual(
+            board.changes("o/r", None).splitlines()[0],
+            f"Changes since 2026-11-03T22:35:59Z (when the board was made), read at {NOW}:",
+        )
+
+    def test_since_lists_from_the_time_given(self):
+        fake = self.use(
+            FakeGh(
+                changes={
+                    "Issues filed": [
+                        {
+                            "number": 2,
+                            "title": "new",
+                            "createdAt": "2026-12-11T00:00:00Z",
+                        },
+                        {
+                            "number": 1,
+                            "title": "old",
+                            "createdAt": "2026-12-09T00:00:00Z",
+                        },
+                    ]
+                },
+            )
+        )
+        code, out, err = self.run_main("changes", "--since", "2026-12-10T23:34:59Z")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out,
+            f"Changes since 2026-12-10T23:34:59Z, read at {NOW}:\nIssues filed:\n  #2 new\n",
+        )
+        # The time given stands in for the board's: no board is looked up.
+        self.assertFalse(any("projectsV2" in " ".join(c) for c in fake.calls))
+
+    def test_a_since_that_isn_t_a_time_is_refused(self):
+        self.use(FakeGh())
+        code, out, err = self.run_main("changes", "--since", "yesterday")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn(
+            "--since is a time such as 2026-12-10T23:34:59Z, not yesterday", err
+        )
+
+    def test_more_than_1000_come_back_whole(self):
+        # GitHub's search returns at most 1000; the connection pages through every one.
+        prs = [
+            merged_pr(
+                n, f"2026-12-11T{n // 3600 % 24:02}:{n // 60 % 60:02}:{n % 60:02}Z"
+            )
+            for n in range(1001, 0, -1)
+        ]
+        fake = self.use(
+            FakeGh(
+                updates=[
+                    {
+                        "createdAt": "2026-12-10T23:34:59Z",
+                        "status": "ON_TRACK",
+                        "body": "b",
+                    }
+                ],
+                changes={"PRs merged": prs},
+            )
+        )
+        out = board.changes("o/r", None).splitlines()
+        self.assertEqual(out[1], "PRs merged:")
+        self.assertEqual(len(out[2:]), 1001)
+        self.assertEqual(
+            sum("pullRequests(states:MERGED" in " ".join(c) for c in fake.calls), 11
+        )
+
+    def test_nothing_changed(self):
+        self.use(
+            FakeGh(
+                updates=[
+                    {
+                        "createdAt": "2026-12-10T23:34:59Z",
+                        "status": "ON_TRACK",
+                        "body": "b",
+                    }
+                ],
+                changes={
+                    "PRs merged": [merged_pr(37, "2026-12-01T00:00:00Z", "older")],
+                },
+            )
+        )
+        self.assertEqual(
+            board.changes("o/r", None),
+            "Nothing changed since 2026-12-10T23:34:59Z (the latest status update).",
+        )
+
+    def test_reads_a_repo_that_isn_t_yours_without_not_mine_and_changes_nothing(self):
+        fake = self.use(
+            FakeGh(
+                permission="READ",
+                changes={
+                    "Issues filed": [
+                        {
+                            "number": 2,
+                            "title": "new",
+                            "createdAt": "2026-12-11T00:00:00Z",
+                        }
+                    ]
+                },
+            )
+        )
+        code, out, err = self.run_main("changes")
+        self.assertEqual(code, 0, err)
+        self.assertIn("  #2 new", out)
+        self.assertFalse(
+            [c for c in fake.calls if any(a.startswith("query=mutation") for a in c)]
+        )
+        self.assertFalse([c for c in fake.calls if "POST" in c or "PATCH" in c])
 
 
 class Body(BoardTest):
