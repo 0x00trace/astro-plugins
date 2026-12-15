@@ -608,8 +608,9 @@ class PlanTest(unittest.TestCase):
             "gh issue list --state open --limit 1000 --json number,title,milestone,parent",
             self.body,
         )
-        # An older gh has no parent field, so the read is run again without it.
-        self.assertIn("takes the read again without `,parent`", self.body)
+        # An older gh has no parent field, and a plan made without parents could link an issue
+        # that already has one, so the skill stops there (review of #284).
+        self.assertIn("ask the user to update gh", self.body)
         # The hook approves the read, as it does track's.
         self.assertIn("gh issue list", approve.READS)
         self.assertTrue(
