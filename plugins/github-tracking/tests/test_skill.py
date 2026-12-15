@@ -263,7 +263,7 @@ class BoardSkillsTest(unittest.TestCase):
             {
                 "show",
                 "milestones",
-                "move",
+                "sync",
                 "priority",
                 "milestone",
                 "label",
@@ -721,18 +721,24 @@ class TriageTest(unittest.TestCase):
             )
         )
 
-    def test_it_puts_an_issue_off_the_board_at_todo_before_its_priority(self):
-        # priority adds an item to the board and sets only its Priority, so it would sit under no
-        # status (review of #283).
+    def test_it_puts_the_issues_off_the_board_on_it_with_sync_once_the_user_says_yes(
+        self,
+    ):
+        # priority adds an item and sets only its Priority, leaving it under no status; a move to
+        # Todo misplaces an issue an open PR closes, and a board with no Priority field never got
+        # them on at all. sync puts each where it belongs, as one row the user approves (review
+        # of #283).
         self.assertIn(
-            "put each issue listed under `Not on the board:` on it at Todo first, with "
-            "`board.py move`, then set its priority",
+            "one row of its own: put the issues listed under `Not on the board:` on it with "
+            "`board.py sync`, which puts each at Todo, or at In Review when an open PR closes it",
             self.body,
         )
-        self.assertIn("board.py move 12 16 Todo", self.body)
-        self.assertNotIn(
-            "`priority` puts an issue that isn't on the board on it", self.body
+        self.assertIn(
+            "Run `board.py sync` only when the user said yes to that row, before you set any "
+            "priority",
+            self.body,
         )
+        self.assertNotIn("board.py move", self.body)
 
     def test_it_links_sub_issues_and_makes_a_parent_only_with_a_yes(self):
         self.assertIn("Sub-issue links", self.body)
