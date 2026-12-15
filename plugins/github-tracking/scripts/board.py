@@ -46,8 +46,8 @@ API_VERSION = "2026-03-10"
 IN_REVIEW = ("In Review", "BLUE", "Its pull request is open and waiting for review")
 # The views `views` gives a board. Milestones and Recently done show issues only, as an issue's PR
 # shows in its Linked pull requests. Open work shows the board's PRs too, which sync puts on it
-# only when they close no open issue on it, so each PR waiting for review shows at In Review once:
-# in its issue's row, or as its own item. GitHub's filter can't tell which PRs close an issue, so a PR put
+# only when GitHub links them to no open issue on it, so each PR waiting for review shows at In
+# Review once: in its issue's row, or as its own item. GitHub's filter can't tell which PRs close an issue, so a PR put
 # on the board otherwise, such as by its Auto-add workflow, shows too. Open work and Milestones
 # show each issue's priority and list P0 first. The API
 # can neither show nor sort by Created, Updated or Closed, so the done views keep to the last two
@@ -695,13 +695,10 @@ def plain(text: str) -> str:
     return re.sub(r"[*_`]+", "", " ".join(text.split())).rstrip(":").strip().casefold()
 
 
-def source_boxes(body: str) -> list[tuple[int, int, bool, str]]:
-    """Every task-list box in an issue's Markdown, as (its line's index, the box's index in that
-    line, whether it's ticked, its item's text), with the body split at each newline. A box in
-    fenced code or an HTML comment is text, as GitHub shows it. tick checks these against the
-    boxes GitHub shows before it writes, as Markdown read otherwise than GitHub reads it, such as
-    indented code, would put a number on another box."""
-    found, fence, comment = [], None, False
+def shown_lines(body: str):
+    """Each line of Markdown that isn't in fenced code or an HTML comment, as (its index, the
+    line), with the body split at each newline. GitHub shows those as text."""
+    fence, comment = None, False
     for at, line in enumerate(body.split("\n")):
         if comment:
             comment = "-->" not in line
@@ -724,6 +721,17 @@ def source_boxes(body: str) -> list[tuple[int, int, bool, str]]:
         if COMMENT.match(line):
             comment = "-->" not in line[line.index("<!--") + 4 :]
             continue
+        yield at, line
+
+
+def source_boxes(body: str) -> list[tuple[int, int, bool, str]]:
+    """Every task-list box in an issue's Markdown, as (its line's index, the box's index in that
+    line, whether it's ticked, its item's text), with the body split at each newline. A box in
+    fenced code or an HTML comment is text, as GitHub shows it. tick checks these against the
+    boxes GitHub shows before it writes, as Markdown read otherwise than GitHub reads it, such as
+    indented code, would put a number on another box."""
+    found = []
+    for at, line in shown_lines(body):
         task = TASK.match(line)
         if task:
             text = line[task.end() :].strip()
@@ -1673,9 +1681,11 @@ CLOSES = re.compile(
 
 def closing_refs(body: str, repo: str) -> list[tuple[str, int]]:
     """The issues a PR's description in repo names after a closing word on lines of their own that
-    start with one, as in `Closes #275` or `- Fixes o/other#3`, each as (OWNER/NAME, number)."""
+    start with one, as in `Closes #275` or `- Fixes o/other#3`, each as (OWNER/NAME, number). A
+    line in fenced code or an HTML comment names none, as GitHub shows it as no text."""
     refs = []
-    for line in body.splitlines():
+    for _, line in shown_lines(body):
+        line = line.rstrip("\r")
         text = line[LEAD.match(line).end() :]
         if not re.match(rf"{CLOSING}\b", text, re.IGNORECASE):
             continue
@@ -1733,8 +1743,8 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
     on it onto it at In Review. Every move is found before any is made. Then name what needs a
     decision, and the PRs whose descriptions link an issue by mistake.
 
-    A PR that closes an open issue on the board shows in the issue's row, so sync leaves it off
-    the board. An open PR on the board is where the user put it. GitHub links an issue to a PR
+    A PR GitHub links to an open issue on the board shows in the issue's row, so sync leaves it
+    off the board. An open PR on the board is where the user put it. GitHub links an issue to a PR
     only when the PR merges into the default branch, so for a PR into another branch, such as one
     stacked on another PR's branch, the issues it closes are those its description names on lines
     that start with a closing word."""
@@ -1770,7 +1780,7 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
 
     # The open issues each open PR closes, by node id, with the PRs' numbers: those that aren't
     # drafts in closing, and drafts in drafted. waits: the open PRs off the board that aren't
-    # drafts and close no open issue on it, so they show in no issue's row.
+    # drafts and that GitHub links to no open issue on it, so they show in no issue's row.
     closing, drafted, reword, waits = defaultdict(list), defaultdict(list), [], []
     for pr in open_prs(repo):
         wrong = mislinked(repo, pr)
@@ -1793,7 +1803,9 @@ def sync(repo: str, project: int | None, said: list[str] | None = None) -> list[
             ((i or {}).get("project") or {}).get("id") == b["id"]
             for i in (pr["projectItems"] or {}).get("nodes", [])
         )
-        if not (linked or named_ or pr["isDraft"] or placed):
+        # GitHub shows in an issue's row only a PR it links, so one into another branch waits
+        # for review on its own.
+        if not (linked or pr["isDraft"] or placed):
             waits.append(pr)
 
     def waiting(label: str, status: str | None, prs: list[str]) -> dict | None:

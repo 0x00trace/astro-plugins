@@ -3080,6 +3080,7 @@ class Sync(BoardTest):
         # branch, said Closes #272, but closed no issue for GitHub, so #272 stayed at In
         # Progress (#301). A PR that only mentions an issue closes none, and one that names no
         # open issue sync can find, such as #275, which isn't there, waits for review on its own.
+        # GitHub shows no such PR in its issue's row, so it waits for review on its own too.
         self.use(
             FakeGh(
                 pages=[
@@ -3120,6 +3121,7 @@ class Sync(BoardTest):
             [
                 "#272 is In Review on Printborn",
                 "#274 is In Review on Printborn",
+                "#297 is In Review on Printborn",
                 "#299 is In Review on Printborn",
                 "#300 is In Review on Printborn",
                 "Left for you to decide:",
@@ -3209,6 +3211,16 @@ class Sync(BoardTest):
         self.assertEqual(board.closing_refs(long + "Closes #7\n", "o/r"), [("o/r", 7)])
         self.use(FakeGh(prs=[[open_pr(30, body=long, base="feat/x")]]))
         self.assertEqual(board.sync("o/r", None), ["#30 is In Review on Printborn"])
+
+    def test_a_closing_line_in_fenced_code_or_an_html_comment_closes_nothing(self):
+        # GitHub shows neither as text, so neither links an issue.
+        body = (
+            "<!-- An example:\nCloses #1\n-->\n"
+            "```\nFixes #2\n```\n"
+            "> ~~~\n> Resolves #3\n> ~~~\n"
+            "Closes #4\n"
+        )
+        self.assertEqual(board.closing_refs(body, "o/r"), [("o/r", 4)])
 
     def test_reads_the_issues_a_description_closes_on_lines_of_their_own(self):
         body = (
