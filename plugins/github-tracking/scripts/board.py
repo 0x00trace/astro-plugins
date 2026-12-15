@@ -2253,7 +2253,11 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
         lines.append("Statuses missing: " + ", ".join(lacking))
     # The labels are the repo's to choose too, so only the user's own are out of step.
     if not theirs:
-        setup = labels_said(plan_labels(repo))
+        # A nudge, so a failed read of the labels leaves the line out rather than the board.
+        try:
+            setup = labels_said(plan_labels(repo))
+        except Fail:
+            setup = ""
         if setup:
             lines.append("Labels to set up: " + setup)
     lines.append(

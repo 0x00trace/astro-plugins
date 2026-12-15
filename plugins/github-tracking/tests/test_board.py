@@ -5746,6 +5746,15 @@ class Labels(BoardTest):
         self.assertEqual(self.run_main("labels", "--apply", "--not-mine")[0], 0)
         self.assertEqual(len(fake.made_labels), 4)
 
+    def test_show_leaves_the_labels_out_when_github_won_t_list_them(self):
+        self.use(FakeGh(labels=self.STOCK))
+        with mock.patch.object(
+            board, "repo_labels", side_effect=board.Fail("gh: HTTP 502")
+        ):
+            out = board.show("o/r", None)
+        self.assertNotIn("Labels to set up", out)
+        self.assertIn("Open milestones: none", out.splitlines())
+
     def test_show_lists_the_labels_to_set_up_in_your_own_repos(self):
         self.use(FakeGh(labels=self.STOCK))
         self.assertIn(
