@@ -138,6 +138,35 @@ test('an image a script loads after its REPL call returned goes under that REPL 
   await ui.unmount()
 })
 
+test('an image under a REPL row is not drawn again under the call that loaded it', async ($, on) => {
+  engine(on, { result: (e: { tool: string }) => (e.tool === 'REPL' ? { text: '(dispatched #1)' } : READ_PNG) })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'REPL', code: 'x', tool_use_id: 'toolu_repl' } as never)
+  await $.tool.call({ tool: 'Read', file_path: '/work/a.png', tool_use_id: 'toolu_inner' })
+
+  const ui = await $.ui.mount(row('toolu_inner'))
+  expect(await ui.find({ type: 'Image' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the images in a REPL result are not stored a second time', async ($, on) => {
+  engine(on, { result: { content: [{ type: 'image', data: PNG, mimeType: 'image/png' }] } })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'REPL', code: 'x', tool_use_id: 'toolu_repl' } as never)
+
+  const ui = await $.ui.mount(row('toolu_repl', 'REPL'))
+  expect(await ui.findAll({ type: 'Image' })).toHaveLength(0)
+  await ui.unmount()
+})
+
+test('the conversion uses base64 flags that macOS has too', async ($, on) => {
+  const seen = engine(on, { result: READ_JPEG })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Read', file_path: '/work/photo.jpg', tool_use_id: 'toolu_jpg' })
+
+  expect(seen.runs[0]?.argv[2]).not.toContain('-w0')
+})
+
 test('an image an MCP tool returns is drawn under a folded group of calls', async ($, on) => {
   engine(on, { result: { content: [{ type: 'image', data: PNG, mimeType: 'image/png' }] } })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })

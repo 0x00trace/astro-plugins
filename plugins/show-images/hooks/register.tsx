@@ -65,7 +65,8 @@ const byteSize = (base64: string) => Math.floor((base64.length * 3) / 4)
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 
 // Turns any image ffmpeg reads into a PNG, base64 in and out, with no file on disk.
-const CONVERT = 'base64 -d | ffmpeg -loglevel error -i pipe:0 -frames:v 1 -f image2pipe -vcodec png pipe:1 | base64 -w0'
+// base64 -d and a plain base64 are the flags both GNU and macOS have.
+const CONVERT = "base64 -d | ffmpeg -loglevel error -i pipe:0 -frames:v 1 -f image2pipe -vcodec png pipe:1 | base64 | tr -d '\\n'"
 
 /** The image as PNG bytes with its size; undefined when it can't be read or converted. */
 async function toPng($: EngineInterface, found: Found): Promise<Pick<Picture, 'png' | 'width' | 'height'> | undefined> {
@@ -90,9 +91,9 @@ function fit(p: Picture, maxColumns: number, maxRows: number) {
   return { columns: Math.min(columns, 255), rows: Math.max(1, Math.min(rows, 255)) }
 }
 
-/** The pictures shown under a row of these calls: those they loaded, and those of scripts they ran. */
+/** The pictures shown under a row of these calls: each picture shows under its anchor alone, never twice. */
 function picturesFor(list: Shelf, ids: readonly string[]): Picture[] {
-  return list.filter(p => ids.includes(p.anchor) || ids.includes(p.call))
+  return list.filter(p => ids.includes(p.anchor))
 }
 
 type Elements = { Box: any; Text: any; Image: any }
@@ -146,6 +147,8 @@ export const register: Register = on => {
     const ran = await next(e)
     try {
       if (ran.deny !== undefined || ran.isError === true) return ran
+      // A script's own calls stored its images already.
+      if ((e.tool as string) === 'REPL' || e.tool === 'Poll') return ran
       const result = ran.result as Record<string, unknown> | undefined
       const file = result?.file as Record<string, unknown> | undefined
       const isRead = e.tool === 'Read'
