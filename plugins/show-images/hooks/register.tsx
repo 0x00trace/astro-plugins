@@ -4,13 +4,14 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Picture, Shelf } from '../types'
 
 const PANE = 'show-images'
-const CACHE = '/tmp/claude-show-images'
 const KEEP_ROWS = 60
-const shelf = atom({ plugin: 'show-images', key: 'shelf' } as const, [] as Shelf, { shape: 'shelf-2' })
+const shelf = atom({ plugin: 'show-images', key: 'shelf' } as const, [] as Shelf, { shape: 'shelf-3' })
 
 // Top-level calls of Code Mode's own tools that are running now, newest last.
 // A script's tool calls happen inside one of these, so its pictures go under it.
 const running: string[] = []
+// The newest REPL or Poll call: a script that runs on after its call returned loads its images under it.
+let lastTop: string | undefined
 let made = 0
 
 type Found = { base64: string; mime: string; width?: number; height?: number }
@@ -55,23 +56,36 @@ function pngSize(base64: string): { width: number; height: number } | undefined 
   return { width: v.getUint32(16), height: v.getUint32(20) }
 }
 
-const isPng = (path: string) => /\.png$/i.test(path)
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 
-/** Turns found bytes into a PNG file the terminal can read. */
+/** A folder only this user can read: the runtime folder, else the home folder's cache. */
+async function cacheDir($: EngineInterface): Promise<string> {
+  const runtime = await $.env.get('XDG_RUNTIME_DIR')
+  if (runtime) return `${runtime}/claude-show-images`
+  return `${(await $.env.get('HOME')) || '/tmp'}/.cache/claude-show-images`
+}
+
+/** Writes found bytes as a PNG file the terminal can read; undefined when it can't. */
 async function toFile($: EngineInterface, found: Found): Promise<Omit<Picture, 'label' | 'call'> | undefined> {
-  const stem = `${CACHE}/${Date.now()}-${made++}`
-  const sub = found.mime.split('/')[1] ?? 'bin'
+  const stem = `${await cacheDir($)}/${Date.now()}-${made++}-${Math.random().toString(36).slice(2, 10)}`
+  const sub = (found.mime.split('/')[1] ?? 'bin').replace(/[^a-z0-9]/g, '')
   if (sub === 'png') {
     const size = pngSize(found.base64)
     if (size === undefined) return undefined
     await $.fs.write(`${stem}.png`, { base64: found.base64 })
     return { path: `${stem}.png`, ...size }
   }
-  await $.fs.write(`${stem}.${sub}`, { base64: found.base64 })
-  const ran = await $.process.run(['ffmpeg', '-loglevel', 'error', '-y', '-i', `${stem}.${sub}`, '-frames:v', '1', `${stem}.png`])
-  await $.fs.remove(`${stem}.${sub}`).catch(() => undefined)
-  if (ran.exitCode !== 0) return undefined
+  const source = `${stem}.${sub}`
+  await $.fs.write(source, { base64: found.base64 })
+  try {
+    // -n: never overwrite a file that is already there.
+    const ran = await $.process
+      .run(['ffmpeg', '-loglevel', 'error', '-n', '-i', source, '-frames:v', '1', `${stem}.png`])
+      .catch(() => undefined)
+    if (ran?.exitCode !== 0) return undefined
+  } finally {
+    await $.fs.remove(source).catch(() => undefined)
+  }
   const { base64 } = await $.fs.read(`${stem}.png`, { as: 'bytes', length: 32 })
   const size = pngSize(base64)
   return size === undefined ? undefined : { path: `${stem}.png`, ...size }
@@ -129,6 +143,7 @@ export const register: Register = on => {
     // REPL is Code Mode's own tool, missing from the tool-name type.
     on('tool.call', { tool: tool as 'Poll' }, async ($, e, next) => {
       running.push(e.tool_use_id)
+      lastTop = e.tool_use_id
       try {
         return await next(e)
       } finally {
@@ -146,14 +161,10 @@ export const register: Register = on => {
       const input = e as unknown as { file_path?: unknown }
       const file = (result?.file ?? undefined) as Record<string, unknown> | undefined
       if (e.tool === 'Read' && result?.type === 'image' && file !== undefined) {
+        // A copy, not the file itself: a later write to the path must not change this row.
         const path = typeof input.file_path === 'string' ? input.file_path : ''
-        const dims = file.dimensions as Record<string, number> | undefined
-        if (isPng(path) && path.startsWith('/') && dims?.originalWidth && dims.originalHeight) {
-          pictures.push({ path, width: dims.originalWidth, height: dims.originalHeight, label: baseName(path), call: e.tool_use_id })
-        } else {
-          const one = await toFile($, { base64: String(file.base64), mime: String(file.type) })
-          if (one) pictures.push({ ...one, label: baseName(path) || 'image', call: e.tool_use_id })
-        }
+        const one = await toFile($, { base64: String(file.base64), mime: String(file.type) })
+        if (one) pictures.push({ ...one, label: baseName(path) || 'image', call: e.tool_use_id })
       } else if (e.tool !== 'Read') {
         for (const found of findImages(ran.result).slice(0, 8)) {
           const one = await toFile($, found)
@@ -161,13 +172,20 @@ export const register: Register = on => {
         }
       }
       if (pictures.length === 0) return ran
-      const anchor = running.at(-1) ?? e.tool_use_id
+      const anchor = running.at(-1) ?? lastTop ?? e.tool_use_id
+      let dropped: Picture[] = []
       await update($, shelf, list => {
-        const at = list.findIndex(one => one.anchor === anchor)
-        const grown = at < 0 ? [...list, { anchor, pictures }]
-          : list.map((one, i) => (i === at ? { anchor, pictures: [...one.pictures, ...pictures].slice(-12) } : one))
+        const old = list.find(one => one.anchor === anchor)
+        // A row that gets a new picture moves to the end, so the newest are last.
+        const all = [...(old?.pictures ?? []), ...pictures]
+        const grown = [...list.filter(one => one !== old), { anchor, pictures: all.slice(-12) }]
+        dropped = [...all.slice(0, -12), ...grown.slice(0, -KEEP_ROWS).flatMap(one => one.pictures)]
         return grown.slice(-KEEP_ROWS)
       })
+      const cache = await cacheDir($)
+      for (const p of dropped) {
+        if (p.path.startsWith(`${cache}/`)) await $.fs.remove(p.path).catch(() => undefined)
+      }
     } catch (err) {
       $.ui.log(`show-images: ${String(err)}`)
     }

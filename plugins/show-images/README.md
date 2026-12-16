@@ -13,8 +13,8 @@ When Claude opens an image (with Read, a browser screenshot, or any tool that re
 
 ## How it works
 
-- A PNG that Read opens is drawn straight from its file. The terminal reads the file itself.
-- Any other image is written to `/tmp/claude-show-images/` as a PNG first, using ffmpeg for other formats.
+- Each image is copied as a PNG into a folder only you can read: `$XDG_RUNTIME_DIR/claude-show-images/`, or `~/.cache/claude-show-images/` where there is no runtime folder. ffmpeg converts the other formats. A copy is kept so a later file at the same path doesn't change an earlier picture.
+- The newest 60 rows keep their pictures. Older copies are deleted.
 - An image that a script loads in Code Mode is shown under the REPL or Poll call that ran the script.
 - The plugin changes nothing that Claude reads. It only adds drawings to the screen.
 

@@ -11,8 +11,35 @@ const ROW = {
   viewport: { columns: 120, rows: 40 },
 } as const
 
-// Stands for the engine: every tool call answers `result`, and ffmpeg runs are kept in `runs`.
-function engine(on: On, result: unknown, runs: string[][] = []) {
+const PANE = {
+  plugin: 'show-images',
+  component: 'Pane',
+  requestId: 'show-images',
+  surface: 'terminal',
+  viewport: { columns: 200, rows: 60 },
+  props: {
+    title: 'Images',
+    isFocused: false,
+    bodyColumns: 60,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 50 },
+    view: {},
+  },
+} as const
+
+const READ_PNG = { type: 'image', file: { base64: PNG, type: 'image/png', dimensions: { originalWidth: 48, originalHeight: 27 } } }
+
+type Disk = {
+  // What each tool call answers; a function gets the call.
+  result: unknown
+  // ffmpeg is not installed: running it rejects.
+  noFfmpeg?: boolean
+  env?: Record<string, string>
+}
+
+// Stands for the engine and keeps what the mod did.
+function engine(on: On, disk: Disk) {
+  const seen = { runs: [] as string[][], writes: [] as string[], removes: [] as string[], logs: [] as string[] }
   const state = new Map<string, { value: unknown; version: number }>()
   on('state.get', (_, e) => ({ value: state.get(e.key) ?? { value: undefined, version: 0 } }))
   on('state.set', (_, e) => {
@@ -21,86 +48,148 @@ function engine(on: On, result: unknown, runs: string[][] = []) {
     return { value: { isSet: true, version } }
   })
   on('ui.log', (_, e) => {
-    throw new Error(`the mod logged: ${String(e.text ?? JSON.stringify(e))}`)
+    seen.logs.push(String(e.text))
+    return { value: undefined }
   })
+  on('env.get', (_, e) => ({ value: (disk.env ?? { XDG_RUNTIME_DIR: '/run/user/1000', HOME: '/home/u' })[e.name] }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'show-images' } }))
-  on('tool.call', () => ({ result }))
-  on('fs.write', () => ({ value: undefined }))
-  on('fs.remove', () => ({ value: undefined }))
+  on('tool.call', (_, e) => ({ result: typeof disk.result === 'function' ? disk.result(e) : disk.result }))
+  on('fs.write', (_, e) => {
+    seen.writes.push(e.path)
+    return { value: undefined }
+  })
+  on('fs.remove', (_, e) => {
+    seen.removes.push(e.path)
+    return { value: undefined }
+  })
   on('fs.read', () => ({ value: { base64: PNG } }))
   on('process.run', (_, e) => {
-    runs.push([...e.argv])
+    seen.runs.push([...e.argv])
+    if (disk.noFfmpeg) throw new Error('spawn ffmpeg ENOENT')
     return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
     return <Text>row</Text>
   })
+  return seen
 }
 
-test('a PNG that Read loads is drawn from its own file under the row', async ($, on) => {
-  engine(on, {
-    type: 'image',
-    file: { base64: 'x', type: 'image/png', dimensions: { originalWidth: 480, originalHeight: 270 } },
-  })
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const ran = { tool_use_id: 'toolu_png' }
-  await $.tool.call({ tool: 'Read', file_path: '/work/shot.png', tool_use_id: ran.tool_use_id })
+const row = (id: string, tool = 'Read') => ({
+  ...ROW,
+  requestId: id,
+  props: { tool_use_id: id, tool, input: {}, isRunning: false, isErrored: false, isInterrupted: false },
+})
 
-  const ui = await $.ui.mount({
-    ...ROW,
-    requestId: ran.tool_use_id,
-    props: { tool_use_id: ran.tool_use_id, tool: 'Read', input: {}, isRunning: false, isErrored: false, isInterrupted: false },
-  })
+test('a PNG that Read loads is drawn from a copy, so a later write to its path does not change the row', async ($, on) => {
+  const seen = engine(on, { result: READ_PNG })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Read', file_path: '/work/shot.png', tool_use_id: 'toolu_png' })
+
+  const ui = await $.ui.mount(row('toolu_png'))
   const image = await ui.find({ type: 'Image' })
-  expect(image?.props.source).toEqual({ file: '/work/shot.png', format: 'png' })
-  expect((await ui.find({ type: 'Text', text: /shot\.png/ }))?.text).toBe('shot.png (480×270)')
+  expect(image?.props.source).toEqual({ file: seen.writes[0], format: 'png' })
+  expect(seen.writes[0]).toMatch(/^\/run\/user\/1000\/claude-show-images\/.+\.png$/)
+  expect((await ui.find({ type: 'Text', text: /shot\.png/ }))?.text).toBe('shot.png (48×27)')
   await ui.unmount()
 })
 
-test('a JPEG is turned into a PNG with ffmpeg first', async ($, on) => {
-  const runs: string[][] = []
-  engine(on, { type: 'image', file: { base64: '/9j/', type: 'image/jpeg', dimensions: {} } }, runs)
+test('a file named .png that holds a JPEG is converted, not drawn as a PNG', async ($, on) => {
+  const seen = engine(on, { result: { type: 'image', file: { base64: '/9j/4AAQ', type: 'image/jpeg', dimensions: { originalWidth: 48, originalHeight: 27 } } } })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.tool.call({ tool: 'Read', file_path: '/work/photo.jpg' })
+  await $.tool.call({ tool: 'Read', file_path: '/work/shot.png', tool_use_id: 'toolu_fake' })
 
-  expect(runs[0]?.[0]).toBe('ffmpeg')
-  expect(runs[0]?.at(-1)).toMatch(/^\/tmp\/claude-show-images\/.*\.png$/)
+  expect(seen.runs[0]?.[0]).toBe('ffmpeg')
+})
+
+test('a JPEG is turned into a PNG with ffmpeg, which overwrites nothing', async ($, on) => {
+  const seen = engine(on, { result: { type: 'image', file: { base64: '/9j/4AAQ', type: 'image/jpeg', dimensions: {} } } })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Read', file_path: '/work/photo.jpg', tool_use_id: 'toolu_jpg' })
+
+  expect(seen.runs[0]?.[0]).toBe('ffmpeg')
+  expect(seen.runs[0]).toContain('-n')
+  expect(seen.runs[0]).not.toContain('-y')
+  expect(seen.runs[0]?.at(-1)).toMatch(/^\/run\/user\/1000\/claude-show-images\/.+\.png$/)
+})
+
+test('without ffmpeg a JPEG is skipped quietly and its temp file removed', async ($, on) => {
+  const seen = engine(on, { result: { type: 'image', file: { base64: '/9j/4AAQ', type: 'image/jpeg', dimensions: {} } }, noFfmpeg: true })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Read', file_path: '/work/photo.jpg', tool_use_id: 'toolu_jpg' })
+
+  expect(seen.logs).toEqual([])
+  expect(seen.removes).toEqual(seen.writes)
+})
+
+test('the cache is in the home folder where there is no runtime folder', async ($, on) => {
+  const seen = engine(on, { result: READ_PNG, env: { HOME: '/home/u' } })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Read', file_path: '/work/shot.png', tool_use_id: 'toolu_png' })
+
+  expect(seen.writes[0]).toMatch(/^\/home\/u\/\.cache\/claude-show-images\/.+\.png$/)
+})
+
+test('an image a script loads after its REPL call returned goes under that REPL row', async ($, on) => {
+  engine(on, { result: (e: { tool: string }) => (e.tool === 'REPL' ? { text: '(dispatched #1)' } : READ_PNG) })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'REPL', code: 'x', tool_use_id: 'toolu_repl' } as never)
+  await $.tool.call({ tool: 'Read', file_path: '/work/a.png', tool_use_id: 'toolu_inner' })
+
+  const ui = await $.ui.mount(row('toolu_repl', 'REPL'))
+  expect(await ui.find({ type: 'Image' })).toBeDefined()
+  await ui.unmount()
 })
 
 test('an image an MCP tool returns is drawn under a folded group of calls', async ($, on) => {
-  engine(on, { content: [{ type: 'image', data: PNG, mimeType: 'image/png' }] })
+  engine(on, { result: { content: [{ type: 'image', data: PNG, mimeType: 'image/png' }] } })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const ran = { tool_use_id: 'toolu_shot' }
-  await $.tool.call({ tool: 'mcp__firefox__screenshot_page', tool_use_id: ran.tool_use_id })
+  await $.tool.call({ tool: 'mcp__firefox__screenshot_page', tool_use_id: 'toolu_shot' })
 
   const ui = await $.ui.mount({
     ...ROW,
     component: 'ToolGroup',
     requestId: 'group',
     props: {
-      calls: [{ tool_use_id: ran.tool_use_id, tool: 'mcp__firefox__screenshot_page', input: {}, isRunning: false, isErrored: false, isInterrupted: false }],
+      calls: [{ tool_use_id: 'toolu_shot', tool: 'mcp__firefox__screenshot_page', input: {}, isRunning: false, isErrored: false, isInterrupted: false }],
       isActive: false,
       isExpanded: false,
     },
   })
-  const image = await ui.find({ type: 'Image' })
-  expect(image?.props.source).toMatchObject({ format: 'png' })
+  expect((await ui.find({ type: 'Image' }))?.props.source).toMatchObject({ format: 'png' })
   await ui.unmount()
 })
 
-test('a row with no image is left as the engine draws it', async ($, on) => {
-  engine(on, { type: 'text', file: { content: 'hello' } })
+test('the pane shows the newest image first, even when it joined an older row', async ($, on) => {
+  engine(on, { result: READ_PNG })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const ran = { tool_use_id: 'toolu_txt' }
-  await $.tool.call({ tool: 'Read', file_path: '/work/a.txt', tool_use_id: ran.tool_use_id })
+  await $.tool.call({ tool: 'Read', file_path: '/work/one.png', tool_use_id: 'toolu_a' })
+  await $.tool.call({ tool: 'Read', file_path: '/work/two.png', tool_use_id: 'toolu_b' })
+  await $.tool.call({ tool: 'Read', file_path: '/work/three.png', tool_use_id: 'toolu_a' })
 
-  const ui = await $.ui.mount({
-    ...ROW,
-    requestId: ran.tool_use_id,
-    props: { tool_use_id: ran.tool_use_id, tool: 'Read', input: {}, isRunning: false, isErrored: false, isInterrupted: false },
-  })
+  const ui = await $.ui.mount(PANE)
+  const names = (await ui.findAll({ type: 'Text' })).map(t => t.text)
+  expect(names[0]).toMatch(/^three\.png/)
+  await ui.unmount()
+})
+
+test('the copies of rows that fall off the shelf are deleted', async ($, on) => {
+  const seen = engine(on, { result: READ_PNG })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  for (let i = 0; i < 61; i++) {
+    await $.tool.call({ tool: 'Read', file_path: `/work/${i}.png`, tool_use_id: `toolu_${i}` })
+  }
+
+  expect(seen.removes).toContain(seen.writes[0])
+})
+
+test('a row with no image is left as the engine draws it', async ($, on) => {
+  engine(on, { result: { type: 'text', file: { content: 'hello' } } })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Read', file_path: '/work/a.txt', tool_use_id: 'toolu_txt' })
+
+  const ui = await $.ui.mount(row('toolu_txt'))
   expect(await ui.find({ type: 'Image' })).toBeUndefined()
   await ui.unmount()
 })
