@@ -559,7 +559,12 @@ class FakeGh:
             self.relabeled.append(
                 (int(onto.split("/")[4]), json.loads(input)["labels"])
             )
-            return "[]"
+            # GitHub answers with the issue's labels, without those it left off.
+            return json.dumps(
+                []
+                if self.cant_label
+                else [{"name": n} for n in json.loads(input)["labels"]]
+            )
         named = next(
             (a for a in args if re.fullmatch(r"repos/o/r/labels/[^/?]+", a)), None
         )
@@ -5959,6 +5964,65 @@ class Labels(BoardTest):
         )
 
 
+class Label(BoardTest):
+    """label adds a label to issues and PRs, making it if the repo lacks it, as file does."""
+
+    def test_adds_it_to_each_and_makes_it_if_the_repo_lacks_it(self):
+        fake = self.use(FakeGh(labels=("bug",)))
+        code, out, err = self.run_main("label", "7", "#8", "fix")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "Made the label fix in o/r",
+                "#7 has the label fix",
+                "#8 has the label fix",
+            ],
+        )
+        self.assertEqual(fake.made_labels, ["fix"])
+        # A type label is made with its color and description, as file makes it.
+        self.assertEqual(
+            fake.labels[-1],
+            {"name": "fix", "color": "d73a4a"}
+            | {"description": board.TYPE_LABELS["fix"][1]},
+        )
+        self.assertEqual(fake.relabeled, [(7, ["fix"]), (8, ["fix"])])
+
+    def test_uses_the_repo_s_label_in_any_case_and_makes_none(self):
+        fake = self.use(FakeGh(labels=("Fix",)))
+        code, out, err = self.run_main("label", "9", "FIX")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "#9 has the label Fix\n")
+        self.assertEqual((fake.made_labels, fake.relabeled), ([], [(9, ["Fix"])]))
+
+    def test_a_bad_item_labels_none_and_makes_no_label(self):
+        for ref in ("12", "x/y#8", "nope"):
+            with self.subTest(ref):
+                fake = self.use(FakeGh(labels=("bug",)))
+                code, _, err = self.run_main("label", "7", ref, "fix")
+                self.assertEqual(code, 1)
+                self.assertTrue(err.startswith("board.py: "), err)
+                self.assertEqual((fake.made_labels, fake.relabeled), ([], []))
+
+    def test_says_when_github_leaves_the_label_off(self):
+        self.use(FakeGh(cant_label=True))
+        code, _, err = self.run_main("label", "7", "fix")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "GitHub left the label fix off #7, as you can't label issues in o/r", err
+        )
+
+    def test_a_repo_that_isn_t_yours_needs_not_mine(self):
+        fake = self.use(FakeGh(permission="WRITE", labels=("bug",)))
+        code, _, err = self.run_main("label", "7", "fix")
+        self.assertEqual(code, 1)
+        self.assertIn("add --not-mine", err)
+        self.assertEqual((fake.made_labels, fake.relabeled), ([], []))
+        code, _, err = self.run_main("label", "7", "fix", "--not-mine")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((fake.made_labels, fake.relabeled), (["fix"], [(7, ["fix"])]))
+
+
 class AreaLabels(BoardTest):
     def test_area_of_a_title_is_its_scope(self):
         for title, area in (
@@ -6148,6 +6212,7 @@ class NotYours(BoardTest):
         ["tick", "7", "1"],
         ["block", "7", "--by", "8"],
         ["unblock", "7", "--by", "8"],
+        ["label", "7", "fix"],
     )
 
     def test_file_refuses_it_even_with_not_mine(self):

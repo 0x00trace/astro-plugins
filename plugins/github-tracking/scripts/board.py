@@ -778,6 +778,45 @@ def set_up_labels(repo: str, apply: bool, merge: bool, said: list[str]) -> str:
     return "\n".join(said)
 
 
+def add_label(
+    repo: str, refs: list[str], name: str, said: list[str] | None = None
+) -> list[str]:
+    """Add a label to issues and PRs, making it if the repo lacks it, as file does. Each is found
+    before any changes, so a bad one changes none. said, when given, gets each change as it's
+    made, as in views."""
+    said = [] if said is None else said
+    name = name.strip()
+    if not name:
+        raise Fail("give the label's name")
+    # By node id, so an item given twice, by number and by URL, is labeled once.
+    found = {}
+    for ref in refs:
+        owner, where_name, number = parse(repo, ref)
+        where = f"{owner}/{where_name}"
+        if where.casefold() != repo.casefold():
+            raise Fail(
+                f"{named(repo, where, number)} is in {where}, and board.py labels only "
+                f"{repo}'s issues and PRs here: give --repo {where} to label it there"
+            )
+        node, _, shown = content(repo, ref)
+        found[node] = (number, shown)
+    have = labels_of(repo)
+    if name.casefold() not in have:
+        make_label(repo, name, said)
+    # GitHub matches a label's name in any case, so the repo's own spelling is used.
+    name = have.get(name.casefold(), name)
+    for number, shown in found.values():
+        now = rest(f"repos/{repo}/issues/{number}/labels", {"labels": [name]}, "POST")
+        if name.casefold() not in {
+            (label or {}).get("name", "").casefold() for label in now or []
+        }:
+            raise Fail(
+                f"GitHub left the label {name} off {shown}, as you can't label issues in {repo}"
+            )
+        said.append(f"{shown} has the label {name}")
+    return said
+
+
 def file_issue(
     repo: str,
     project: int | None,
@@ -4028,6 +4067,22 @@ def main(argv: list[str] | None = None) -> int:
         help="--apply, then move each issue and PR off bug, enhancement and documentation onto "
         "fix, feat and docs, and delete those labels",
     )
+    la = commands.add_parser(
+        "label",
+        parents=[options, writes],
+        help="add a label to issues and PRs, making it if the repo lacks it, as file does",
+    )
+    la.add_argument(
+        "items",
+        nargs="+",
+        metavar="item",
+        help="each one's number, OWNER/NAME#N or URL",
+    )
+    la.add_argument(
+        "name",
+        help="the label's name, matched in any case; a type label such as fix is made with "
+        "its color and description",
+    )
     args = parser.parse_args(argv)
     for name in ("body", "description"):
         text = getattr(args, name, "")
@@ -4204,6 +4259,8 @@ def main(argv: list[str] | None = None) -> int:
                 out = changes(repo, args.project, args.since)
             elif args.command == "labels":
                 out = set_up_labels(repo, args.apply, args.merge, said)
+            elif args.command == "label":
+                out = "\n".join(add_label(repo, args.items, args.name, said))
             elif args.command == "views":
                 try:
                     out = "\n".join(views(repo, args.project, said))
