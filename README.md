@@ -3,7 +3,7 @@
 [![CI](https://github.com/0x00trace/astro-plugins/actions/workflows/ci.yml/badge.svg)](https://github.com/0x00trace/astro-plugins/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A [Claude Code plugin marketplace](https://code.claude.com/docs/en/plugins/overview) with eleven plugins for solo software projects. They keep a project's memory and GitHub board up to date, find and reproduce bugs, review changes with Codex, keep long sessions within a token budget, and let Claude Code, Codex and Antigravity hand each other work.
+A [Claude Code plugin marketplace](https://code.claude.com/docs/en/plugins/overview) with twelve plugins for solo software projects. They keep a project's memory and GitHub board up to date, find and reproduce bugs, review changes with Codex, keep long sessions within a token budget, and let Claude Code, Codex and Antigravity hand each other work.
 
 ## Install
 
@@ -35,6 +35,7 @@ Some plugins need more setup. For example, trio registers its MCP server with a 
 | --- | --- |
 | [bug-hunt](plugins/bug-hunt/README.md) | `/bug-hunt:hunt` finds bugs and reproduces each one before it reports it: in a whole codebase one component at a time, in a path or area, or in a change that Claude Code's `/code-review` reviews first. |
 | [codex-review](plugins/codex-review/README.md) | `/codex-review:codex-review` is Claude Code's `/code-review` with Codex as the reviewer, with the same levels, targets and flags. |
+| [drive-terminal](plugins/drive-terminal/README.md) | Runs a program in its own kitty window on your screen and drives it like a person would, with screenshots, so you can watch: for TUIs, interactive CLIs and test sessions of Claude Code. |
 | [github-tracking](plugins/github-tracking/README.md) | Keeps a repository's GitHub issues, milestones and Projects board up to date while Claude works. Sets up the board and its views, and moves a repository's corkboard items onto it. |
 | [global-memory](plugins/global-memory/README.md) | Memories that apply in every project, kept in `~/.claude/memory` and loaded into each session, with a `/global-memory` menu to browse, read and delete them. |
 | [long-run](plugins/long-run/README.md) | Keeps token use down in a session that works toward one goal for hours or days: compaction at 100k tokens, a worker subagent for each step, and a report of where the tokens went. Also runs in Antigravity. |
@@ -48,13 +49,14 @@ Some plugins need more setup. For example, trio registers its MCP server with a 
 ## Requirements
 
 - Claude Code.
-- Python 3.11 or later for the plugins that run Python scripts: bug-hunt, github-tracking, long-run, memory and trio. The scripts use only the standard library, so there is nothing to install.
+- Python 3.11 or later for the plugins that run Python scripts: bug-hunt, drive-terminal, github-tracking, long-run, memory and trio. The scripts use only the standard library, so there is nothing to install.
 
 Some plugins also need these:
 
 | Plugin | Also needs |
 | --- | --- |
 | codex-review | The [Codex CLI](https://github.com/openai/codex), signed in, and Node.js |
+| drive-terminal | kitty, and KDE's `spectacle` for screenshots |
 | github-tracking | The GitHub CLI (`gh`), signed in with the `project` scope |
 | global-memory | `mkdir`, `mv` and `rm` on the `PATH`. Windows isn't supported. |
 | long-run | The Antigravity CLI (`agy`), to run in Antigravity |

@@ -1,0 +1,9 @@
+{
+  "name": "drive-terminal",
+  "version": "0.1.0",
+  "description": "Runs a program in its own kitty window on your screen and drives it like a person would: it types, presses keys, waits for text, reads the screen and takes screenshots, so you can watch. For TUIs, interactive CLIs and test sessions of Claude Code.",
+  "author": {
+    "name": "0x00trace"
+  },
+  "license": "MIT"
+}
