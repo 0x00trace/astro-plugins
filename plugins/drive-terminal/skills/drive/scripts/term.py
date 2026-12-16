@@ -76,6 +76,9 @@ def start_argv(name, sock, cwd, size, command):
         "--detach",
         "--title",
         f"drive: {name}",
+        # The program can change the title, not the class, so KWin finds the window by its class.
+        "--class",
+        f"drive-terminal-{name}",
         "--listen-on",
         f"unix:{sock}",
         "-o",
@@ -142,7 +145,10 @@ def wait_for_new(
     deadline = clock() + timeout
     while True:
         screen, everything = read()
-        if count(regex, screen) > on_screen or count(regex, everything) > in_all:
+        now_screen, now_all = count(regex, screen), count(regex, everything)
+        # A program that clears the screen or scrollback drops old matches: count from what's left.
+        on_screen, in_all = min(on_screen, now_screen), min(in_all, now_all)
+        if now_screen > on_screen or now_all > in_all:
             return True, screen
         if clock() >= deadline:
             return False, screen
@@ -175,11 +181,11 @@ def take_shot(out, focus, capture, wait=5.0):
         time.sleep(0.25)
 
 
-def kwin_raise_script(title):
-    """A KWin script that makes the window with this title the active one."""
+def kwin_raise_script(window_class):
+    """A KWin script that makes the window of this class the active one."""
     return (
         "for (const w of workspace.windowList()) {\n"
-        f"  if (w.caption === {json.dumps(title)}) {{ workspace.activeWindow = w; }}\n"
+        f"  if (w.resourceClass === {json.dumps(window_class)}) {{ workspace.activeWindow = w; }}\n"
         "}\n"
     )
 
@@ -249,7 +255,7 @@ def is_focused(sock, name):
     time.sleep(0.5)
     if has_focus(sock):
         return True
-    kwin_raise(f"drive: {name}")
+    kwin_raise(f"drive-terminal-{name}")
     return has_focus(sock)
 
 
@@ -291,6 +297,8 @@ def start(args, env):
             size = parse_size(options.pop(0))
         else:
             fail(f"don't know {flag!r}")
+    if not cwd.is_dir():
+        fail(f"{cwd} isn't a folder: make it first, or fix the path")
     sock = socket_path(name, env)
     if sock.exists():
         if remote(sock, "ls").returncode == 0:

@@ -41,13 +41,14 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/term.py start cc --cwd /path/to/scratch -- c
 - Pass `--permission-mode default` so the session asks before it writes. Approve only commands that read.
 - A new folder first asks whether you trust it: `key cc down`, then `key cc enter`.
 - Wait for the prompt box (its placeholder starts with `Try "`) before you type.
+- Wait for text the step itself writes, not text the autocomplete menu shows: typing `/plugin:skill` puts the skill's description on screen, and that counts as new.
 - A slash command opens a menu, and the first Enter only picks from it. Send `key cc escape`, wait a second, then `key cc enter`.
 - A question dialog ends with "Enter to select". Move with `key cc down` and pick with `key cc enter`. With several questions, each answer moves on to the next. In a multi-select, Enter ticks the focused option: go down to Submit, press Enter, then Enter again on "Submit answers".
 - A permission prompt asks "Do you want to proceed?" or "Do you want to make this edit to FILE?". Enter picks Yes, Escape says no. Read the command first and approve only commands that read.
 - Send Escape and Enter as two `key` commands with a pause between them: sent together they arrive as Alt+Enter, which adds a new line instead of submitting.
 - A line ending in `· summary` is Claude's thinking, not text it wrote.
 - After you change the plugin, send `/reload-plugins`.
-- The session's transcript holds what Claude wrote and called: the newest `.jsonl` in `~/.claude/projects/<folder>/`, where `<folder>` is the session's folder path with every character that isn't a letter or digit turned into `-`. `ls -t ~/.claude/projects | head -3` lists the newest.
+- The session's transcript holds what Claude wrote and called: the newest `.jsonl` in `~/.claude/projects/<folder>/`, where `<folder>` is the session's folder path with every character that isn't a letter or digit turned into `-`. `command ls -dt ~/.claude/projects/*/ | head -3` lists the newest.
 
 ## Rules
 

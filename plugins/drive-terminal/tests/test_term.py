@@ -2,6 +2,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(
     0, str(Path(__file__).resolve().parent.parent / "skills" / "drive" / "scripts")
@@ -89,6 +90,36 @@ class WaitForNew(unittest.TestCase):
         self.assertFalse(matched)
 
 
+class WaitAfterAClear(unittest.TestCase):
+    def test_a_new_match_counts_after_the_program_cleared_old_ones(self):
+        # Three prompts before the key; the program clears to one, then a new one appears.
+        reads = iter([("p", "p"), ("p\np", "p\np")])
+        now = [0.0]
+        matched, _ = term.wait_for_new(
+            lambda: next(reads),
+            r"p",
+            10,
+            baseline=("p\np\np", "p\np\np"),
+            sleep=lambda s: now.__setitem__(0, now[0] + s),
+            clock=lambda: now[0],
+        )
+        self.assertTrue(matched)
+
+
+class StartFolder(unittest.TestCase):
+    def test_refuses_a_folder_that_is_not_there_before_opening_anything(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(term.subprocess, "run") as run,
+        ):
+            with self.assertRaises(SystemExit):
+                term.start(
+                    ["x", "--cwd", str(Path(tmp) / "missing"), "--", "true"],
+                    {"XDG_RUNTIME_DIR": tmp},
+                )
+            run.assert_not_called()
+
+
 class TakeShot(unittest.TestCase):
     def test_refuses_when_the_window_could_not_be_brought_to_the_front(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -123,10 +154,16 @@ class ShotPath(unittest.TestCase):
 
 
 class KwinRaise(unittest.TestCase):
-    def test_the_script_names_the_window_by_its_title_as_a_js_string(self):
-        script = term.kwin_raise_script('drive: a"b')
-        self.assertIn('w.caption === "drive: a\\"b"', script)
+    def test_finds_the_window_by_its_class_which_the_program_cannot_change(self):
+        script = term.kwin_raise_script("drive-terminal-cc")
+        self.assertIn('w.resourceClass === "drive-terminal-cc"', script)
         self.assertIn("workspace.activeWindow = w", script)
+
+    def test_the_window_gets_that_class(self):
+        argv = term.start_argv(
+            "cc", Path("/s/d.sock"), Path("/w"), (1400, 900), ["claude"]
+        )
+        self.assertEqual(argv[argv.index("--class") + 1], "drive-terminal-cc")
 
 
 class ShotArgv(unittest.TestCase):
