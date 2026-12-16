@@ -614,6 +614,19 @@ class GuardsTest(Repo):
             self.run_script("can-merge", "run", "10", "--head", rebased)[0], 0
         )
 
+    def test_an_issue_whose_pull_requests_all_closed_goes_back_to_the_queue(self):
+        self.with_pr()
+        self.ok("closed", "run", "10", "wrong", "approach")
+        self.assertEqual(
+            self.read().find(state.ISSUES, "Issue", "#1")["State"], "queued"
+        )
+        self.ok("start", "run", "a2", "--role", "author", "--issue", "1", "--model", "m",
+                "--effort", "e")  # fmt: skip
+        self.ok("resume", "run", "--session", "s2")
+        self.assertEqual(
+            self.read().find(state.ISSUES, "Issue", "#1")["State"], "queued"
+        )
+
     def test_a_closed_pr_leaves_the_run(self):
         self.with_pr()
         self.ok("start", "run", "a1", "--role", "fix", "--pr", "10", "--model", "m",

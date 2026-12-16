@@ -663,7 +663,7 @@ def settle(state, agent_row):
         for r in state.running()
     ):
         return ""
-    issue["State"] = "review" if issue.get("PR") else "queued"
+    issue["State"] = state_from_prs(state, issue)
     return (
         f" {issue['Issue']} is back in the queue." if issue["State"] == "queued" else ""
     )
@@ -814,15 +814,31 @@ def cmd_can_merge(state, args):
     ], 0
 
 
-def settle_issue(state, row):
-    """An issue is merged once one of its PRs merged and none is still open."""
-    issue = state.find(ISSUES, "Issue", row.get("Issue"))
-    if issue is None:
-        return
+def state_from_prs(state, issue):
+    """review while a PR is open, merged once one merged and none is open, else queued."""
     prs = [state.find(PRS, "PR", n) for n in issue.get("PR", "").split()]
     states = [p.get("State") for p in prs if p is not None]
-    if "merged" in states and "open" not in states:
-        issue["State"] = "merged"
+    if "open" in states:
+        return "review"
+    return "merged" if "merged" in states else "queued"
+
+
+def settle_issue(state, row):
+    """After a PR merges or closes: its issue is merged, or back in the queue when every PR
+    closed. An issue with a running author, or one in review and waiting for the user or
+    dropped, keeps its state, but a merge still marks it merged."""
+    issue = state.find(ISSUES, "Issue", row.get("Issue"))
+    if issue is None or any(
+        r.get("Role") == "author" and r.get("For") == issue["Issue"]
+        for r in state.running()
+    ):
+        return ""
+    new = state_from_prs(state, issue)
+    if new == "merged" or issue.get("State") == "review":
+        issue["State"] = new
+    return (
+        f" {issue['Issue']} is back in the queue." if issue["State"] == "queued" else ""
+    )
 
 
 def cmd_merged(state, args):
@@ -838,10 +854,10 @@ def cmd_merged(state, args):
 def cmd_closed(state, args):
     row = state.pr(args.pr, open_=True)
     row["State"] = "closed"
-    settle_issue(state, row)
+    back = settle_issue(state, row)
     note = text(args.note)
     line = state.log(f"closed PR #{args.pr}" + (f": {note}" if note else ""))
-    return [f"{sentence(line)} {state.brief()}"], 0
+    return [f"{sentence(line)}{back} {state.brief()}"], 0
 
 
 def cmd_issue(state, args):
