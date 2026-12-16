@@ -7,8 +7,7 @@ Usage:
   term.py key NAME KEY [KEY...]   presses keys: enter, escape, down, tab, ctrl+c, ...
   term.py screen NAME [--all]     prints what the window shows (--all: with its scrollback)
   term.py wait NAME REGEX [--timeout SECONDS]
-                                  waits for a new match of REGEX since the last type or key, on
-                                  the screen or in the scrollback, then prints the screen
+                                  waits until the screen matches REGEX, then prints it
   term.py shot NAME               takes a screenshot of the window and prints its path
   term.py close NAME              closes the window and what runs in it
   term.py list                    names the windows that are open
@@ -77,8 +76,9 @@ def start_argv(name, sock, cwd, size, command):
         "--title",
         f"drive: {name}",
         # The program can change the title, not the class, so KWin finds the window by its class.
+        # Lowercase, as KWin keeps X11 classes.
         "--class",
-        f"drive-terminal-{name}",
+        f"drive-terminal-{name.lower()}",
         "--listen-on",
         f"unix:{sock}",
         "-o",
@@ -91,9 +91,6 @@ def start_argv(name, sock, cwd, size, command):
         f"initial_window_height={height}",
         "-o",
         "confirm_os_window_close=0",
-        "-o",
-        # wait counts matches in the scrollback, so it shouldn't drop lines in a long session.
-        "scrollback_lines=100000",
         "--directory",
         str(cwd),
         *command,
@@ -120,35 +117,13 @@ def screen_text(sock, everything=False):
     return ran.stdout
 
 
-def count(pattern, text):
-    return len(re.findall(pattern, text))
-
-
-def wait_for_new(
-    read,
-    pattern,
-    timeout,
-    baseline=None,
-    sleep=time.sleep,
-    clock=time.monotonic,
-    every=0.5,
-):
-    """Waits for a match that wasn't there at the baseline: more matches on the screen, or in the
-    scrollback, which catches text that scrolled off between two reads.
-
-    read returns (screen, everything). baseline is such a pair from before the last input; absent,
-    the first read. Returns (matched, the last screen).
-    """
+def wait_for(read, pattern, timeout, sleep=time.sleep, clock=time.monotonic, every=0.5):
+    """Reads the screen until pattern matches it. Returns (matched, the last screen)."""
     regex = re.compile(pattern)
-    screen, everything = baseline if baseline is not None else read()
-    on_screen, in_all = count(regex, screen), count(regex, everything)
     deadline = clock() + timeout
     while True:
-        screen, everything = read()
-        now_screen, now_all = count(regex, screen), count(regex, everything)
-        # A program that clears the screen or scrollback drops old matches: count from what's left.
-        on_screen, in_all = min(on_screen, now_screen), min(in_all, now_all)
-        if now_screen > on_screen or now_all > in_all:
+        screen = read()
+        if regex.search(screen):
             return True, screen
         if clock() >= deadline:
             return False, screen
@@ -255,14 +230,8 @@ def is_focused(sock, name):
     time.sleep(0.5)
     if has_focus(sock):
         return True
-    kwin_raise(f"drive-terminal-{name}")
+    kwin_raise(f"drive-terminal-{name.lower()}")
     return has_focus(sock)
-
-
-def snapshot(sock):
-    """The screen and the scrollback before an input, so wait looks only for what the input brings."""
-    path = sock.with_suffix(".before")
-    path.write_text(json.dumps([screen_text(sock), screen_text(sock, everything=True)]))
 
 
 def shot_argv(out, env, which=shutil.which):
@@ -311,8 +280,6 @@ def start(args, env):
     subprocess.run(start_argv(name, sock, cwd, size, command), check=True)
     for _ in range(40):
         if sock.exists() and remote(sock, "ls").returncode == 0:
-            # The first wait looks for anything the program prints from its start.
-            sock.with_suffix(".before").write_text(json.dumps(["", ""]))
             print(f"{name}: open in {cwd}, running {' '.join(command)}")
             return
         time.sleep(0.25)
@@ -343,12 +310,10 @@ def main(argv, env):
     if verb == "type":
         if len(args) != 2:
             fail("give the text as one argument: term.py type NAME 'some text'")
-        snapshot(sock)
         ran = remote(sock, "send-text", "--stdin", stdin=args[1])
     elif verb == "key":
         if len(args) < 2:
             fail("name at least one key, such as enter")
-        snapshot(sock)
         ran = remote(sock, "send-key", *args[1:])
     elif verb == "screen":
         print(screen_text(sock, everything="--all" in args[1:]), end="")
@@ -359,14 +324,7 @@ def main(argv, env):
         timeout = 120.0
         if len(args) == 4 and args[2] == "--timeout":
             timeout = float(args[3])
-        before = sock.with_suffix(".before")
-        baseline = tuple(json.loads(before.read_text())) if before.exists() else None
-        matched, text = wait_for_new(
-            lambda: (screen_text(sock), screen_text(sock, everything=True)),
-            args[1],
-            timeout,
-            baseline,
-        )
+        matched, text = wait_for(lambda: screen_text(sock), args[1], timeout)
         print(text, end="")
         if not matched:
             print(
@@ -388,7 +346,6 @@ def main(argv, env):
     elif verb == "close":
         ran = remote(sock, "close-window")
         sock.unlink(missing_ok=True)
-        sock.with_suffix(".before").unlink(missing_ok=True)
     else:
         fail(f"don't know {verb!r}: run term.py --help")
     if ran.returncode != 0:

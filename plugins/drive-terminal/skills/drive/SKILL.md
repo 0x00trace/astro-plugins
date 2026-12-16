@@ -12,7 +12,7 @@ allowed-tools: Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/term.py screen *), Bash(
 python3 ${CLAUDE_SKILL_DIR}/scripts/term.py start NAME [--cwd DIR] [--size 1400x900] -- COMMAND [ARG...]
 python3 ${CLAUDE_SKILL_DIR}/scripts/term.py type NAME 'text'          # typed as is, no Enter
 python3 ${CLAUDE_SKILL_DIR}/scripts/term.py key NAME enter            # also escape, tab, up, down, ctrl+c, ...
-python3 ${CLAUDE_SKILL_DIR}/scripts/term.py wait NAME 'REGEX' [--timeout 120]   # waits for a new match since the last type or key
+python3 ${CLAUDE_SKILL_DIR}/scripts/term.py wait NAME 'REGEX' [--timeout 120]   # prints the screen once it matches
 python3 ${CLAUDE_SKILL_DIR}/scripts/term.py screen NAME [--all]       # the screen now; --all adds the scrollback
 python3 ${CLAUDE_SKILL_DIR}/scripts/term.py shot NAME           # a screenshot of the window; prints its path
 python3 ${CLAUDE_SKILL_DIR}/scripts/term.py close NAME
@@ -22,7 +22,7 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/term.py list
 ## How to drive
 
 1. **Start it** with a short NAME and the program after `--`. Work in a scratch folder unless the task needs a real one. `start`, `type` and `key` ask for permission, since they run or type anything. Reading the screen, waiting, screenshots and closing don't. When the program exits, its window closes, and the next command says the window is gone. Read the screen before a step that may end the program.
-2. **Wait for the screen, not the clock.** After each step, `wait` for text the step will put on the screen. `wait` counts only matches that are new since the last `type` or `key`, on the screen or in the scrollback, so text from before doesn't fool it and text that scrolls past isn't missed.
+2. **Wait for the screen, not the clock.** After each step, `wait` for text the step will put on the screen and that isn't there yet. `wait` returns as soon as the screen matches, so text already on the screen matches at once and tells you nothing.
 3. **Type, then press Enter on its own.** `type` never submits. Send `key NAME enter` after it.
 4. **Read the result.** `wait` and `screen` print the text. Read the screen before each next step, as a person would.
 5. **Take a screenshot** when what matters is how it looks: colors, layout, images, or proof for a pull request. `shot` brings the window to the front, checks that it got the focus, and captures it with spectacle. It saves each screenshot as a new file in a private folder and prints the path. Open the PNG with Read to see it. If `shot` says it couldn't bring the window to the front, the user is busy in another window: try again later or ask.
@@ -41,7 +41,7 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/term.py start cc --cwd /path/to/scratch -- c
 - Pass `--permission-mode default` so the session asks before it writes. Approve only commands that read.
 - A new folder first asks whether you trust it: `key cc down`, then `key cc enter`.
 - Wait for the prompt box (its placeholder starts with `Try "`) before you type.
-- Wait for text the step itself writes, not text the autocomplete menu shows: typing `/plugin:skill` puts the skill's description on screen, and that counts as new.
+- Wait for text the step itself writes, not text the autocomplete menu shows: typing `/plugin:skill` puts the skill's description on screen.
 - A slash command opens a menu, and the first Enter only picks from it. Send `key cc escape`, wait a second, then `key cc enter`.
 - A question dialog ends with "Enter to select". Move with `key cc down` and pick with `key cc enter`. With several questions, each answer moves on to the next. In a multi-select, Enter ticks the focused option: go down to Submit, press Enter, then Enter again on "Submit answers".
 - A permission prompt asks "Do you want to proceed?" or "Do you want to make this edit to FILE?". Enter picks Yes, Escape says no. Read the command first and approve only commands that read.

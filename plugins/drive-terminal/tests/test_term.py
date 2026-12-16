@@ -51,59 +51,37 @@ class StartArgv(unittest.TestCase):
         self.assertNotIn("--hold", argv)
         self.assertEqual(argv[argv.index("/w") + 1 :], ["ls", "-l"])
 
-    def test_keeps_a_long_scrollback_so_wait_can_count_matches(self):
-        argv = term.start_argv(
-            "demo", Path("/s/d.sock"), Path("/w"), (1400, 900), ["ls"]
-        )
-        self.assertIn("scrollback_lines=100000", argv)
-
     def test_size(self):
         self.assertEqual(term.parse_size("1400x900"), (1400, 900))
         with self.assertRaises(SystemExit):
             term.parse_size("big")
 
 
-class WaitForNew(unittest.TestCase):
-    def test_sees_text_that_scrolled_off_the_screen_between_two_reads(self):
-        # The screen never shows BUILD OK, but the scrollback gains it.
-        reads = iter([("$ make", "$ make"), ("tests...", "$ make\nBUILD OK\ntests...")])
+class WaitFor(unittest.TestCase):
+    def test_returns_the_screen_once_it_matches(self):
+        screens = iter(["loading", "loading", "ready> "])
         now = [0.0]
-        matched, _ = term.wait_for_new(
-            lambda: next(reads),
-            r"BUILD OK",
+        matched, text = term.wait_for(
+            lambda: next(screens),
+            r"ready>",
             10,
             sleep=lambda s: now.__setitem__(0, now[0] + s),
             clock=lambda: now[0],
         )
         self.assertTrue(matched)
+        self.assertEqual(text, "ready> ")
 
-    def test_ignores_a_match_that_was_there_before(self):
-        reads = iter([("done", "done")] + [("done", "done")] * 10)
+    def test_gives_up_at_the_timeout_with_the_last_screen(self):
         now = [0.0]
-        matched, _ = term.wait_for_new(
-            lambda: next(reads),
-            r"done",
+        matched, text = term.wait_for(
+            lambda: "still loading",
+            r"ready",
             2,
             sleep=lambda s: now.__setitem__(0, now[0] + s),
             clock=lambda: now[0],
         )
         self.assertFalse(matched)
-
-
-class WaitAfterAClear(unittest.TestCase):
-    def test_a_new_match_counts_after_the_program_cleared_old_ones(self):
-        # Three prompts before the key; the program clears to one, then a new one appears.
-        reads = iter([("p", "p"), ("p\np", "p\np")])
-        now = [0.0]
-        matched, _ = term.wait_for_new(
-            lambda: next(reads),
-            r"p",
-            10,
-            baseline=("p\np\np", "p\np\np"),
-            sleep=lambda s: now.__setitem__(0, now[0] + s),
-            clock=lambda: now[0],
-        )
-        self.assertTrue(matched)
+        self.assertEqual(text, "still loading")
 
 
 class StartFolder(unittest.TestCase):
@@ -161,7 +139,7 @@ class KwinRaise(unittest.TestCase):
 
     def test_the_window_gets_that_class(self):
         argv = term.start_argv(
-            "cc", Path("/s/d.sock"), Path("/w"), (1400, 900), ["claude"]
+            "CC", Path("/s/d.sock"), Path("/w"), (1400, 900), ["claude"]
         )
         self.assertEqual(argv[argv.index("--class") + 1], "drive-terminal-cc")
 
