@@ -13,6 +13,7 @@
 /orchestrate:orchestrate 12 15      # work on issues 12 and 15
 /orchestrate:orchestrate 12 15 18 --max 2   # at most 2 subagents at a time
 /orchestrate:orchestrate 12 15 --name v04   # call the run v04
+/orchestrate:orchestrate 12 15 18 --max-prs 2 --max-hours 6   # stop after 2 merged pull requests or 6 hours
 /orchestrate:orchestrate resume v04         # continue run v04 in a new session
 ```
 
@@ -28,11 +29,25 @@ Claude runs the skill only when you type the command. Typing it gives the run th
 | Report | Lists each issue with its pull requests, model and effort, what the verifier checked, the commit the default branch is at, and what remains open. |
 | Resume | With `resume <name>`, continues the run from its state file in a new session. |
 
+### Run limits
+
+A run can stop on its own at a limit:
+
+| Option | What it counts |
+| --- | --- |
+| `--max-hours H` | Hours that sessions ran the run, from start or `resume` to the end of each session. |
+| `--max-tokens N` | Tokens of every session that ran the run, its subagents included. Takes `500k` or `2m`. Needs the [long-run](../long-run) plugin. |
+| `--max-prs N` | Pull requests the run merged. |
+
+The state file keeps the limits, so they still hold after `resume`. `state.py set <name> max-prs=2` changes one and `max-prs=none` drops it. Right before it starts each subagent, the run runs `state.py check <name> --role <role>`. It starts no new author once the merged pull requests plus those still open would make `--max-prs`. Once a limit is reached, it starts nothing new and merges nothing more, lets the running subagents finish, records the limit as the journal's last line, stops, and lists what is left.
+
+The token limit reads long-run's `usage.py --totals`. Without long-run it can't be checked: the run says so at the start and stops only for the other limits.
+
 ## State file and resume
 
 A run keeps its state in `.orchestrate/<name>.md` at the top of the main checkout, written by the plugin's `scripts/state.py`. Git ignores it: the `.orchestrate` folder holds a `.gitignore` that ignores everything in it, so no tracked file changes, and `git check-ignore .orchestrate/<name>.md` prints the path. The file has five sections:
 
-- Run: whether the run is running or stopped, the repository, the default branch, the limit, the session that runs it and when it started.
+- Run: whether the run is running or stopped, the repository, the default branch, the limit on subagents, the run limits and the hours used so far, the session that runs it and when it started.
 - Issues: each issue the run took, in queue order, with its state (queued, running, review, merged, needs-user or dropped) and its pull requests.
 - Agents: each subagent it started, with its role (author, fix or verifier), its issue or pull request, model, effort, state and worktree.
 - Pull requests: each pull request that its authors opened, with its branch and author, whether it's open, merged or closed, the commit a verifier checked and the result, whether the merge go-ahead covers it, and its merge commit.
@@ -73,6 +88,7 @@ The repository's instructions (`AGENTS.md`, `CLAUDE.md` and the documents they l
 - `git` and `gh`, logged in to an account that can push to the repository and merge its pull requests.
 - Python 3.11 or later, for the state script.
 - The Codex CLI, only for tasks handed to Codex.
+- The long-run plugin, only for `--max-tokens`.
 - The github-tracking plugin, only for tracking issues on a board. `gh` then needs the `project` scope.
 
 ## Tests
