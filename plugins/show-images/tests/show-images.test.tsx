@@ -28,8 +28,6 @@ type Disk = {
   result: unknown
   // How the conversion ends: ffmpeg is missing, fails, or writes the PNG.
   convert?: 'missing' | 'fails' | 'hangs' | 'ok'
-  // What ffmpeg turns a picture into when it isn't told to shrink it: a 1280×720 PNG of about a megabyte.
-  unshrunk?: 'wide'
   // Pictures already on the shelf, as a session left them before the plugin reloaded.
   shelf?: unknown[]
 }
@@ -38,12 +36,16 @@ type Disk = {
 function engine(on: On, disk: Disk) {
   const seen = { runs: [] as { argv: string[]; stdin?: string; timeoutMs?: number }[], files: [] as string[], logs: [] as string[], busy: 0, mostBusy: 0 }
   const state = new Map<string, { value: unknown; version: number }>()
-  on('state.get', (_, e) => ({ value: state.get(e.key) ?? (disk.shelf ? { value: { shape: 'shelf-4', value: disk.shelf }, version: 1 } : { value: undefined, version: 0 }) }))
+  if (disk.shelf) state.set('shelf', { value: { shape: 'shelf-4', value: disk.shelf }, version: 1 })
+  on('state.get', (_, e) => ({ value: state.get(e.key) ?? { value: undefined, version: 0 } }))
   on('state.set', (_, e) => {
     // The engine refuses a value over 4 MiB of JSON.
     const chars = JSON.stringify(e.value).length
     if (chars > 4194304) throw new Error(`$.state.set: the value is ${chars} characters, over the 4194304 limit`)
-    const version = (state.get(e.key)?.version ?? 0) + 1
+    // Like the engine, a write made against an older version is refused, and update() tries again.
+    const now = state.get(e.key)?.version ?? 0
+    if (e.ifVersion !== undefined && e.ifVersion !== now) return { value: { isSet: false, version: now } }
+    const version = now + 1
     state.set(e.key, { value: e.value, version })
     return { value: { isSet: true, version } }
   })
@@ -68,11 +70,10 @@ function engine(on: On, disk: Disk) {
     }
     seen.busy++
     seen.mostBusy = Math.max(seen.mostBusy, seen.busy)
-    await new Promise(done => setTimeout(done, 5))
+    for (let i = 0; i < 20; i++) await Promise.resolve()
     seen.busy--
     const ok = (disk.convert ?? 'ok') === 'ok'
-    const out = disk.unshrunk === 'wide' && !e.argv[2]?.includes('scale=') ? WIDE + 'A'.repeat(1_000_000) : PNG
-    return { value: { exitCode: ok ? 0 : 1, stdout: ok ? out + '\n' : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    return { value: { exitCode: ok ? 0 : 1, stdout: ok ? PNG + '\n' : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
@@ -352,14 +353,27 @@ test('images from two tools a script runs at once all show under its row, each o
   await ui.unmount()
 })
 
-test('a big JPEG is labelled with its real size, not the shrunk one', async ($, on) => {
-  engine(on, { result: READ_JPEG, unshrunk: 'wide' })
+test('a big JPEG that Read loads is shrunk in one ffmpeg run and labelled with the size Read reports', async ($, on) => {
+  const seen = engine(on, { result: { ...READ_JPEG, file: { ...READ_JPEG.file, dimensions: { originalWidth: 1280, originalHeight: 720 } } } })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'Read', file_path: '/work/photo.jpg', tool_use_id: 'toolu_jpg' })
 
+  expect(seen.runs).toHaveLength(1)
+  expect(seen.runs[0]?.argv[2]).toContain('scale=')
   const ui = await $.ui.mount(row('toolu_jpg'))
   expect((await ui.find({ type: 'Image' }))?.props.source).toEqual({ png: PNG })
   expect((await ui.find({ type: 'Text', text: /photo\.jpg/ }))?.text).toBe('photo.jpg (1280×720)')
+  await ui.unmount()
+})
+
+test('a JPEG from another tool is labelled with the size ffmpeg gave it', async ($, on) => {
+  const seen = engine(on, { result: { content: [{ type: 'image', data: '/9j/4AAQ', mimeType: 'image/jpeg' }] } })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'mcp__firefox__screenshot_page', tool_use_id: 'toolu_shot' })
+
+  expect(seen.runs).toHaveLength(1)
+  const ui = await $.ui.mount(row('toolu_shot'))
+  expect((await ui.find({ type: 'Text', text: /screenshot_page/ }))?.text).toBe('firefox__screenshot_page (48×27)')
   await ui.unmount()
 })
 

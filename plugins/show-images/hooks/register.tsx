@@ -19,7 +19,8 @@ const running: string[] = []
 // Claude Code doesn't say which call started a script, so this is the best guess.
 let lastTop: string | undefined
 
-type Found = { base64: string; mime: string }
+// size: the picture's real size, where the tool says it (Read does).
+type Found = { base64: string; mime: string; size?: { width: number; height: number } }
 
 /** Every base64 image block in a tool result, in the shapes MCP and the API use. */
 function findImages(value: unknown, out: Found[] = [], depth = 0): Found[] {
@@ -64,6 +65,14 @@ function pngSize(base64: string): { width: number; height: number } | undefined 
 /** How many bytes a base64 text holds. */
 const byteSize = (base64: string) => Math.floor((base64.length * 3) / 4)
 
+/** The real size Read reports for an image, when it gives one. */
+function readSize(file: Record<string, unknown>) {
+  const d = file.dimensions as Record<string, unknown> | undefined
+  const width = d?.originalWidth
+  const height = d?.originalHeight
+  return typeof width === 'number' && typeof height === 'number' && width > 0 && height > 0 ? { width, height } : undefined
+}
+
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 
 // The widest a big PNG is kept. A 1280×720 screenshot shrunk to it is about a quarter of its bytes,
@@ -87,16 +96,21 @@ async function runFfmpeg($: EngineInterface, base64: string, shrink: boolean): P
 }
 
 /**
- * The image as PNG bytes with its size as loaded; undefined when it can't be read or converted.
- * A big wide picture is shrunk to MAX_WIDTH, and kept as it is when ffmpeg can't do that.
+ * The image as PNG bytes with its size as loaded; undefined when it can't be read or converted. Each picture
+ * gets at most one ffmpeg run: a JPEG, GIF or WebP is converted and, when wider than MAX_WIDTH, shrunk in the
+ * same pass; a big wide PNG is shrunk, and kept as it is when ffmpeg can't do that. The size comes from what
+ * Read reports, then the PNG's own header, then, for other tools' JPEG, GIF and WebP, the shrunk picture.
  */
 async function toPng($: EngineInterface, found: Found): Promise<Pick<Picture, 'png' | 'width' | 'height'> | undefined> {
   // A file named .png can hold a JPEG, so the bytes decide.
-  const png = pngSize(found.base64) !== undefined ? found.base64 : await runFfmpeg($, found.base64, false)
-  const size = png === undefined ? undefined : pngSize(png)
-  if (png === undefined || size === undefined) return undefined
-  const shrunk = size.width > MAX_WIDTH && byteSize(png) > SHRINK_OVER ? await runFfmpeg($, png, true) : undefined
-  return { png: shrunk ?? png, ...size }
+  const original = pngSize(found.base64)
+  if (original === undefined) {
+    const png = await runFfmpeg($, found.base64, true)
+    const size = png === undefined ? undefined : pngSize(png)
+    return png === undefined || size === undefined ? undefined : { png, ...(found.size ?? size) }
+  }
+  const shrunk = original.width > MAX_WIDTH && byteSize(found.base64) > SHRINK_OVER ? await runFfmpeg($, found.base64, true) : undefined
+  return { png: shrunk ?? found.base64, ...(found.size ?? original) }
 }
 
 /** Fits a picture into the width given, cells being about twice as tall as wide. */
@@ -187,7 +201,7 @@ export const register: Register = on => {
       const isRead = e.tool === 'Read'
       const found: Found[] =
         isRead && result?.type === 'image' && file !== undefined
-          ? [{ base64: String(file.base64), mime: String(file.type) }]
+          ? [{ base64: String(file.base64), mime: String(file.type), size: readSize(file) }]
           : isRead
             ? []
             : findImages(ran.result).slice(0, 8)
