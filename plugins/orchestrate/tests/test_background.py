@@ -7,6 +7,7 @@ import io
 import json
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -31,14 +32,15 @@ LAUNCH_SPEC = importlib.util.spec_from_file_location("long_run_launch", LAUNCH_P
 launch = importlib.util.module_from_spec(LAUNCH_SPEC)
 LAUNCH_SPEC.loader.exec_module(launch)
 
-FAKE_LAUNCH = """import json, os, sys
+FAKE_LAUNCH = """import json, os, sys, time
 from pathlib import Path
 Path(__file__).with_name("called.json").write_text(
     json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()})
 )
 print("Run: long-run-orchestrate-run, with claude --bg.")
 if "--dry-run" not in sys.argv:
-    print("Session backgrounded · abc12345")
+    print("Session backgrounded · abc12345", flush=True)
+time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
 sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 """
 
@@ -172,6 +174,53 @@ class Background(unittest.TestCase):
         self.assertNotIn("backgrounded", out)
         self.assertEqual(self.journal(), before)
 
+    def test_dry_run_writes_no_plan(self):
+        code, _, err = self.run_script("run", "--dry-run")
+        self.assertEqual(code, 0, err)
+        self.assertFalse((self.repo / ".orchestrate" / "background").exists())
+        plan = Path(json.loads(self.called.read_text(encoding="utf-8"))["argv"][0])
+        self.assertEqual(plan.name, "orchestrate-run.md")
+
+    def test_passes_without_launch_options_on(self):
+        code, _, err = self.run_script("run", "--without-launch-options")
+        self.assertEqual(code, 0, err)
+        argv = json.loads(self.called.read_text(encoding="utf-8"))["argv"]
+        self.assertIn("--without-launch-options", argv)
+
+    def test_stops_waiting_for_launch_py(self):
+        env = {"FAKE_SLEEP": "8"}
+        with (
+            mock.patch.dict("os.environ", env),
+            mock.patch.object(background, "LAUNCH_TIMEOUT", 1, create=True),
+        ):
+            start = time.monotonic()
+            code, out, err = self.run_script("run")
+            took = time.monotonic() - start
+        self.assertLess(took, 5, f"waited {took:.1f} s for launch.py")
+        self.assertEqual(code, 3, err)
+        self.assertIn("claude agents", out)
+        self.assertTrue(self.journal()[-1].endswith("id abc12345"))
+
+    def test_refuses_a_symlinked_plan_folder(self):
+        outside = Path(self.tmp.name) / "outside"
+        outside.mkdir()
+        (self.repo / ".orchestrate" / "background").symlink_to(outside)
+        code, _, err = self.run_script("run")
+        self.assertEqual(code, 2, err)
+        self.assertIn("symlink", err)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_refuses_a_symlinked_plan(self):
+        target = Path(self.tmp.name) / "target.txt"
+        target.write_text("keep", encoding="utf-8")
+        folder = self.repo / ".orchestrate" / "background"
+        folder.mkdir()
+        (folder / "orchestrate-run.md").symlink_to(target)
+        code, _, err = self.run_script("run")
+        self.assertEqual(code, 2, err)
+        self.assertIn("symlink", err)
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep")
+
     def test_runs_from_the_main_checkout(self):
         tree = Path(self.tmp.name).resolve() / "tree"
         git(self.repo, "worktree", "add", "-q", str(tree))
@@ -213,14 +262,14 @@ class Background(unittest.TestCase):
         self.assertIn("can't list the plugins", err)
 
     def test_plan_goal_suits_launch_py(self):
-        self.run_script("run", "--dry-run")
+        self.run_script("run")
         goal = launch.goal(self.plan())
         self.assertLessEqual(len(goal), launch.GOAL_LIMIT)
         self.assertIn("run run: stopped", goal)
         self.assertIn(str(self.repo / ".orchestrate" / "run.md"), goal)
 
     def test_plan_reads_the_skill_by_its_path(self):
-        self.run_script("run", "--dry-run")
+        self.run_script("run")
         plan = self.plan()
         self.assertIn(str(background.SKILL), plan)
         self.assertTrue(background.SKILL.is_file())
@@ -228,7 +277,7 @@ class Background(unittest.TestCase):
         self.assertIn("stop run '<reason>'", plan)
 
     def test_plan_stays_out_of_git(self):
-        self.run_script("run", "--dry-run")
+        self.run_script("run")
         self.assertEqual(git(self.repo, "status", "--porcelain"), "")
 
 

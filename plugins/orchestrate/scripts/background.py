@@ -8,8 +8,11 @@ with --lean. launch.py starts "claude --bg" with a compaction window of 100k tok
 that holds once state.py stop has ended the run. When launch.py's output names the new
 session's id, the script adds it to the run's journal.
 
-Exit codes: launch.py's own, so 0 when the run started and its /goal took the condition and 3
-when it started without that check; 2 when the run doesn't exist or long-run isn't on.
+Exit codes: launch.py's own, so 0 when the run started and its /goal took the condition, 3
+when it started without that check, and 1 or 2 when it didn't start. This script returns 2
+itself when the run doesn't exist, long-run isn't on or the plan's path is a symlink, and 3
+when launch.py doesn't finish in LAUNCH_TIMEOUT seconds. A dry run writes its plan in a
+temporary folder.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +38,12 @@ STARTED = re.compile(r"backgrounded\W+([0-9a-f]{6,})")
 NO_LONG_RUN = (
     "background runs need the long-run plugin, and it isn't on. Install it or turn it on "
     "with /plugin, or run in this session instead: /orchestrate:orchestrate resume {name}"
+)
+# launch.py starts the session, then reads its log for up to about a minute.
+LAUNCH_TIMEOUT = 150
+TIMED_OUT = (
+    "launch.py didn't finish in {seconds} seconds. The session may have started anyway: "
+    "check with claude agents."
 )
 
 
@@ -165,6 +175,38 @@ def record(repo, name, text):
     return err.getvalue().strip() if code else ""
 
 
+def write_plan(repo, name, folder):
+    """Writes the plan for long-run in folder and returns its path."""
+    if folder.is_symlink():
+        raise state.Fail(f"{folder} is a symlink; remove it and start again")
+    folder.mkdir(exist_ok=True)
+    plan = folder / f"orchestrate-{name}.md"
+    if plan.is_symlink():
+        raise state.Fail(f"{plan} is a symlink; remove it and start again")
+    plan.write_text(plan_text(name, repo), encoding="utf-8")
+    return plan
+
+
+def start(command, repo):
+    """Runs launch.py and returns its exit code, None if it took too long, and its output."""
+    try:
+        done = subprocess.run(
+            command,
+            cwd=repo,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=LAUNCH_TIMEOUT,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as e:
+        output = e.stdout or ""
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", "replace")
+        return None, output
+    return done.returncode, done.stdout
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(
         prog="background.py",
@@ -172,46 +214,60 @@ def main(argv=None):
     )
     p.add_argument("name", help="the run's name, as state.py init gave it")
     p.add_argument("-C", dest="directory", default=".", help="run as if started here")
-    p.add_argument("--model", help="the run's model; this session's by default")
+    p.add_argument(
+        "--model", help="the run's model; the one this session started with by default"
+    )
     p.add_argument("--effort", help="the run's effort level")
+    p.add_argument(
+        "--without-launch-options",
+        action="store_true",
+        help="start it without this session's launch options, when launch.py can't read them",
+    )
     p.add_argument("--dry-run", action="store_true", help="show the options only")
     p.add_argument(
         "--launch", type=Path, help="long-run's launch.py, if not the one on"
     )
     p.add_argument("--plugins-json", help="claude plugin list --json output, for tests")
     args = p.parse_args(argv)
-    try:
-        repo = state.main_checkout(Path(args.directory))
-        state.load(repo, args.name)
-        entries = plugins(args.plugins_json)
-        launch = args.launch or find_launch(entries)
-        if launch is None:
-            raise state.Fail(NO_LONG_RUN.format(name=args.name))
-        plans = state.folder(repo) / PLANS
-        plans.mkdir(exist_ok=True)
-        plan = plans / f"orchestrate-{args.name}.md"
-        plan.write_text(plan_text(args.name, repo), encoding="utf-8")
-    except state.Fail as e:
-        print(f"background.py: {e}", file=sys.stderr)
-        return e.code
-    except OSError as e:
-        print(f"background.py: {e}", file=sys.stderr)
-        return 2
-    command = [sys.executable, str(launch), str(plan), "--runtime", "claude", "--lean"]
-    for id_ in keep_ids(entries):
-        command += ["--keep-plugin", id_]
-    for option in ("model", "effort"):
-        if getattr(args, option):
-            command += [f"--{option}", getattr(args, option)]
-    if args.dry_run:
-        command.append("--dry-run")
-    done = subprocess.run(
-        command, cwd=repo, capture_output=True, text=True, check=False
-    )
-    output = (done.stdout + done.stderr).strip()
+    with tempfile.TemporaryDirectory() as scratch:
+        try:
+            repo = state.main_checkout(Path(args.directory))
+            state.load(repo, args.name)
+            entries = plugins(args.plugins_json)
+            launch = args.launch or find_launch(entries)
+            if launch is None:
+                raise state.Fail(NO_LONG_RUN.format(name=args.name))
+            # A dry run writes nothing in the repository.
+            folder = Path(scratch) if args.dry_run else state.folder(repo) / PLANS
+            plan = write_plan(repo, args.name, folder)
+        except state.Fail as e:
+            print(f"background.py: {e}", file=sys.stderr)
+            return e.code
+        except OSError as e:
+            print(f"background.py: {e}", file=sys.stderr)
+            return 2
+        command = [
+            sys.executable,
+            str(launch),
+            str(plan),
+            "--runtime",
+            "claude",
+            "--lean",
+        ]
+        for id_ in keep_ids(entries):
+            command += ["--keep-plugin", id_]
+        for option in ("model", "effort"):
+            if getattr(args, option):
+                command += [f"--{option}", getattr(args, option)]
+        if args.without_launch_options:
+            command.append("--without-launch-options")
+        if args.dry_run:
+            command.append("--dry-run")
+        code, output = start(command, repo)
+    output = output.strip()
     if output:
         print(output)
-    found = STARTED.search(done.stdout)
+    found = STARTED.search(output)
     if found and not args.dry_run:
         error = record(
             repo,
@@ -220,7 +276,10 @@ def main(argv=None):
         )
         if error:
             print(f"background.py: the run started, but {error}", file=sys.stderr)
-    return done.returncode
+    if code is None:
+        print(TIMED_OUT.format(seconds=LAUNCH_TIMEOUT))
+        return 3
+    return code
 
 
 if __name__ == "__main__":
