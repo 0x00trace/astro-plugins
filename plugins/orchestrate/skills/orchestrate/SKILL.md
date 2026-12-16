@@ -1,8 +1,8 @@
 ---
 name: orchestrate
-description: "Runs this session as an orchestrator: hands issues to subagents with a model and effort chosen per task, at most 3 at a time unless the user sets another limit, verifies each pull request, merges it and fast-forwards the default branch. Keeps the run's state in .orchestrate/<name>.md, which a later session resumes from. Use when the user types /orchestrate:orchestrate, optionally with issue numbers, --max N and --name NAME, or resume NAME."
+description: "Runs this session as an orchestrator: hands issues to subagents with a model and effort chosen per task, at most 3 at a time unless the user sets another limit, verifies each pull request, merges it and fast-forwards the default branch. Keeps the run's state in .orchestrate/<name>.md, which a later session resumes from. Use when the user types /orchestrate:orchestrate, optionally with issue numbers, --max N, --max-hours H, --max-tokens N, --max-prs N and --name NAME, or resume NAME."
 disable-model-invocation: true
-argument-hint: "[issue numbers] [--max N] [--name NAME] | resume NAME"
+argument-hint: "[issue numbers] [--max N] [--max-hours H] [--max-tokens N] [--max-prs N] [--name NAME] | resume NAME"
 allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/state.py' *)
 ---
 
@@ -27,12 +27,30 @@ Each turn of this thread reads its whole context again, so it costs the context'
 
 A subagent's turns cost the same way. Use `subagent_type: "long-run:worker"` when the agent list has it: it compacts before 100k tokens, keeps long output in files, and ends with a short report. Otherwise use `general-purpose` and put those rules in the prompt. Give each subagent one issue, and split an issue that needs more than one context.
 
+### Run limits
+
+The user can cap a run with `--max-hours H`, `--max-tokens N` and `--max-prs N` in $ARGUMENTS. Pass them to `state.py init`. The state file keeps them, so they still hold after `resume`. Change one later with `state.py set NAME max-prs=2`, or drop it with `max-prs=none`.
+
+- `--max-hours` counts the hours the run ran, from the times in its journal: from `init` to `stop`, leaving out the time it was stopped or no session ran it. A session that ended without `stop` counts until its last journal line, even when `claude --resume` brings the same session back.
+- `--max-tokens` counts the tokens of every session that ran the run, its subagents included, from long-run's `usage.py --totals`. Every turn counts its whole context again, cache reads included, so the count climbs fast: a small run that merged one pull request counted about 1.4m. Set it in the tens of millions, such as `50m` or `200m`; it also takes `k` and `b`. A session counts whole, including its work before the run started. When `usage.py` can't read one of the sessions, `check` counts the others and names the one it left out.
+- `--max-prs` counts the run's merged pull requests.
+
+Right before each subagent starts, author, fix or verifier, run `state.py check NAME --role ROLE`:
+
+- Exit 0: start it.
+- Exit 3, for an author only: the merged pull requests plus those open or being written already make max-prs. Start no author now. Go on with verifiers and fixes, and check again when a pull request closes without a merge or an author ends without opening one.
+- Exit 1: a limit is reached. Start nothing new, and merge nothing more (`can-merge` refuses once max-prs is reached). Let each running subagent finish and record its report, or, when the user wants to stop at once, tell it with SendMessage to push its work and report. Then run `state.py stop NAME '<the line check printed>'`, so that the journal's last line names the limit, and tell the user what is left: the open pull requests, and the issues still queued.
+- Exit 2: `check` itself failed, so the limits can't be checked. Start nothing new, as for exit 1, and tell the user the error it printed.
+
+Without the long-run plugin, `usage.py` isn't there and the token limit can't be checked. `init` says so, and `check` adds a `can't check the token limit` line and goes on. Tell the user at the start that the run won't stop for tokens, and that the other limits still hold.
+
 ## State file
 
 The run keeps its state in `.orchestrate/<name>.md` at the top of the main checkout: the issues it took, in queue order, each subagent with its role, model and effort, each pull request with its verification and whether the go-ahead covers it, and a journal with one line per step. The folder's own `.gitignore` makes git ignore it. Change the file only with the script: it checks each step against the file, adds the journal line, and prints one short line.
 
 ```
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py init NAME 12 15 --repo OWNER/REPO --branch main --max 3 --session ${CLAUDE_SESSION_ID}
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py check NAME --role author   # before each start; see "Run limits"
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py show NAME      # the run in a few lines; `list` names the runs
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py take NAME 18   # add issues to the end of the queue
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py start NAME AGENT --role author --issue 12 --model opus --effort xhigh --worktree PATH
@@ -61,14 +79,14 @@ With `resume` in $ARGUMENTS, follow "Resume" instead.
 3. Run `git fetch origin`, `gh issue list --state open`, `gh pr list --state open` and `git worktree list`, and check with ListAgents for other sessions in the repository.
 4. If $ARGUMENTS names issues, take those. Otherwise propose the open issues that no session claims (no `in progress` label, no open pull request and no unreleased claim comment), and ask the user which to start with. On a board, also leave out the issues that `board.py show` lists under In Progress, In Review or Waiting on you, or marks `(blocked by`. Ask before taking over an issue that another session has claimed, such as one at In Progress, In Review or Waiting on you on the board. Say which limit you use, and whether the run tracks on a board.
 5. Run two issues at the same time only when they change different files, or tell each subagent which shared files to avoid.
-6. Create the run's state file with `state.py init`, named by `--name` in $ARGUMENTS or else by you, short, such as after the milestone. Tell the user the name: `/orchestrate:orchestrate resume <name>` continues the run in a later session.
+6. Create the run's state file with `state.py init`, with the limits of $ARGUMENTS (see "Run limits"), named by `--name` in $ARGUMENTS or else by you, short, such as after the milestone. Tell the user the name: `/orchestrate:orchestrate resume <name>` continues the run in a later session.
 
 ## Resume
 
-`/orchestrate:orchestrate resume NAME` continues a run from its state file in a new session, such as after the session that ran it ended. Without a name, run `state.py list` and ask which run to resume. A `--max N` with it sets the limit: `state.py set NAME max=N`.
+`/orchestrate:orchestrate resume NAME` continues a run from its state file in a new session, such as after the session that ran it ended. Without a name, run `state.py list` and ask which run to resume. A `--max N` with it sets the limit: `state.py set NAME max=N`. So do the run limits: `--max-prs N` is `state.py set NAME max-prs=N`.
 
 1. Read the repository's instructions, find out whether the run tracks its issues on a board, as "Track on the board" says, and run `git fetch origin`, `gh pr list --state open` and `git worktree list`.
-2. Run `state.py show NAME`. If the session it names still runs (ListAgents or `claude agents` lists it), stop and tell the user: two sessions would run the same issues.
+2. Run `state.py show NAME`. If the session it names is not this one (${CLAUDE_SESSION_ID}) and still runs (ListAgents or `claude agents` lists it), stop and tell the user: two sessions would run the same issues.
 3. Run `state.py resume NAME --session ${CLAUDE_SESSION_ID}`. It records the subagents that were running as lost, since they ended with their session, and sets a lost author's issue from its pull requests: in review while one is open, merged once one merged, and back in the queue when none is open or merged.
 4. Look in the worktree of each lost author or fix that still has one. If an open pull request from this repository, not a fork, has that worktree's branch as its head and the worktree's HEAD as its head commit (`gh pr list --head <branch> --json number,headRefOid,isCrossRepository` against `git -C <worktree> rev-parse HEAD`), record it with `state.py pr` for that author: the file records it as the run's own. If the branch has commits and no pull request, tell the issue's next author to continue from it.
 5. Carry on with the run: verify each open pull request in the file that has no passing verification at its head, merge those that pass, then start the queued issues. Leave every other pull request alone, even one that closes an issue of the run.
@@ -105,7 +123,7 @@ Raise the level when a task fails. When a subagent reports a task as unresolved,
 
 ## Start a subagent
 
-- Run `git fetch origin` right before each start.
+- Run `git fetch origin` and `state.py check NAME --role ROLE` right before each start, and follow "Run limits" when `check` doesn't exit 0.
 - Use `tools.Agent` with `isolation: "worktree"`, the subagent type from "Limit and tokens", and the model and effort from the table.
 - Record each subagent, author, fix or verifier, with `state.py start` as soon as `tools.Agent` returns, and its report when it comes: `state.py pr` for an author's pull request, `state.py verify` for a verifier's result, and `state.py end` for any other report.
 - The prompt is self-contained. It tells the subagent to:

@@ -20,7 +20,8 @@ without an older one dropping them. A file with a newer format number is refused
 
 Each command prints one short line, or a few for show and resume, since the orchestrator's main
 thread reads it at every step. Each command that changes the file adds one journal line.
-can-merge exits 1 when the answer is no; any other problem exits 2.
+can-merge exits 1 when the answer is no. check exits 1 when a limit is reached and 3 when only
+a new author must wait. Any other problem exits 2.
 
 Runs on Python 3.11 with only the standard library.
 """
@@ -60,7 +61,8 @@ TEXT_MAX = 300
 
 ROLES = ("author", "fix", "verifier")
 ISSUE_STATES = ("queued", "running", "review", "merged", "needs-user", "dropped")
-SETTABLE = ("max", "repo", "branch", "session")
+LIMITS = ("max-hours", "max-tokens", "max-prs")
+SETTABLE = ("max", "repo", "branch", "session", *LIMITS)
 
 RUN = "Run"
 ISSUES = "Issues"
@@ -469,6 +471,7 @@ def cmd_init(repo, args):
     state_path(repo, args.name)
     if args.max < 1:
         raise Fail("--max must be 1 or more")
+    limits = init_limits(args)
     for value, pattern, what in (
         (args.repo, REPO, "--repo"),
         (args.branch, WORD, "--branch"),
@@ -488,7 +491,12 @@ def cmd_init(repo, args):
             )
         state = new_state(args)
         save(repo, state)
-    return [f"Created {FOLDER}/{args.name}.md, which git ignores. {state.brief()}"], 0
+    lines = [f"Created {FOLDER}/{args.name}.md, which git ignores. {state.brief()}"]
+    if limits["max-tokens"]:
+        why = token_problem(state, usage_script(args))
+        if why:
+            lines.append(f"The token limit can't be checked: {why}.")
+    return lines, 0
 
 
 def new_state(args):
@@ -502,11 +510,14 @@ def new_state(args):
         "started": now(),
         "format": FORMAT,
     }
+    limits = init_limits(args)
+    state.run.update(limits)
     issues = unique(args.issues)
     for number in issues:
         state.add(ISSUES, {"Issue": f"#{number}", "State": "queued"})
     state.log(
         f"start run {args.name}: issues {numbers([f'#{n}' for n in issues], 20)}, max {args.max}"
+        + limits_text(limits)
     )
     return state
 
@@ -544,6 +555,10 @@ def cmd_show(state, args):
             f"go-ahead {row.get('Go-ahead') or 'no'}"
         )
     lines.append(f"merged PRs: {merged}")
+    if any(run.get(key) for key in LIMITS):
+        lines.append(
+            f"limits: {limits_text(run)[2:]}; {hours_used(state):.1f} hours used"
+        )
     if state.other:
         lines.append("other sections: " + ", ".join(state.other))
     last = state.journal[-args.journal :] if args.journal > 0 else []
@@ -813,6 +828,8 @@ def cmd_can_merge(state, args):
         ], 1
     if row.get("State") != "open":
         return [f"no: PR #{args.pr} is {row.get('State') or 'not open'}"], 1
+    if prs_reached(state):
+        return [f"no: {prs_reached(state)}"], 1
     if row.get("Go-ahead") != "yes":
         return [f"no: the go-ahead doesn't cover PR #{args.pr}"], 1
     verified = row.get("Verified", "")
@@ -894,10 +911,14 @@ def cmd_set(state, args):
         if key == "max":
             if not value.isdigit() or int(value) < 1:
                 raise Fail("max must be 1 or more")
+        elif key in LIMITS:
+            value = limit_value(key, value)
         else:
             checked(REPO if key == "repo" else WORD, value, key)
+        if key == "session":
+            remember_session(state)
         state.run[key] = value
-        changes.append(f"{key} {value}")
+        changes.append(f"{key} {value or 'none'}")
     line = state.log("set " + ", ".join(changes))
     return [f"{sentence(line)} {state.brief()}"], 0
 
@@ -906,6 +927,11 @@ def cmd_log(state, args):
     line = text(args.text)
     if not line:
         raise Fail("there's no text to log")
+    if line.split(" ", 1)[0].rstrip(":").lower() in ("stop", "resume"):
+        raise Fail(
+            "a journal line that starts with stop or resume counts as one for --max-hours: "
+            "use state.py stop or resume, or say it another way"
+        )
     return [f"{sentence(state.log(line))} {state.brief()}"], 0
 
 
@@ -932,12 +958,222 @@ def cmd_resume(state, args):
         )
     state.run["status"] = "running"
     if args.session:
+        remember_session(state)
         state.run["session"] = args.session
     line = "resume" + (f" in session {args.session}" if args.session else "")
     if lost:
         line += ": lost " + " ".join(r["Agent"] for r in lost)
     state.log(line)
     return [f"{sentence(line)} {state.brief()}", *lines], 0
+
+
+# Run limits. The Run section keeps them as max-hours, max-tokens and max-prs, empty for none,
+# and sessions, the ids of the sessions that ran the run before this one, for the token count.
+# The hours come from the journal's times, so a file from before run limits needs nothing new.
+TIME = "%Y-%m-%dT%H:%MZ"
+TOKEN_SUFFIX = {"": 1, "k": 10**3, "m": 10**6, "b": 10**9}
+
+
+def limit_value(key, value):
+    """A limit as the file keeps it: a number above 0, or empty for no limit."""
+    value = (value or "").strip()
+    if value in ("", "none"):
+        return ""
+    if key == "max-tokens":
+        match = re.fullmatch(r"(\d+)([kKmMbB]?)", value)
+        if match and int(match[1]) > 0:
+            return str(int(match[1]) * TOKEN_SUFFIX[match[2].lower()])
+        raise Fail(
+            "max-tokens must be a whole number above 0, such as 50000000 or 50m, or none"
+        )
+    if key == "max-hours":
+        if re.fullmatch(r"\d+(\.\d+)?", value) and float(value) > 0:
+            return value
+        raise Fail("max-hours must be a number above 0, such as 8 or 1.5, or none")
+    if value.isdigit() and int(value) > 0:
+        return str(int(value))
+    raise Fail(f"{key} must be a whole number above 0, or none")
+
+
+def init_limits(args):
+    return {
+        key: limit_value(key, getattr(args, key.replace("-", "_"))) for key in LIMITS
+    }
+
+
+def limits_text(limits):
+    """', max-hours 8, max-prs 1' for the limits that are set."""
+    return "".join(f", {key} {limits[key]}" for key in LIMITS if limits.get(key))
+
+
+def parse_time(value):
+    try:
+        return datetime.strptime(value, TIME).replace(tzinfo=UTC)
+    except (TypeError, ValueError):
+        return None
+
+
+def hours_used(state, until=None):
+    """The hours the run has been running, from its journal. Each line counts until the next
+    one, except a stop line, and except the gap before a resume line: the run wasn't running
+    then, whether a new session took over or claude --resume brought the old one back. While
+    the run hasn't stopped, its last line counts until `until`, now by default."""
+    hours, last, running = 0.0, None, True
+    for line in state.journal:
+        stamp, _, what = line.partition(" ")
+        at = parse_time(stamp)
+        if at is None:
+            continue
+        word = what.split(" ", 1)[0].rstrip(":")
+        if last and running and word != "resume":
+            hours += max((at - last).total_seconds(), 0) / 3600
+        if word in ("stop", "resume"):
+            running = word == "resume"
+        last = at
+    end = parse_time(until or now())
+    if last and running and end and end > last:
+        hours += (end - last).total_seconds() / 3600
+    return hours
+
+
+def remember_session(state):
+    """Keeps the session that ran the run so far, so the token count still includes it."""
+    old = state.run.get("session", "")
+    if old:
+        state.run["sessions"] = " ".join(
+            unique(state.run.get("sessions", "").split() + [old])
+        )
+
+
+def sessions(state):
+    run = state.run
+    return [
+        s
+        for s in unique(run.get("sessions", "").split() + [run.get("session", "")])
+        if s
+    ]
+
+
+def usage_script(args):
+    """long-run's usage.py: --usage, or beside this plugin, or in the plugin cache."""
+    if getattr(args, "usage", None):
+        return Path(args.usage)
+    root = Path(__file__).resolve().parents[1]
+    beside = root.parent / "long-run" / "skills" / "usage" / "scripts" / "usage.py"
+    if beside.is_file():
+        return beside
+    cached = sorted(
+        root.parents[1].glob("long-run/*/skills/usage/scripts/usage.py"),
+        key=lambda p: [int(n) for n in re.findall(r"\d+", p.parents[3].name)],
+    )
+    return cached[-1] if cached else None
+
+
+def token_problem(state, script):
+    """Why the tokens can't be counted before trying, or empty."""
+    if script is None or not script.is_file():
+        return "long-run's usage.py isn't installed"
+    if not sessions(state):
+        return "the run records no session"
+    return ""
+
+
+def tokens_used(state, script):
+    """(tokens, missed): the tokens of every session usage.py could read, subagents
+    included, or None when it read none, and why each other session was left out."""
+    why = token_problem(state, script)
+    if why:
+        return None, [why]
+    total, missed = None, []
+    for session in sessions(state):
+        try:
+            done = subprocess.run(
+                [sys.executable, str(script), "--totals", "--session", session],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            missed.append(f"usage.py failed for session {session}: {e}")
+            continue
+        found = re.findall(r"^(?:input|output) (\d+)$", done.stdout, re.MULTILINE)
+        if done.returncode != 0 or not found:
+            why = (done.stderr or done.stdout).strip().splitlines()
+            missed.append(
+                f"usage.py failed for session {session}: {why[-1] if why else 'no totals'}"
+            )
+            continue
+        total = (total or 0) + sum(map(int, found))
+    return total, missed
+
+
+def merged_count(state):
+    return sum(1 for r in state.rows[PRS] if r.get("State") == "merged")
+
+
+def prs_reached(state):
+    limit = state.run.get("max-prs")
+    merged = merged_count(state)
+    if limit and merged >= int(limit):
+        return f"limit reached: {merged} merged pull request{'s' * (merged != 1)}, max-prs {limit}"
+    return ""
+
+
+def hours_reached(state):
+    limit = state.run.get("max-hours")
+    used = hours_used(state)
+    if limit and used >= float(limit):
+        return f"limit reached: {used:.1f} hours, max-hours {limit}"
+    return ""
+
+
+def cmd_check(state, args):
+    """0: start the subagent. 1: a limit is reached, so start nothing and stop the run.
+    3: an author would open more pull requests than max-prs, so start no author now."""
+    run = state.run
+    if run.get("status") == "stopped":
+        return [
+            "stopped: the run is stopped, so start nothing; run state.py resume first"
+        ], 1
+    reached = prs_reached(state) or hours_reached(state)
+    done = []
+    if run.get("max-hours"):
+        done.append(f"{hours_used(state):.1f} of {run['max-hours']} hours")
+    notes = []
+    if not reached and run.get("max-tokens"):
+        tokens, missed = tokens_used(state, usage_script(args))
+        if missed:
+            what = (
+                "can't check the token limit"
+                if tokens is None
+                else "the token count leaves out"
+            )
+            notes.append(f"{what}: {'; '.join(missed)}")
+        if tokens is not None and tokens >= int(run["max-tokens"]):
+            reached = f"limit reached: {tokens} tokens, max-tokens {run['max-tokens']}"
+        elif tokens is not None:
+            done.append(f"{tokens} of {run['max-tokens']} tokens")
+        else:
+            done.append("tokens can't be checked")
+    if reached:
+        return [reached, *notes], 1
+    limit = run.get("max-prs")
+    if limit:
+        merged = merged_count(state)
+        coming = unique(
+            [r.get("Issue") for r in state.rows[PRS] if r.get("State") == "open"]
+            + [r.get("For") for r in state.running() if r.get("Role") == "author"]
+        )
+        if args.role == "author" and merged + len(coming) >= int(limit):
+            line = (
+                f"not now: {merged} merged and {len(coming)} open or being written "
+                f"make max-prs {limit}, so start no author until one ends without a merge"
+            )
+            return [line], 3
+        done.append(f"{merged} of {limit} pull requests merged")
+    head = "yes: " + (", ".join(done) if done else "no limits set")
+    return [head, *notes], 0
 
 
 CHANGES = {
@@ -955,7 +1191,14 @@ CHANGES = {
     "stop": cmd_stop,
     "resume": cmd_resume,
 }
-READS = {"show": cmd_show, "can-merge": cmd_can_merge}
+READS = {"show": cmd_show, "can-merge": cmd_can_merge, "check": cmd_check}
+
+
+def add_limits(c):
+    c.add_argument("--max-hours", help="stop after this many hours, over every session")
+    c.add_argument("--max-tokens", help="stop after this many tokens, such as 50m")
+    c.add_argument("--max-prs", help="stop after this many merged pull requests")
+    c.add_argument("--usage", help="long-run's usage.py, when it isn't found by itself")
 
 
 def parser():
@@ -979,6 +1222,7 @@ def parser():
     c.add_argument("--branch", help="the default branch")
     c.add_argument("--max", type=int, default=DEFAULT_MAX, help="subagents at a time")
     c.add_argument("--session", help="the session that runs it")
+    add_limits(c)
 
     c = command("show", "print the run in a few lines")
     c.add_argument("--journal", type=int, default=5, help="journal lines to print")
@@ -1035,6 +1279,14 @@ def parser():
     c.add_argument(
         "--head", required=True, help="the pull request's whole head commit id now"
     )
+
+    c = command(
+        "check",
+        "before starting a subagent: exit 0 to start it, 1 when a limit is reached, "
+        "3 when an author would pass max-prs",
+    )
+    c.add_argument("--role", required=True, choices=ROLES)
+    c.add_argument("--usage", help="long-run's usage.py, when it isn't found by itself")
 
     c = command("merged", "record a merge")
     c.add_argument("pr", type=issue_number)
