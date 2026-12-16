@@ -3,7 +3,7 @@
 [![CI](https://github.com/0x00trace/astro-plugins/actions/workflows/ci.yml/badge.svg)](https://github.com/0x00trace/astro-plugins/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A [Claude Code plugin marketplace](https://code.claude.com/docs/en/plugins/overview) with ten plugins for solo software projects. They keep a project's memory and GitHub board up to date, find and reproduce bugs, review changes with Codex, keep long sessions within a token budget, and let Claude Code, Codex and Antigravity hand each other work.
+A [Claude Code plugin marketplace](https://code.claude.com/docs/en/plugins/overview) with eleven plugins for solo software projects. They keep a project's memory and GitHub board up to date, find and reproduce bugs, review changes with Codex, keep long sessions within a token budget, and let Claude Code, Codex and Antigravity hand each other work.
 
 ## Install
 
@@ -42,6 +42,7 @@ Some plugins need more setup. For example, trio registers its MCP server with a 
 | [orchestrate](plugins/orchestrate/README.md) | `/orchestrate:orchestrate` works through a repository's GitHub issues: a subagent for each issue in its own worktree, a second subagent to verify each pull request, then the merge. |
 | [plain-english](plugins/plain-english/README.md) | Makes Claude write plain language as ISO 24495-1 defines it, in a professional, neutral tone, in the main conversation and in every subagent. |
 | [project-md](plugins/project-md/README.md) | Creates PROJECT.md, a committed description of a project's purpose and scope, loads it into every session, and reviews it against recent work. |
+| [show-images](plugins/show-images/README.md) | Draws the images Claude looks at in the terminal, under the tool call that loaded them, and `/show-images` opens the recent ones in a pane. |
 | [trio](plugins/trio/README.md) | Links Claude Code, Codex and Antigravity on one machine through one MCP server: each agent can hand another a task, and all three share a message board. |
 
 ## Requirements
@@ -57,6 +58,7 @@ Some plugins also need these:
 | github-tracking | The GitHub CLI (`gh`), signed in with the `project` scope |
 | global-memory | `mkdir`, `mv` and `rm` on the `PATH`. Windows isn't supported. |
 | long-run | The Antigravity CLI (`agy`), to run in Antigravity |
+| show-images | A terminal that draws images (kitty, Ghostty, or iTerm2 3.5 or later), and `ffmpeg` for images that aren't PNGs |
 | orchestrate | `git` and `gh`, signed in to an account that can push and merge. The Codex CLI for tasks handed to Codex. |
 | trio | Linux, `git`, and each of `claude`, `codex` and `agy` that you use, signed in |
 
