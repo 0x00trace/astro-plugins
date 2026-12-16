@@ -1132,6 +1132,10 @@ def cmd_check(state, args):
     """0: start the subagent. 1: a limit is reached, so start nothing and stop the run.
     3: an author would open more pull requests than max-prs, so start no author now."""
     run = state.run
+    if run.get("status") == "stopped":
+        return [
+            "stopped: the run is stopped, so start nothing; run state.py resume first"
+        ], 1
     reached = prs_reached(state) or hours_reached(state)
     done = []
     if run.get("max-hours"):

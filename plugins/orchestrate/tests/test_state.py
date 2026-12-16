@@ -787,6 +787,14 @@ class LimitsTest(Repo):
                  "No transcript found for s1.\n")),
         )  # fmt: skip
 
+    def test_a_stopped_run_starts_nothing_until_resume(self):
+        self.limited("--max-hours", "2")
+        self.at("2026-12-15T12:00Z", "stop", "run", "limit", "reached")
+        self.at("2026-12-15T12:05Z", "set", "run", "max-hours=10")
+        code, out = self.check(at="2026-12-15T12:05Z")
+        self.assertEqual(code, 1, out)
+        self.assertIn("state.py resume", out)
+
     def at(self, time, *args):
         with mock.patch.object(state, "now", return_value=time):
             self.ok(*args)
@@ -837,8 +845,9 @@ class LimitsTest(Repo):
         self.limited("--max-hours", "8")
         self.at("2026-12-15T12:00Z", "stop", "run", "the", "session", "ended")
         self.at("2026-12-15T12:01Z", "log", "run", "author", "a1", "finished", "late")
+        self.at("2026-12-15T15:00Z", "resume", "run")
         self.assertEqual(
-            self.check(at="2026-12-15T15:00Z"), (0, "yes: 2.0 of 8 hours\n")
+            self.check(at="2026-12-15T16:00Z"), (0, "yes: 3.0 of 8 hours\n")
         )
 
     def test_a_run_from_before_limits_counts_its_hours_from_the_journal(self):
