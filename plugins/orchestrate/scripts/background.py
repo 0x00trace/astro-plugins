@@ -11,8 +11,8 @@ session's id, the script adds it to the run's journal.
 Exit codes: launch.py's own, so 0 when the run started and its /goal took the condition, 3
 when it started without that check, and 1 or 2 when it didn't start. This script returns 2
 itself when the run doesn't exist, long-run isn't on or the plan's path is a symlink, and 3
-when launch.py doesn't finish in LAUNCH_TIMEOUT seconds or fails after its output named the
-new session. A dry run writes its plan in a temporary folder.
+when it hasn't finished in LAUNCH_TIMEOUT seconds, claude plugin list included, or launch.py
+fails after its output named the new session. A dry run writes its plan in a temporary folder.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,12 +40,13 @@ NO_LONG_RUN = (
     "background runs need the long-run plugin, and it isn't on. Install it or turn it on "
     "with /plugin, or run in this session instead: /orchestrate:orchestrate resume {name}"
 )
-# launch.py starts the session, then reads its log for up to about a minute.
-# launch.py runs claude plugin list and claude --bg, then up to 20 rounds of claude logs and a
-# 2-second pause while it waits for the goal to take.
+# The whole start has this long: claude plugin list here, then launch.py, which runs claude
+# plugin list and claude --bg, then up to 20 rounds of claude logs and a 2-second pause while it
+# waits for the goal to take. The skill's Bash call waits a minute longer.
 LAUNCH_TIMEOUT = 300
 TIMED_OUT = (
-    "launch.py didn't finish in {seconds} seconds. The session may have started anyway: "
+    "launch.py didn't finish in time: background.py waits {seconds} seconds in all. The "
+    "session may have started anyway: "
     "check with claude agents."
 )
 FAILED_AFTER_START = (
@@ -63,7 +65,7 @@ def load_state():
 state = load_state()
 
 
-def plugins(listing=None):
+def plugins(listing=None, timeout=120):
     """The enabled plugins, from claude plugin list --json or from a file holding its output."""
     try:
         if listing:
@@ -73,7 +75,7 @@ def plugins(listing=None):
                 ["claude", "plugin", "list", "--json"],
                 capture_output=True,
                 text=True,
-                timeout=120,
+                timeout=timeout,
                 check=False,
             )
             if done.returncode:
@@ -196,7 +198,7 @@ def write_plan(repo, name, folder):
     return plan
 
 
-def start(command, repo):
+def start(command, repo, timeout):
     """Runs launch.py and returns its exit code, None if it took too long, and its output."""
     try:
         done = subprocess.run(
@@ -205,7 +207,7 @@ def start(command, repo):
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
-            timeout=LAUNCH_TIMEOUT,
+            timeout=max(timeout, 0),
             check=False,
         )
     except subprocess.TimeoutExpired as e:
@@ -238,11 +240,12 @@ def main(argv=None):
     )
     p.add_argument("--plugins-json", help="claude plugin list --json output, for tests")
     args = p.parse_args(argv)
+    deadline = time.monotonic() + LAUNCH_TIMEOUT
     with tempfile.TemporaryDirectory() as scratch:
         try:
             repo = state.main_checkout(Path(args.directory))
             state.load(repo, args.name)
-            entries = plugins(args.plugins_json)
+            entries = plugins(args.plugins_json, deadline - time.monotonic())
             launch = args.launch or find_launch(entries)
             if launch is None:
                 raise state.Fail(NO_LONG_RUN.format(name=args.name))
@@ -274,7 +277,7 @@ def main(argv=None):
             command.append("--without-launch-options")
         if args.dry_run:
             command.append("--dry-run")
-        code, output = start(command, repo)
+        code, output = start(command, repo, deadline - time.monotonic())
     output = output.strip()
     if output:
         print(output)

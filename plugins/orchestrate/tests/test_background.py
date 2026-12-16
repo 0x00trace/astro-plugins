@@ -5,7 +5,9 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -200,6 +202,33 @@ class Background(unittest.TestCase):
         self.assertEqual(code, 3, err)
         self.assertIn("claude agents", out)
         self.assertTrue(self.journal()[-1].endswith("id abc12345"))
+
+    def test_stops_waiting_in_time_when_plugin_list_is_slow(self):
+        # The skill's Bash call waits a fixed time, so claude plugin list and launch.py
+        # share LAUNCH_TIMEOUT rather than each having a limit of its own.
+        bin_dir = Path(self.tmp.name) / "bin"
+        bin_dir.mkdir()
+        claude = bin_dir / "claude"
+        claude.write_text(
+            f"#!{sys.executable}\nimport time\ntime.sleep(3)\n"
+            f"print(open({str(self.listing)!r}).read())\n",
+            encoding="utf-8",
+        )
+        claude.chmod(0o755)
+        env = {"FAKE_SLEEP": "8", "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.dict("os.environ", env),
+            mock.patch.object(background, "LAUNCH_TIMEOUT", 5, create=True),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            start = time.monotonic()
+            code = background.main(["-C", str(self.repo), "run"])
+            took = time.monotonic() - start
+        self.assertLess(took, 6.5, f"took {took:.1f} s with a 5-second limit")
+        self.assertEqual(code, 3, err.getvalue())
+        self.assertIn("claude agents", out.getvalue())
 
     def test_says_a_session_started_when_launch_py_fails_after_it(self):
         # launch.py can fail after claude --bg has started the session, such as when
