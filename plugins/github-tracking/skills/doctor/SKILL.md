@@ -24,7 +24,7 @@ Tell the user, in a short list, each check that failed and its fix, and say plai
 - `! gh auth refresh -s project` or `! gh auth login`: ask the user to run it, as it signs in in their browser.
 - `/github-tracking:init`: no board, statuses or a Priority field missing, views missing or out of date, or type labels to set up. Init adds only what's missing, and asks before it folds in labels.
 - `/github-tracking:migrate`: a `.project` folder left from corkboard.
-- Merge settings: run `board.py merging`, which says what to change and how, and offer `/github-tracking:init`, which offers those changes. It only reads.
+- Merge settings: when the fix is a change only the user can make on GitHub, such as turning auto-merge off or removing a check from the repo's own rules, tell them that change. For the rest, run `board.py merging`, which says what to change and how, and offer `/github-tracking:init`, which offers those changes.
 - Workflows off: ask the user to turn them on in the board's Workflows settings, at the URL the line gives, as the API can't turn one on.
 - Several boards: ask the user which one, and pass `--project NUMBER` from then on.
 

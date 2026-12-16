@@ -8186,8 +8186,8 @@ class Doctor(BoardTest):
                 (
                     "Merge settings: auto-merge is on but main can't require checks, as branch "
                     "rules need GitHub Pro, Team or Enterprise, or a public repo, so gh pr merge "
-                    "--auto merges at once. Fix: run board.py merging, which says what to change, and /github-tracking:init "
-                    "offers the changes"
+                    "--auto merges at once. Fix: turn auto-merge off in the repo's settings on "
+                    "GitHub, as board.py merging can't"
                 ),
             ),
             "a check the repo's own rules require that no longer reports": (
@@ -8200,8 +8200,8 @@ class Doctor(BoardTest):
                 ),
                 (
                     "Merge settings: main requires ci/old, which #10, the latest merged pull "
-                    "request, didn't report. Fix: run board.py merging, which says what to change, and /github-tracking:init "
-                    "offers the changes"
+                    "request, didn't report. Fix: remove ci/old from the repo's own branch "
+                    "protection or ruleset on GitHub, as board.py merging leaves them as they are"
                 ),
             ),
         }

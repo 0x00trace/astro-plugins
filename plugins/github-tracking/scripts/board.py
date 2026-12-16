@@ -3752,35 +3752,59 @@ def repo_root() -> Path | None:
     return Path(done.stdout.strip()) if done.returncode == 0 else None
 
 
-def merge_problems(p: dict) -> list[str]:
+def merge_problems(p: dict) -> list[tuple[str, str]]:
     """What's out of step in how the repo merges, as plan_merging reads it, against how
-    /github-tracking:init sets it up: squash merges only, and auto-merge that waits for CI's gate."""
+    /github-tracking:init sets it up: squash merges only, and auto-merge that waits for CI's gate.
+    Each comes with its fix: MERGE_FIX, or a change only the user can make on GitHub, where
+    board.py merging changes nothing."""
     out = []
     branch = p["branch"]
     if not squash_only(p["settings"]):
-        out.append("it allows more than squash merges")
+        out.append(("it allows more than squash merges", MERGE_FIX))
     if p["settings"].get("allow_auto_merge") and not p["rules"]:
         out.append(
-            f"auto-merge is on but {branch} can't require checks, as branch rules need GitHub "
-            "Pro, Team or Enterprise, or a public repo, so gh pr merge --auto merges at once"
+            (
+                (
+                    f"auto-merge is on but {branch} can't require checks, as branch rules need "
+                    "GitHub Pro, Team or Enterprise, or a public repo, so gh pr merge --auto "
+                    "merges at once"
+                ),
+                "turn auto-merge off in the repo's settings on GitHub, as board.py merging can't",
+            )
         )
     elif p["settings"].get("allow_auto_merge") and not p["required"]:
         out.append(
-            f"auto-merge is on but {branch} requires no checks, so gh pr merge --auto merges "
-            "at once"
+            (
+                (
+                    f"auto-merge is on but {branch} requires no checks, so gh pr merge --auto "
+                    "merges at once"
+                ),
+                MERGE_FIX,
+            )
         )
-    out += auto_merge_changes(p)
+    out += [(change, MERGE_FIX) for change in auto_merge_changes(p)]
     if p["rules"] and not gate_ready(p) and not p["required"]:
         out.append(
-            f"{GATE} can't be required, as {p['gate_why_not']}"
-            if p["gate_why_not"]
-            else f"CI has no {GATE} gate job for {branch} to require"
+            (
+                f"{GATE} can't be required, as {p['gate_why_not']}"
+                if p["gate_why_not"]
+                else f"CI has no {GATE} gate job for {branch} to require",
+                MERGE_FIX,
+            )
         )
-    out += [
-        f"{branch} requires {check}, which #{p['latest']}, the latest merged pull request, "
-        "didn't report"
-        for check in p["stale"]
-    ]
+    for check in p["stale"]:
+        out.append(
+            (
+                (
+                    f"{branch} requires {check}, which #{p['latest']}, the latest merged pull "
+                    "request, didn't report"
+                ),
+                MERGE_FIX
+                if p["required"].get(check) == "ours"
+                else f"remove {check} from the repo's own branch protection or ruleset on "
+                "GitHub, as board.py merging leaves them as they are",
+            )
+        )
     return out
 
 
@@ -3918,8 +3942,8 @@ def doctor(repo: str | None, project: int | None, root: Path | None = None) -> s
         wrong = merge_problems(plan_merging(repo))
         say(
             "Merge settings",
-            "; ".join(wrong) if wrong else "ok",
-            MERGE_FIX if wrong else None,
+            "; ".join(problem for problem, _ in wrong) if wrong else "ok",
+            "; ".join(dict.fromkeys(fix for _, fix in wrong)) if wrong else None,
         )
     except Fail as problem:
         say("Merge settings", f"couldn't check: {flat(problem)}")
