@@ -17,33 +17,22 @@ const PANE = {
   requestId: 'show-images',
   surface: 'terminal',
   viewport: { columns: 200, rows: 60 },
-  props: {
-    title: 'Images',
-    isFocused: false,
-    bodyColumns: 60,
-    placement: 'dock',
-    scroll: { offset: 0, bodyRows: 50 },
-    view: {},
-  },
+  props: { title: 'Images', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 50 }, view: {} },
 } as const
 
 const READ_PNG = { type: 'image', file: { base64: PNG, type: 'image/png', dimensions: { originalWidth: 48, originalHeight: 27 } } }
+const READ_JPEG = { type: 'image', file: { base64: '/9j/4AAQ', type: 'image/jpeg', dimensions: { originalWidth: 48, originalHeight: 27 } } }
 
 type Disk = {
   // What each tool call answers; a function gets the call.
   result: unknown
-  // ffmpeg is not installed: running it rejects.
-  noFfmpeg?: boolean
-  // ffmpeg's exit code.
-  ffmpegExit?: number
-  env?: Record<string, string>
-  // What the cache folder holds when the session starts.
-  listing?: { name: string; kind: 'file' | 'dir' | 'other'; size: number; mtimeMs: number; isLink: boolean }[]
+  // How the conversion ends: ffmpeg is missing, fails, or writes the PNG.
+  convert?: 'missing' | 'fails' | 'ok'
 }
 
 // Stands for the engine and keeps what the mod did.
 function engine(on: On, disk: Disk) {
-  const seen = { runs: [] as string[][], writes: [] as string[], removes: [] as string[], logs: [] as string[] }
+  const seen = { runs: [] as { argv: string[]; stdin?: string }[], files: [] as string[], logs: [] as string[] }
   const state = new Map<string, { value: unknown; version: number }>()
   on('state.get', (_, e) => ({ value: state.get(e.key) ?? { value: undefined, version: 0 } }))
   on('state.set', (_, e) => {
@@ -55,25 +44,18 @@ function engine(on: On, disk: Disk) {
     seen.logs.push(String(e.text))
     return { value: undefined }
   })
-  on('env.get', (_, e) => ({ value: (disk.env ?? { HOME: '/home/u' })[e.name] }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'show-images' } }))
   on('tool.call', (_, e) => ({ result: typeof disk.result === 'function' ? disk.result(e) : disk.result }))
   on('fs.write', (_, e) => {
-    seen.writes.push(e.path)
+    seen.files.push(e.path)
     return { value: undefined }
   })
-  on('fs.remove', (_, e) => {
-    seen.removes.push(e.path)
-    return { value: undefined }
-  })
-  on('fs.read', () => ({ value: { base64: PNG } }))
-  on('fs.list', () => ({ value: disk.listing ?? [] }))
   on('process.run', (_, e) => {
-    seen.runs.push([...e.argv])
-    if (e.argv[0] === 'ffmpeg' && disk.noFfmpeg) throw new Error('spawn ffmpeg ENOENT')
-    const exitCode = e.argv[0] === 'ffmpeg' ? (disk.ffmpegExit ?? 0) : 0
-    return { value: { exitCode, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    seen.runs.push({ argv: [...e.argv], stdin: e.init?.stdin })
+    if (disk.convert === 'missing') throw new Error('spawn sh ENOENT')
+    const ok = (disk.convert ?? 'ok') === 'ok'
+    return { value: { exitCode: ok ? 0 : 1, stdout: ok ? PNG + '\n' : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
@@ -88,80 +70,61 @@ const row = (id: string, tool = 'Read') => ({
   props: { tool_use_id: id, tool, input: {}, isRunning: false, isErrored: false, isInterrupted: false },
 })
 
-test('a PNG that Read loads is drawn from a copy, so a later write to its path does not change the row', async ($, on) => {
+test('a PNG that Read loads is drawn from its bytes under the row, with no file written', async ($, on) => {
   const seen = engine(on, { result: READ_PNG })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'Read', file_path: '/work/shot.png', tool_use_id: 'toolu_png' })
 
   const ui = await $.ui.mount(row('toolu_png'))
-  const image = await ui.find({ type: 'Image' })
-  expect(image?.props.source).toEqual({ file: seen.writes[0], format: 'png' })
-  expect(seen.writes[0]).toMatch(/^\/home\/u\/\.cache\/claude-show-images\/.+\.png$/)
+  expect((await ui.find({ type: 'Image' }))?.props.source).toEqual({ png: PNG })
   expect((await ui.find({ type: 'Text', text: /shot\.png/ }))?.text).toBe('shot.png (48×27)')
+  expect(seen.files).toEqual([])
+  await ui.unmount()
+})
+
+test('a JPEG is piped through ffmpeg as base64, with no file on disk', async ($, on) => {
+  const seen = engine(on, { result: READ_JPEG })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Read', file_path: '/work/photo.jpg', tool_use_id: 'toolu_jpg' })
+
+  expect(seen.runs).toHaveLength(1)
+  expect(seen.runs[0]?.argv.slice(0, 2)).toEqual(['sh', '-c'])
+  expect(seen.runs[0]?.argv[2]).toContain('ffmpeg')
+  expect(seen.runs[0]?.stdin).toBe('/9j/4AAQ')
+  expect(seen.files).toEqual([])
+  const ui = await $.ui.mount(row('toolu_jpg'))
+  expect((await ui.find({ type: 'Image' }))?.props.source).toEqual({ png: PNG })
   await ui.unmount()
 })
 
 test('a file named .png that holds a JPEG is converted, not drawn as a PNG', async ($, on) => {
-  const seen = engine(on, { result: { type: 'image', file: { base64: '/9j/4AAQ', type: 'image/jpeg', dimensions: { originalWidth: 48, originalHeight: 27 } } } })
+  const seen = engine(on, { result: READ_JPEG })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'Read', file_path: '/work/shot.png', tool_use_id: 'toolu_fake' })
 
-  expect(seen.runs.find(run => run[0] === 'ffmpeg')).toBeDefined()
+  expect(seen.runs).toHaveLength(1)
 })
 
-test('a JPEG is turned into a PNG with ffmpeg, which overwrites nothing', async ($, on) => {
-  const seen = engine(on, { result: { type: 'image', file: { base64: '/9j/4AAQ', type: 'image/jpeg', dimensions: {} } } })
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.tool.call({ tool: 'Read', file_path: '/work/photo.jpg', tool_use_id: 'toolu_jpg' })
-
-  const ffmpeg = seen.runs.find(run => run[0] === 'ffmpeg')
-  expect(ffmpeg).toContain('-n')
-  expect(ffmpeg).not.toContain('-y')
-  expect(ffmpeg?.at(-1)).toMatch(/^\/home\/u\/\.cache\/claude-show-images\/.+\.png$/)
-})
-
-test('without ffmpeg a JPEG is skipped quietly and its temp file removed', async ($, on) => {
-  const seen = engine(on, { result: { type: 'image', file: { base64: '/9j/4AAQ', type: 'image/jpeg', dimensions: {} } }, noFfmpeg: true })
+test('without ffmpeg, the image is skipped quietly', async ($, on) => {
+  const seen = engine(on, { result: READ_JPEG, convert: 'missing' })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'Read', file_path: '/work/photo.jpg', tool_use_id: 'toolu_jpg' })
 
   expect(seen.logs).toEqual([])
-  expect(seen.removes).toEqual(expect.arrayContaining(seen.writes))
+  const ui = await $.ui.mount(row('toolu_jpg'))
+  expect(await ui.find({ type: 'Image' })).toBeUndefined()
+  await ui.unmount()
 })
 
-test('the cache is a private folder in the home cache, never the RAM-backed runtime folder', async ($, on) => {
-  const seen = engine(on, { result: READ_PNG, env: { HOME: '/home/u', XDG_RUNTIME_DIR: '/run/user/1000' } })
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.tool.call({ tool: 'Read', file_path: '/work/shot.png', tool_use_id: 'toolu_png' })
-
-  expect(seen.writes[0]).toMatch(/^\/home\/u\/\.cache\/claude-show-images\/.+\.png$/)
-  expect(seen.runs).toContainEqual(['mkdir', '-p', '-m', '700', '/home/u/.cache/claude-show-images'])
-  expect(seen.runs).toContainEqual(['chmod', '700', '/home/u/.cache/claude-show-images'])
-})
-
-test('with no home folder nothing is copied anywhere', async ($, on) => {
-  const seen = engine(on, { result: READ_PNG, env: {} })
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.tool.call({ tool: 'Read', file_path: '/work/shot.png', tool_use_id: 'toolu_png' })
-
-  expect(seen.writes).toEqual([])
-})
-
-test('a new session deletes copies older than a day that earlier sessions left', async ($, on) => {
-  const old = { name: 'old.png', kind: 'file' as const, size: 10, mtimeMs: Date.now() - 2 * 86_400_000, isLink: false }
-  const fresh = { name: 'fresh.png', kind: 'file' as const, size: 10, mtimeMs: Date.now(), isLink: false }
-  const seen = engine(on, { result: READ_PNG, listing: [old, fresh] })
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-
-  expect(seen.removes).toEqual(['/home/u/.cache/claude-show-images/old.png'])
-})
-
-test('a conversion that fails leaves no PNG behind', async ($, on) => {
-  const seen = engine(on, { result: { type: 'image', file: { base64: '/9j/4AAQ', type: 'image/jpeg', dimensions: {} } }, ffmpegExit: 1 })
+test('when ffmpeg fails, the image is skipped quietly', async ($, on) => {
+  const seen = engine(on, { result: READ_JPEG, convert: 'fails' })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'Read', file_path: '/work/photo.jpg', tool_use_id: 'toolu_jpg' })
 
-  expect(seen.removes.some(path => path.endsWith('.png'))).toBe(true)
+  expect(seen.logs).toEqual([])
+  const ui = await $.ui.mount(row('toolu_jpg'))
+  expect(await ui.find({ type: 'Image' })).toBeUndefined()
+  await ui.unmount()
 })
 
 test('an image a script loads after its REPL call returned goes under that REPL row', async ($, on) => {
@@ -190,11 +153,11 @@ test('an image an MCP tool returns is drawn under a folded group of calls', asyn
       isExpanded: false,
     },
   })
-  expect((await ui.find({ type: 'Image' }))?.props.source).toMatchObject({ format: 'png' })
+  expect((await ui.find({ type: 'Image' }))?.props.source).toEqual({ png: PNG })
   await ui.unmount()
 })
 
-test('the pane shows the newest image first, even when it joined an older row', async ($, on) => {
+test('the pane shows the newest image first', async ($, on) => {
   engine(on, { result: READ_PNG })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'Read', file_path: '/work/one.png', tool_use_id: 'toolu_a' })
@@ -207,14 +170,19 @@ test('the pane shows the newest image first, even when it joined an older row', 
   await ui.unmount()
 })
 
-test('the copies of rows that fall off the shelf are deleted', async ($, on) => {
-  const seen = engine(on, { result: READ_PNG })
+test('only the newest 40 pictures are kept', async ($, on) => {
+  engine(on, { result: READ_PNG })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  for (let i = 0; i < 61; i++) {
+  for (let i = 0; i < 41; i++) {
     await $.tool.call({ tool: 'Read', file_path: `/work/${i}.png`, tool_use_id: `toolu_${i}` })
   }
 
-  expect(seen.removes).toContain(seen.writes[0])
+  const first = await $.ui.mount(row('toolu_0'))
+  expect(await first.find({ type: 'Image' })).toBeUndefined()
+  await first.unmount()
+  const last = await $.ui.mount(row('toolu_40'))
+  expect(await last.find({ type: 'Image' })).toBeDefined()
+  await last.unmount()
 })
 
 test('a row with no image is left as the engine draws it', async ($, on) => {

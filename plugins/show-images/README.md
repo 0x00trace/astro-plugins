@@ -13,8 +13,10 @@ When Claude opens an image (with Read, a browser screenshot, or any tool that re
 
 ## How it works
 
-- Each image is copied as a PNG into `~/.cache/claude-show-images/`, a folder only you can read. ffmpeg converts the other formats. A copy is kept so a later file at the same path doesn't change an earlier picture. With no home folder, nothing is copied or shown.
-- The newest 60 rows keep their pictures, and older copies are deleted. Each new session also deletes copies older than a day.
+- Pictures are kept in memory as PNG bytes and drawn from there. Nothing is written to disk.
+- ffmpeg converts JPEG, GIF and WebP images to PNG through a pipe (`base64 -d | ffmpeg | base64`), with no file on disk. Without ffmpeg those images are skipped.
+- The newest 40 pictures are kept. Older rows lose their pictures.
+- One drawing holds at most 2 MiB of pictures, so a row with several big screenshots draws the first ones and names the rest.
 - An image from a script that is still running after its REPL call returned goes under the newest REPL or Poll row. Claude Code doesn't say which call started a script, so with two scripts running at once an image can land under the other one's row.
 - The plugin changes nothing that Claude reads. It only adds drawings to the screen.
 
