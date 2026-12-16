@@ -8,6 +8,8 @@ const PANE = 'show-images'
 const KEEP = 40
 // What one drawing may hold: the engine draws at most 2 MiB of image bytes in a tree.
 const TREE_BYTES = 2 * 1024 * 1024
+// What the shelf may hold as JSON: the engine refuses a state value over 4 MiB, so this leaves room.
+const STATE_CHARS = 4_000_000
 const shelf = atom({ plugin: 'show-images', key: 'shelf' } as const, [] as Shelf, { shape: 'shelf-4' })
 
 // Top-level calls of Code Mode's own tools that are running now, newest last.
@@ -91,6 +93,20 @@ function fit(p: Picture, maxColumns: number, maxRows: number) {
   return { columns: Math.min(columns, 255), rows: Math.max(1, Math.min(rows, 255)) }
 }
 
+/** The newest pictures that fit in one state value, oldest first; a picture too large alone is left out. */
+function trim(list: Shelf): Shelf {
+  const kept: Picture[] = []
+  let total = 2
+  for (const p of list.slice(-KEEP).reverse()) {
+    const size = JSON.stringify(p).length + 1
+    if (size + 2 > STATE_CHARS) continue
+    if (total + size > STATE_CHARS) break
+    total += size
+    kept.push(p)
+  }
+  return kept.reverse()
+}
+
 /** The pictures shown under a row of these calls: each picture shows under its anchor alone, never twice. */
 function picturesFor(list: Shelf, ids: readonly string[]): Picture[] {
   return list.filter(p => ids.includes(p.anchor))
@@ -167,7 +183,7 @@ export const register: Register = on => {
         const png = await toPng($, one)
         if (png) pictures.push({ ...png, label, call: e.tool_use_id, anchor, seq: Date.now() + pictures.length })
       }
-      if (pictures.length > 0) await update($, shelf, list => [...list, ...pictures].slice(-KEEP))
+      if (pictures.length > 0) await update($, shelf, list => trim([...list, ...pictures]))
     } catch (err) {
       $.ui.log(`show-images: ${String(err)}`)
     }

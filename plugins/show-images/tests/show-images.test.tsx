@@ -36,6 +36,9 @@ function engine(on: On, disk: Disk) {
   const state = new Map<string, { value: unknown; version: number }>()
   on('state.get', (_, e) => ({ value: state.get(e.key) ?? { value: undefined, version: 0 } }))
   on('state.set', (_, e) => {
+    // The engine refuses a value over 4 MiB of JSON.
+    const chars = JSON.stringify(e.value).length
+    if (chars > 4194304) throw new Error(`$.state.set: the value is ${chars} characters, over the 4194304 limit`)
     const version = (state.get(e.key)?.version ?? 0) + 1
     state.set(e.key, { value: e.value, version })
     return { value: { isSet: true, version } }
@@ -212,6 +215,32 @@ test('only the newest 40 pictures are kept', async ($, on) => {
   const last = await $.ui.mount(row('toolu_40'))
   expect(await last.find({ type: 'Image' })).toBeDefined()
   await last.unmount()
+})
+
+test('large pictures push the oldest out instead of going past the state limit', async ($, on) => {
+  // Each picture is about 1.5 million characters of base64, so three are over the limit.
+  const big = PNG.slice(0, 44) + 'A'.repeat(1_500_000)
+  const seen = engine(on, { result: { type: 'image', file: { base64: big, type: 'image/png' } } })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  for (let i = 0; i < 3; i++) {
+    await $.tool.call({ tool: 'Read', file_path: `/work/${i}.png`, tool_use_id: `toolu_${i}` })
+  }
+
+  expect(seen.logs).toEqual([])
+  const first = await $.ui.mount(row('toolu_0'))
+  expect(await first.find({ type: 'Text', text: /0\.png/ })).toBeUndefined()
+  await first.unmount()
+  const last = await $.ui.mount(row('toolu_2'))
+  expect(await last.find({ type: 'Text', text: /2\.png/ })).toBeDefined()
+  await last.unmount()
+})
+
+test('a picture too large for the state is skipped quietly', async ($, on) => {
+  const seen = engine(on, { result: { type: 'image', file: { base64: PNG.slice(0, 44) + 'A'.repeat(4_500_000), type: 'image/png' } } })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Read', file_path: '/work/huge.png', tool_use_id: 'toolu_huge' })
+
+  expect(seen.logs).toEqual([])
 })
 
 test('a row with no image is left as the engine draws it', async ($, on) => {
