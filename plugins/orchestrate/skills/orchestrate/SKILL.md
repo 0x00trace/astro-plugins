@@ -38,10 +38,11 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py take NAME 18   # add issues to th
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py start NAME AGENT --role author --issue 12 --model opus --effort xhigh --worktree PATH
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py start NAME AGENT --role verifier --pr 40 --model opus --effort high   # an author sent a fix: --role fix --pr 40
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py pr NAME 40 --issue 12 --agent AGENT --branch BRANCH                    # also records the author as done
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py verify NAME 40 --commit SHA --result pass --agent AGENT                # or --result fail --note 'what failed'
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py verify NAME 40 --commit SHA --result pass --agent AGENT                # SHA: the whole commit id; or --result fail --note 'what failed'
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py end NAME AGENT 'unresolved: no cause found'                           # a report with no pull request or verification
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py can-merge NAME 40 --head SHA   # exits 0 only for the run's own pull request, verified at SHA
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py merged NAME 40 --commit SHA
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py closed NAME 40 'replaced by PR 41'                                    # closed without a merge
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py go-ahead NAME 40 no 'the user tests it first'                         # or yes
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py issue NAME 15 needs-user 'which API to keep?'                          # or queued, dropped
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py set NAME max=2
@@ -49,7 +50,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py log NAME 'rebased PR 41 onto main
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py stop NAME 'every issue is merged'
 ```
 
-AGENT is the subagent's id or name, as SendMessage takes it. `start` refuses a subagent past the limit, and `pr` refuses a pull request whose author isn't in the file.
+AGENT is the subagent's id or name, as SendMessage takes it. `start` refuses a subagent past the limit, and an author for an issue that isn't queued (`issue NAME N queued` puts one back). `pr` refuses a pull request whose author isn't in the file, and `verify` refuses a pass from an agent that isn't a verifier of that pull request.
 
 ## Start
 
@@ -118,7 +119,7 @@ A new subagent verifies each pull request: one that did not write the change and
    - run the repository's checks, build and tests, and each run whose result the pull request reports, under `timeout -k 5`, and compare the results with the claims. Repeat a run whose result can vary (timing, threads, pictures) as often as the repository says, and at least 3 times
    - not edit, commit or push, and not comment on the pull request
    - end with a short report: each check with its command and result, each claim as confirmed or not confirmed, and each finding with the file and line
-3. Record the result with `state.py verify NAME N --commit <the commit it checked> --result pass --agent <verifier>` (or `fail`). If a check fails or a claim is not confirmed, send the finding to the author with SendMessage, or fix it yourself if it is small, and start a new verifier for the new commit. Do not merge a pull request that fails a check.
+3. Record the result with `state.py verify NAME N --commit <the whole id of the commit it checked> --result pass --agent <verifier>` (or `fail`). If a check fails or a claim is not confirmed, send the finding to the author with SendMessage, or fix it yourself if it is small, and start a new verifier for the new commit. Do not merge a pull request that fails a check.
 4. Remove the verifier's worktree after its report: it has no changes of its own.
 
 ## Merge
@@ -128,9 +129,9 @@ Run this in a separate script that uses only the main checkout: `git -C <main ch
 1. `git fetch origin`. If the default branch moved since the verification, read the new commits. For a change that can conflict, rebase and verify again.
 2. Wait until `gh pr view N --json mergeStateStatus` shows `CLEAN`, in one loop with a timeout.
 3. Post a review comment with what you checked and the results: `gh pr review N --comment`. GitHub does not let the author approve their own pull request, and all sessions use one account.
-4. Run `state.py can-merge NAME N --head <headRefOid>`, with the head from `gh pr view N --json headRefOid`, and merge only when it prints `yes`. It refuses a pull request that the file doesn't record as the run's own, one taken out of the go-ahead, and one whose head isn't the commit that passed verification. Then `gh pr merge N` with the merge method the repo's CLAUDE.md or AGENTS.md names. Where they name none, read `gh repo view --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed` and pass `--squash` if it is allowed, else `--merge`, else `--rebase`: GitHub refuses a method the repo turned off. Add `--delete-branch` only for the last part of a stack.
+4. Run `state.py can-merge NAME N --head <headRefOid>`, with the head from `gh pr view N --json headRefOid`, and merge only when it prints `yes`. It refuses a pull request that the file doesn't record as the run's own, one taken out of the go-ahead, one whose head isn't the commit that passed verification, and every pull request while the run is stopped. Then `gh pr merge N` with the merge method the repo's CLAUDE.md or AGENTS.md names. Where they name none, read `gh repo view --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed` and pass `--squash` if it is allowed, else `--merge`, else `--rebase`: GitHub refuses a method the repo turned off. Add `--delete-branch` only for the last part of a stack.
 5. `git fetch origin` and `git -C <main checkout> merge --ff-only origin/<default branch>`, when the main checkout is on the default branch and has no changes. Record the merge: `state.py merged NAME N --commit <merge commit>`.
-6. For a stack, after each part: rebase the next part in the worktree onto the default branch, check that its tree equals the tree that you verified, record the new commit with `state.py verify NAME N --commit <new commit> --result pass --note 'same tree as <verified commit>'`, push with `--force-with-lease`, set its base to the default branch, and wait for `CLEAN`.
+6. For a stack, after each part: rebase the next part in the worktree onto the default branch, check that its tree equals the tree that you verified, record the new commit with `state.py verify NAME N --commit <new commit> --result pass --same-tree`, which checks that the trees match, push with `--force-with-lease`, set its base to the default branch, and wait for `CLEAN`.
 7. Remove the worktree and the local branch of the merged pull request. Delete the remote branch if it remains, and remove the claim label of a closed issue.
 8. Tell other sessions and running subagents which shared files the merge changed.
 

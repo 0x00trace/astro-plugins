@@ -10,7 +10,8 @@ file is Markdown:
     ## Run            - key: value lines: status, repo, branch, max, session, started, format
     ## Issues         a table: Issue | State | PR, in queue order
     ## Agents         a table: Agent | Role | For | Model | Effort | State | Worktree
-    ## Pull requests  a table: PR | Issue | Branch | By | Verified | Result | Go-ahead | Merged
+    ## Pull requests  a table: PR | Issue | Branch | By | State | Verified | Result | Go-ahead |
+                      Merged
     ## Journal        - one line per step, oldest first, each starting with the time in UTC
 
 The script rewrites the whole file on each change and keeps the sections and table columns it
@@ -50,6 +51,8 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 # Agent ids, session ids, models, efforts and branches: one word with no space or |.
 WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,99}")
 SHA = re.compile(r"[0-9a-fA-F]{7,64}")
+# A commit whose verification counts: whole, so no other commit can share it.
+FULL_SHA = re.compile(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 PATH = re.compile(r"[^|\x00-\x1f\x7f]{1,500}")
 TEXT_MAX = 300
@@ -66,7 +69,17 @@ JOURNAL = "Journal"
 COLUMNS = {
     ISSUES: ("Issue", "State", "PR"),
     AGENTS: ("Agent", "Role", "For", "Model", "Effort", "State", "Worktree"),
-    PRS: ("PR", "Issue", "Branch", "By", "Verified", "Result", "Go-ahead", "Merged"),
+    PRS: (
+        "PR",
+        "Issue",
+        "Branch",
+        "By",
+        "State",
+        "Verified",
+        "Result",
+        "Go-ahead",
+        "Merged",
+    ),
 }
 ORDER = (RUN, ISSUES, AGENTS, PRS, JOURNAL)
 
@@ -89,8 +102,9 @@ class Fail(Exception):
 class State:
     """A run's state: its sections in file order, and those this version doesn't know."""
 
-    def __init__(self, name):
+    def __init__(self, name, repo=None):
         self.name = name
+        self.repo = repo
         self.order = list(ORDER)
         self.run = {}
         self.columns = {heading: list(columns) for heading, columns in COLUMNS.items()}
@@ -109,10 +123,12 @@ class State:
             raise Fail(f"#{number} isn't one of run {self.name}'s issues")
         return row
 
-    def pr(self, number):
+    def pr(self, number, open_=False):
         row = self.find(PRS, "PR", f"#{number}")
         if row is None:
             raise Fail(f"PR #{number} isn't in run {self.name}'s file")
+        if open_ and row.get("State") != "open":
+            raise Fail(f"PR #{number} is {row.get('State') or 'not open'}")
         return row
 
     def agent(self, agent):
@@ -253,8 +269,8 @@ def parse_table(heading, lines):
     return header, data
 
 
-def parse(name, text_):
-    state = State(name)
+def parse(name, text_, repo=None):
+    state = State(name, repo)
     state.order = []
     sections = {}
     heading = None
@@ -374,7 +390,7 @@ def load(repo, name):
     except (OSError, UnicodeError) as e:
         raise Fail(f"can't read {FOLDER}/{name}.md: {e}") from e
     try:
-        return parse(name, content)
+        return parse(name, content, repo)
     except Fail as e:
         raise Fail(f"can't read {FOLDER}/{name}.md: {e}") from e
 
@@ -508,8 +524,8 @@ def cmd_show(state, args):
     lines.append(
         f"running {len(running)}/{state.max()}" + (f": {agents}" if agents else "")
     )
-    open_prs = [r for r in state.rows[PRS] if not r.get("Merged")]
-    merged = len(state.rows[PRS]) - len(open_prs)
+    open_prs = [r for r in state.rows[PRS] if r.get("State") == "open"]
+    merged = sum(1 for r in state.rows[PRS] if r.get("State") == "merged")
     for row in open_prs:
         verified = (
             f"{row['Result']} at {row['Verified'][:7]}"
@@ -585,13 +601,21 @@ def cmd_start(state, args):
         if args.issue is None or args.pr is not None:
             raise Fail("an author takes --issue, not --pr")
         issue = state.issue(args.issue)
-        if issue.get("State") == "merged":
-            raise Fail(f"#{args.issue} is merged")
         target = f"#{args.issue}"
+        if any(
+            r.get("Role") == "author" and r.get("For") == target
+            for r in state.running()
+        ):
+            raise Fail(f"#{args.issue} already has a running author")
+        if issue.get("State") != "queued":
+            raise Fail(
+                f"#{args.issue} is {issue.get('State')}: an author starts only on a queued "
+                f"issue, so put it back with issue {state.name} {args.issue} queued first"
+            )
     else:
         if args.pr is None or args.issue is not None:
             raise Fail(f"a {args.role} takes --pr, not --issue")
-        state.pr(args.pr)
+        state.pr(args.pr, open_=True)
         issue = None
         target = f"PR #{args.pr}"
     row = state.find(AGENTS, "Agent", agent)
@@ -680,6 +704,11 @@ def cmd_pr(state, args):
         raise Fail(
             f"PR #{args.pr} is already recorded, for {existing.get('Issue')} by {existing.get('By')}"
         )
+    held = [
+        r["PR"]
+        for r in state.rows[PRS]
+        if r.get("Issue") == f"#{args.issue}" and r.get("Go-ahead") != "yes"
+    ]
     state.add(
         PRS,
         {
@@ -687,7 +716,8 @@ def cmd_pr(state, args):
             "Issue": f"#{args.issue}",
             "Branch": args.branch or "",
             "By": args.agent,
-            "Go-ahead": "yes",
+            "State": "open",
+            "Go-ahead": "no" if held else "yes",
         },
     )
     issue["PR"] = " ".join(unique([*issue.get("PR", "").split(), f"#{args.pr}"]))
@@ -695,23 +725,50 @@ def cmd_pr(state, args):
         author["State"] = "done"
     if issue.get("State") != "merged":
         issue["State"] = "review"
-    line = state.log(f"PR #{args.pr} for #{args.issue} by {args.agent}")
-    return [f"{sentence(line)} {state.brief()}"], 0
+    line = f"PR #{args.pr} for #{args.issue} by {args.agent}"
+    if held:
+        line += f", go-ahead no as for PR {held[0]}"
+    return [f"{sentence(state.log(line))} {state.brief()}"], 0
+
+
+def tree(repo, commit):
+    found = git(repo, "rev-parse", "--verify", "--quiet", f"{commit}^{{tree}}")
+    if found.returncode or not found.stdout.strip():
+        raise Fail(f"can't find commit {commit[:7]} in {repo}: fetch it first")
+    return found.stdout.strip()
 
 
 def cmd_verify(state, args):
-    row = state.pr(args.pr)
-    sha = checked(SHA, args.commit, "--commit").lower()
-    verifier = None
-    if args.agent:
+    row = state.pr(args.pr, open_=True)
+    sha = checked(FULL_SHA, args.commit, "--commit (a whole commit id)").lower()
+    by = ""
+    if args.same_tree:
+        if args.agent or args.result != "pass":
+            raise Fail("--same-tree records a pass with no --agent")
+        old = row.get("Verified", "")
+        if row.get("Result") != "pass" or not old:
+            raise Fail(f"PR #{args.pr} has no passing verification to carry over")
+        if tree(state.repo, sha) != tree(state.repo, old):
+            raise Fail(
+                f"{sha[:7]} has another tree than {old[:7]}, which passed: verify it"
+            )
+        by = f", same tree as {old[:7]}"
+    elif args.agent:
         verifier = state.agent(args.agent)
+        if (
+            verifier.get("Role") != "verifier"
+            or verifier.get("For") != f"PR #{args.pr}"
+        ):
+            raise Fail(f"agent {args.agent} isn't a verifier of PR #{args.pr}")
+        if verifier.get("State") == "running":
+            verifier["State"] = "done"
+        by = f" by {args.agent}"
+    elif args.result == "pass":
+        raise Fail("a pass needs the --agent that verified it, or --same-tree")
     row["Verified"] = sha
     row["Result"] = args.result
-    if verifier is not None and verifier.get("State") == "running":
-        verifier["State"] = "done"
     note = text([args.note])
-    line = f"verify PR #{args.pr} at {sha[:7]}: {args.result}"
-    line += f" by {args.agent}" if args.agent else ""
+    line = f"verify PR #{args.pr} at {sha[:7]}: {args.result}{by}"
     line += f": {note}" if note else ""
     return [f"{sentence(state.log(line))} {state.brief()}"], 0
 
@@ -727,14 +784,18 @@ def cmd_go_ahead(state, args):
 
 
 def cmd_can_merge(state, args):
-    head = checked(SHA, args.head, "--head").lower()
+    head = checked(FULL_SHA, args.head, "--head (a whole commit id)").lower()
     row = state.find(PRS, "PR", f"#{args.pr}")
     if row is None:
         return [
             f"no: PR #{args.pr} isn't in run {state.name}'s file, so the go-ahead doesn't cover it"
         ], 1
-    if row.get("Merged"):
-        return [f"no: PR #{args.pr} is already merged"], 1
+    if state.run.get("status") != "running":
+        return [
+            f"no: run {state.name} is {state.run.get('status')}: resume it first"
+        ], 1
+    if row.get("State") != "open":
+        return [f"no: PR #{args.pr} is {row.get('State') or 'not open'}"], 1
     if row.get("Go-ahead") != "yes":
         return [f"no: the go-ahead doesn't cover PR #{args.pr}"], 1
     verified = row.get("Verified", "")
@@ -745,7 +806,7 @@ def cmd_can_merge(state, args):
             else "isn't verified"
         )
         return [f"no: PR #{args.pr} {found}"], 1
-    if not (head.startswith(verified) or verified.startswith(head)):
+    if head != verified:
         message = f"no: PR #{args.pr}'s head {head[:7]} isn't the commit verified, {verified[:7]}"
         return [message + ": verify it again"], 1
     return [
@@ -753,16 +814,33 @@ def cmd_can_merge(state, args):
     ], 0
 
 
+def settle_issue(state, row):
+    """An issue is merged once one of its PRs merged and none is still open."""
+    issue = state.find(ISSUES, "Issue", row.get("Issue"))
+    if issue is None:
+        return
+    prs = [state.find(PRS, "PR", n) for n in issue.get("PR", "").split()]
+    states = [p.get("State") for p in prs if p is not None]
+    if "merged" in states and "open" not in states:
+        issue["State"] = "merged"
+
+
 def cmd_merged(state, args):
     row = state.pr(args.pr)
     sha = checked(SHA, args.commit, "--commit").lower()
+    row["State"] = "merged"
     row["Merged"] = sha
-    issue = state.find(ISSUES, "Issue", row.get("Issue"))
-    if issue is not None:
-        prs = [state.find(PRS, "PR", n) for n in issue.get("PR", "").split()]
-        if all(p is not None and p.get("Merged") for p in prs):
-            issue["State"] = "merged"
+    settle_issue(state, row)
     line = state.log(f"merged PR #{args.pr} as {sha[:7]}")
+    return [f"{sentence(line)} {state.brief()}"], 0
+
+
+def cmd_closed(state, args):
+    row = state.pr(args.pr, open_=True)
+    row["State"] = "closed"
+    settle_issue(state, row)
+    note = text(args.note)
+    line = state.log(f"closed PR #{args.pr}" + (f": {note}" if note else ""))
     return [f"{sentence(line)} {state.brief()}"], 0
 
 
@@ -837,6 +915,7 @@ CHANGES = {
     "verify": cmd_verify,
     "go-ahead": cmd_go_ahead,
     "merged": cmd_merged,
+    "closed": cmd_closed,
     "issue": cmd_issue,
     "set": cmd_set,
     "log": cmd_log,
@@ -899,9 +978,16 @@ def parser():
 
     c = command("verify", "record a verification")
     c.add_argument("pr", type=issue_number)
-    c.add_argument("--commit", required=True, help="the commit the verifier checked")
+    c.add_argument(
+        "--commit", required=True, help="the whole commit id the verifier checked"
+    )
     c.add_argument("--result", required=True, choices=("pass", "fail"))
-    c.add_argument("--agent", help="the verifier")
+    c.add_argument("--agent", help="the verifier; a pass needs it, or --same-tree")
+    c.add_argument(
+        "--same-tree",
+        action="store_true",
+        help="carry the pass over to a commit with the tree of the commit that passed",
+    )
     c.add_argument("--note", default="", help="what failed, or what was checked")
 
     c = command("go-ahead", "say whether the merge go-ahead covers a pull request")
@@ -913,11 +999,17 @@ def parser():
         "can-merge", "exit 0 only for the run's own pull request, verified at its head"
     )
     c.add_argument("pr", type=issue_number)
-    c.add_argument("--head", required=True, help="the pull request's head commit now")
+    c.add_argument(
+        "--head", required=True, help="the pull request's whole head commit id now"
+    )
 
     c = command("merged", "record a merge")
     c.add_argument("pr", type=issue_number)
     c.add_argument("--commit", required=True, help="the merge commit")
+
+    c = command("closed", "record a pull request closed without a merge")
+    c.add_argument("pr", type=issue_number)
+    c.add_argument("note", nargs="*")
 
     c = command("issue", "set an issue's state")
     c.add_argument("issue", type=issue_number)

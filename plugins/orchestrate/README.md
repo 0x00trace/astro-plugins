@@ -35,12 +35,12 @@ A run keeps its state in `.orchestrate/<name>.md` at the top of the main checkou
 - Run: whether the run is running or stopped, the repository, the default branch, the limit, the session that runs it and when it started.
 - Issues: each issue the run took, in queue order, with its state (queued, running, review, merged, needs-user or dropped) and its pull requests.
 - Agents: each subagent it started, with its role (author, fix or verifier), its issue or pull request, model, effort, state and worktree.
-- Pull requests: each pull request that its authors opened, with its branch and author, the commit a verifier checked and the result, whether the merge go-ahead covers it, and its merge commit.
+- Pull requests: each pull request that its authors opened, with its branch and author, whether it's open, merged or closed, the commit a verifier checked and the result, whether the merge go-ahead covers it, and its merge commit.
 - Journal: one line per step, starting with the time in UTC. When the run stops, the last line says why.
 
 The session changes the file only through the script, which checks each step against the file, adds the journal line and prints one short line for the session to read. The file is Markdown, so you can read it. Edit it by hand only to repair it: the script refuses a file it can't read.
 
-`/orchestrate:orchestrate resume <name>` continues a run in a new session, such as after a reboot or once the session that ran it has ended. The new session checks that the old one no longer runs, records the subagents that were running as lost, since they ended with their session, and looks in their worktrees for pull requests they opened. Then it verifies and merges the run's pull requests and starts the queued issues. It merges only pull requests that the file records as opened by the run's own subagents and verified at their current head: `state.py can-merge` refuses any other, even one that closes an issue of the run.
+`/orchestrate:orchestrate resume <name>` continues a run in a new session, such as after a reboot or once the session that ran it has ended. The new session checks that the old one no longer runs, records the subagents that were running as lost, since they ended with their session, and looks in their worktrees for pull requests they opened. Then it verifies and merges the run's pull requests and starts the queued issues. It merges only pull requests that the file records as opened by the run's own subagents and that one of the run's verifiers passed at their current head commit: `state.py can-merge` refuses any other, even one that closes an issue of the run, and refuses every pull request while the run is stopped.
 
 ## Tokens
 

@@ -75,6 +75,22 @@ class Repo(unittest.TestCase):
         self.ok("init", "run", *map(str, issues), "--repo", "o/r", "--branch", "main",
                 "--max", str(max_), "--session", "s1")  # fmt: skip
 
+    def passed(self, pr="10", commit=HEAD):
+        """A verifier of the PR records a pass at commit."""
+        self.ok("start", "run", f"v{pr}", "--role", "verifier", "--pr", pr, "--model", "opus",
+                "--effort", "high")  # fmt: skip
+        self.ok(
+            "verify",
+            "run",
+            pr,
+            "--commit",
+            commit,
+            "--result",
+            "pass",
+            "--agent",
+            f"v{pr}",
+        )
+
     def with_pr(self):
         """Run with #1 queued, author a1 who opened PR #10 for it."""
         self.started(1, 2)
@@ -162,7 +178,7 @@ class StepsTest(Repo):
         self.assertEqual(
             out, "verify PR #10 at 0123456: pass by v1. Running 0/3; queue #2.\n"
         )
-        self.assertEqual(self.ok("can-merge", "run", "10", "--head", HEAD[:12]),
+        self.assertEqual(self.ok("can-merge", "run", "10", "--head", HEAD),
                          "yes: PR #10 for #1 by a1, verified at 0123456\n")  # fmt: skip
         self.ok("merged", "run", "10", "--commit", OTHER)
         run = self.read()
@@ -256,7 +272,7 @@ class StepsTest(Repo):
 
     def test_an_issue_merges_when_all_its_prs_merge(self):
         self.with_pr()
-        self.ok("start", "run", "a1", "--role", "author", "--issue", "1", "--model", "m",
+        self.ok("start", "run", "a1", "--role", "fix", "--pr", "10", "--model", "m",
                 "--effort", "e")  # fmt: skip
         self.ok("pr", "run", "11", "--issue", "1", "--agent", "a1")
         self.ok("merged", "run", "10", "--commit", OTHER)
@@ -288,7 +304,7 @@ class StepsTest(Repo):
 class CanMergeTest(Repo):
     def verified(self):
         self.with_pr()
-        self.ok("verify", "run", "10", "--commit", HEAD, "--result", "pass")
+        self.passed()
 
     def answer(self, pr="10", head=HEAD):
         code, out, err = self.run_script("can-merge", "run", pr, "--head", head)
@@ -306,7 +322,7 @@ class CanMergeTest(Repo):
         self.assertEqual(self.answer(), (1, "no: PR #10 isn't verified\n"))
         self.ok("verify", "run", "10", "--commit", HEAD, "--result", "fail")
         self.assertEqual(self.answer(), (1, "no: PR #10 failed at 0123456\n"))
-        self.ok("verify", "run", "10", "--commit", HEAD[:7], "--result", "pass")
+        self.passed()
         self.assertEqual(self.answer()[0], 0)
         code, out = self.answer(head=OTHER)
         self.assertEqual(code, 1)
@@ -319,7 +335,7 @@ class CanMergeTest(Repo):
         self.ok("go-ahead", "run", "10", "yes")
         self.assertEqual(self.answer()[0], 0)
         self.ok("merged", "run", "10", "--commit", OTHER)
-        self.assertEqual(self.answer(), (1, "no: PR #10 is already merged\n"))
+        self.assertEqual(self.answer(), (1, "no: PR #10 is merged\n"))
 
     def test_reads_without_changing_the_file(self):
         self.verified()
@@ -332,7 +348,7 @@ class CanMergeTest(Repo):
 class ResumeTest(Repo):
     def test_a_new_session_takes_over(self):
         self.with_pr()
-        self.ok("verify", "run", "10", "--commit", HEAD, "--result", "pass")
+        self.passed()
         self.ok("start", "run", "a2", "--role", "author", "--issue", "2", "--model", "sonnet",
                 "--effort", "medium", "--worktree", "/w/a2")  # fmt: skip
         self.ok("start", "run", "a1", "--role", "fix", "--pr", "10", "--model", "opus",
@@ -349,7 +365,9 @@ class ResumeTest(Repo):
         )
         run = self.read()
         self.assertEqual((run.run["status"], run.run["session"]), ("running", "s2"))
-        self.assertEqual([r["State"] for r in run.rows[state.AGENTS]], ["lost", "lost"])
+        self.assertEqual(
+            [r["State"] for r in run.rows[state.AGENTS]], ["lost", "done", "lost"]
+        )
         self.assertEqual(run.find(state.ISSUES, "Issue", "#1")["State"], "review")
         # The resumed session may merge the run's own verified PR, and no other.
         self.assertEqual(
@@ -394,17 +412,10 @@ class ResumeTest(Repo):
 class FormatTest(Repo):
     def test_render_and_parse_round_trip(self):
         self.with_pr()
-        self.ok(
-            "verify",
-            "run",
-            "10",
-            "--commit",
-            HEAD,
-            "--result",
-            "pass",
-            "--note",
-            "a | b \\ c",
-        )
+        self.ok("start", "run", "v1", "--role", "verifier", "--pr", "10", "--model", "m",
+                "--effort", "e")  # fmt: skip
+        self.ok("verify", "run", "10", "--commit", HEAD, "--result", "fail", "--agent", "v1",
+                "--note", "a | b \\ c")  # fmt: skip
         text = self.path.read_text(encoding="utf-8")
         self.assertEqual(state.render(state.parse("run", text)), text)
         self.assertIn("a | b \\ c", self.read().journal[-1])
@@ -497,6 +508,126 @@ class LockTest(Repo):
         self.started(1)
         out = self.ok("issue", "run", "1", "needs-user", "which API?")
         self.assertEqual(out, "#1 needs-user: which API? Running 0/3; queue empty.\n")
+
+
+class GuardsTest(Repo):
+    """Each test here failed before the fix for a /code-review finding."""
+
+    def verifier(self, agent="v1", pr="10"):
+        self.ok("start", "run", agent, "--role", "verifier", "--pr", pr, "--model", "opus",
+                "--effort", "high")  # fmt: skip
+
+    def test_only_a_verifier_of_the_pr_can_pass_it(self):
+        self.with_pr()
+        self.ok("pr", "run", "10", "--issue", "1", "--agent", "a1")
+        for extra in ((), ("--agent", "a1")):
+            with self.subTest(extra=extra):
+                self.refused(
+                    "verify", "run", "10", "--commit", HEAD, "--result", "pass", *extra
+                )
+        self.ok("start", "run", "a2", "--role", "author", "--issue", "2", "--model", "m",
+                "--effort", "e")  # fmt: skip
+        self.ok("pr", "run", "11", "--issue", "2", "--agent", "a2")
+        self.verifier("v2", "11")
+        self.assertIn("isn't a verifier of PR #10", self.refused("verify", "run", "10",
+                      "--commit", HEAD, "--result", "pass", "--agent", "v2"))  # fmt: skip
+        self.assertEqual(
+            self.run_script("can-merge", "run", "10", "--head", HEAD)[0], 1
+        )
+
+    def test_a_new_pr_of_a_held_issue_is_held_too(self):
+        self.with_pr()
+        self.ok("go-ahead", "run", "10", "no", "the user tests it first")
+        self.ok("start", "run", "a1", "--role", "fix", "--pr", "10", "--model", "m",
+                "--effort", "e")  # fmt: skip
+        out = self.ok("pr", "run", "11", "--issue", "1", "--agent", "a1")
+        self.assertIn("go-ahead no", out)
+        self.verifier("v1", "11")
+        self.ok(
+            "verify", "run", "11", "--commit", HEAD, "--result", "pass", "--agent", "v1"
+        )
+        self.assertEqual(
+            self.run_script("can-merge", "run", "11", "--head", HEAD)[0], 1
+        )
+
+    def test_an_author_starts_only_on_a_queued_issue(self):
+        self.started(1, 2)
+        self.ok("start", "run", "a1", "--role", "author", "--issue", "1", "--model", "m",
+                "--effort", "e")  # fmt: skip
+        self.ok("issue", "run", "1", "queued")
+        self.assertIn("already has a running author", self.refused("start", "run", "a2",
+                      "--role", "author", "--issue", "1", "--model", "m", "--effort", "e"))  # fmt: skip
+        self.ok("issue", "run", "2", "needs-user", "which", "API?")
+        self.assertIn("#2 is needs-user", self.refused("start", "run", "a3", "--role",
+                      "author", "--issue", "2", "--model", "m", "--effort", "e"))  # fmt: skip
+
+    def test_commits_are_compared_whole(self):
+        self.with_pr()
+        self.verifier()
+        self.refused("verify", "run", "10", "--commit", HEAD[:7], "--result", "pass",
+                     "--agent", "v1")  # fmt: skip
+        self.ok(
+            "verify", "run", "10", "--commit", HEAD, "--result", "pass", "--agent", "v1"
+        )
+        lookalike = HEAD[:7] + OTHER[7:]
+        self.assertEqual(
+            self.run_script("can-merge", "run", "10", "--head", lookalike)[0], 1
+        )
+        self.assertEqual(
+            self.run_script("can-merge", "run", "10", "--head", HEAD[:7])[0], 2
+        )
+
+    def test_a_stopped_run_merges_nothing(self):
+        self.with_pr()
+        self.verifier()
+        self.ok(
+            "verify", "run", "10", "--commit", HEAD, "--result", "pass", "--agent", "v1"
+        )
+        self.ok("stop", "run", "the", "user", "said", "stop")
+        code, out, _ = self.run_script("can-merge", "run", "10", "--head", HEAD)
+        self.assertEqual((code, out), (1, "no: run run is stopped: resume it first\n"))
+        self.ok("resume", "run", "--session", "s2")
+        self.assertEqual(
+            self.run_script("can-merge", "run", "10", "--head", HEAD)[0], 0
+        )
+
+    def test_a_rebased_commit_keeps_a_pass_only_with_the_same_tree(self):
+        self.with_pr()
+        first = git(self.repo, "rev-parse", "HEAD").strip()
+        tree = git(self.repo, "rev-parse", "HEAD^{tree}").strip()
+        rebased = git(
+            self.repo, "commit-tree", tree, "-p", first, "-m", "rebased"
+        ).strip()
+        (self.repo / "f").write_text("x", encoding="utf-8")
+        git(self.repo, "add", "f")
+        git(self.repo, "commit", "-q", "-m", "other tree")
+        changed = git(self.repo, "rev-parse", "HEAD").strip()
+        self.refused("verify", "run", "10", "--commit", rebased, "--result", "pass",
+                     "--same-tree")  # fmt: skip
+        self.passed(commit=first)
+        self.assertIn("another tree", self.refused("verify", "run", "10", "--commit", changed,
+                      "--result", "pass", "--same-tree"))  # fmt: skip
+        out = self.ok("verify", "run", "10", "--commit", rebased, "--result", "pass",
+                      "--same-tree")  # fmt: skip
+        self.assertIn(f"pass, same tree as {first[:7]}", out)
+        self.assertEqual(
+            self.run_script("can-merge", "run", "10", "--head", rebased)[0], 0
+        )
+
+    def test_a_closed_pr_leaves_the_run(self):
+        self.with_pr()
+        self.ok("start", "run", "a1", "--role", "fix", "--pr", "10", "--model", "m",
+                "--effort", "e")  # fmt: skip
+        self.ok("pr", "run", "11", "--issue", "1", "--agent", "a1")
+        self.ok("closed", "run", "10", "replaced", "by", "PR", "11")
+        self.assertNotIn("PR #10 for #1 by a1: ", self.ok("show", "run"))
+        self.assertEqual(
+            self.run_script("can-merge", "run", "10", "--head", HEAD)[0], 1
+        )
+        self.ok("merged", "run", "11", "--commit", OTHER)
+        self.assertEqual(
+            self.read().find(state.ISSUES, "Issue", "#1")["State"], "merged"
+        )
 
 
 class CommandLineTest(Repo):
