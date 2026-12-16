@@ -34,7 +34,11 @@ type Disk = {
   result: unknown
   // ffmpeg is not installed: running it rejects.
   noFfmpeg?: boolean
+  // ffmpeg's exit code.
+  ffmpegExit?: number
   env?: Record<string, string>
+  // What the cache folder holds when the session starts.
+  listing?: { name: string; kind: 'file' | 'dir' | 'other'; size: number; mtimeMs: number; isLink: boolean }[]
 }
 
 // Stands for the engine and keeps what the mod did.
@@ -51,7 +55,7 @@ function engine(on: On, disk: Disk) {
     seen.logs.push(String(e.text))
     return { value: undefined }
   })
-  on('env.get', (_, e) => ({ value: (disk.env ?? { XDG_RUNTIME_DIR: '/run/user/1000', HOME: '/home/u' })[e.name] }))
+  on('env.get', (_, e) => ({ value: (disk.env ?? { HOME: '/home/u' })[e.name] }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'show-images' } }))
   on('tool.call', (_, e) => ({ result: typeof disk.result === 'function' ? disk.result(e) : disk.result }))
@@ -64,10 +68,12 @@ function engine(on: On, disk: Disk) {
     return { value: undefined }
   })
   on('fs.read', () => ({ value: { base64: PNG } }))
+  on('fs.list', () => ({ value: disk.listing ?? [] }))
   on('process.run', (_, e) => {
     seen.runs.push([...e.argv])
-    if (disk.noFfmpeg) throw new Error('spawn ffmpeg ENOENT')
-    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    if (e.argv[0] === 'ffmpeg' && disk.noFfmpeg) throw new Error('spawn ffmpeg ENOENT')
+    const exitCode = e.argv[0] === 'ffmpeg' ? (disk.ffmpegExit ?? 0) : 0
+    return { value: { exitCode, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
@@ -90,7 +96,7 @@ test('a PNG that Read loads is drawn from a copy, so a later write to its path d
   const ui = await $.ui.mount(row('toolu_png'))
   const image = await ui.find({ type: 'Image' })
   expect(image?.props.source).toEqual({ file: seen.writes[0], format: 'png' })
-  expect(seen.writes[0]).toMatch(/^\/run\/user\/1000\/claude-show-images\/.+\.png$/)
+  expect(seen.writes[0]).toMatch(/^\/home\/u\/\.cache\/claude-show-images\/.+\.png$/)
   expect((await ui.find({ type: 'Text', text: /shot\.png/ }))?.text).toBe('shot.png (48×27)')
   await ui.unmount()
 })
@@ -100,7 +106,7 @@ test('a file named .png that holds a JPEG is converted, not drawn as a PNG', asy
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'Read', file_path: '/work/shot.png', tool_use_id: 'toolu_fake' })
 
-  expect(seen.runs[0]?.[0]).toBe('ffmpeg')
+  expect(seen.runs.find(run => run[0] === 'ffmpeg')).toBeDefined()
 })
 
 test('a JPEG is turned into a PNG with ffmpeg, which overwrites nothing', async ($, on) => {
@@ -108,10 +114,10 @@ test('a JPEG is turned into a PNG with ffmpeg, which overwrites nothing', async 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'Read', file_path: '/work/photo.jpg', tool_use_id: 'toolu_jpg' })
 
-  expect(seen.runs[0]?.[0]).toBe('ffmpeg')
-  expect(seen.runs[0]).toContain('-n')
-  expect(seen.runs[0]).not.toContain('-y')
-  expect(seen.runs[0]?.at(-1)).toMatch(/^\/run\/user\/1000\/claude-show-images\/.+\.png$/)
+  const ffmpeg = seen.runs.find(run => run[0] === 'ffmpeg')
+  expect(ffmpeg).toContain('-n')
+  expect(ffmpeg).not.toContain('-y')
+  expect(ffmpeg?.at(-1)).toMatch(/^\/home\/u\/\.cache\/claude-show-images\/.+\.png$/)
 })
 
 test('without ffmpeg a JPEG is skipped quietly and its temp file removed', async ($, on) => {
@@ -120,15 +126,42 @@ test('without ffmpeg a JPEG is skipped quietly and its temp file removed', async
   await $.tool.call({ tool: 'Read', file_path: '/work/photo.jpg', tool_use_id: 'toolu_jpg' })
 
   expect(seen.logs).toEqual([])
-  expect(seen.removes).toEqual(seen.writes)
+  expect(seen.removes).toEqual(expect.arrayContaining(seen.writes))
 })
 
-test('the cache is in the home folder where there is no runtime folder', async ($, on) => {
-  const seen = engine(on, { result: READ_PNG, env: { HOME: '/home/u' } })
+test('the cache is a private folder in the home cache, never the RAM-backed runtime folder', async ($, on) => {
+  const seen = engine(on, { result: READ_PNG, env: { HOME: '/home/u', XDG_RUNTIME_DIR: '/run/user/1000' } })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'Read', file_path: '/work/shot.png', tool_use_id: 'toolu_png' })
 
   expect(seen.writes[0]).toMatch(/^\/home\/u\/\.cache\/claude-show-images\/.+\.png$/)
+  expect(seen.runs).toContainEqual(['mkdir', '-p', '-m', '700', '/home/u/.cache/claude-show-images'])
+  expect(seen.runs).toContainEqual(['chmod', '700', '/home/u/.cache/claude-show-images'])
+})
+
+test('with no home folder nothing is copied anywhere', async ($, on) => {
+  const seen = engine(on, { result: READ_PNG, env: {} })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Read', file_path: '/work/shot.png', tool_use_id: 'toolu_png' })
+
+  expect(seen.writes).toEqual([])
+})
+
+test('a new session deletes copies older than a day that earlier sessions left', async ($, on) => {
+  const old = { name: 'old.png', kind: 'file' as const, size: 10, mtimeMs: Date.now() - 2 * 86_400_000, isLink: false }
+  const fresh = { name: 'fresh.png', kind: 'file' as const, size: 10, mtimeMs: Date.now(), isLink: false }
+  const seen = engine(on, { result: READ_PNG, listing: [old, fresh] })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  expect(seen.removes).toEqual(['/home/u/.cache/claude-show-images/old.png'])
+})
+
+test('a conversion that fails leaves no PNG behind', async ($, on) => {
+  const seen = engine(on, { result: { type: 'image', file: { base64: '/9j/4AAQ', type: 'image/jpeg', dimensions: {} } }, ffmpegExit: 1 })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Read', file_path: '/work/photo.jpg', tool_use_id: 'toolu_jpg' })
+
+  expect(seen.removes.some(path => path.endsWith('.png'))).toBe(true)
 })
 
 test('an image a script loads after its REPL call returned goes under that REPL row', async ($, on) => {

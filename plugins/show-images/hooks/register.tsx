@@ -58,16 +58,39 @@ function pngSize(base64: string): { width: number; height: number } | undefined 
 
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 
-/** A folder only this user can read: the runtime folder, else the home folder's cache. */
-async function cacheDir($: EngineInterface): Promise<string> {
-  const runtime = await $.env.get('XDG_RUNTIME_DIR')
-  if (runtime) return `${runtime}/claude-show-images`
-  return `${(await $.env.get('HOME')) || '/tmp'}/.cache/claude-show-images`
+const DAY_MS = 86_400_000
+// The folder this module made private already, so it does so once per load.
+let madeDir: string | undefined
+
+/** The home folder's cache, made private to this user; undefined where there is no home folder. */
+async function cacheDir($: EngineInterface): Promise<string | undefined> {
+  const home = await $.env.get('HOME')
+  if (!home) return undefined
+  const dir = `${home}/.cache/claude-show-images`
+  if (madeDir !== dir) {
+    await $.process.run(['mkdir', '-p', '-m', '700', dir])
+    // mkdir -m sets the mode only on a folder it makes.
+    await $.process.run(['chmod', '700', dir])
+    madeDir = dir
+  }
+  return dir
+}
+
+/** Deletes the copies earlier sessions left, once they are a day old. */
+async function sweep($: EngineInterface): Promise<void> {
+  const dir = await cacheDir($)
+  if (dir === undefined) return
+  const now = Date.now()
+  for (const entry of await $.fs.list(dir)) {
+    if (entry.kind === 'file' && now - entry.mtimeMs > DAY_MS) await $.fs.remove(`${dir}/${entry.name}`).catch(() => undefined)
+  }
 }
 
 /** Writes found bytes as a PNG file the terminal can read; undefined when it can't. */
 async function toFile($: EngineInterface, found: Found): Promise<Omit<Picture, 'label' | 'call'> | undefined> {
-  const stem = `${await cacheDir($)}/${Date.now()}-${made++}-${Math.random().toString(36).slice(2, 10)}`
+  const dir = await cacheDir($)
+  if (dir === undefined) return undefined
+  const stem = `${dir}/${Date.now()}-${made++}-${Math.random().toString(36).slice(2, 10)}`
   const sub = (found.mime.split('/')[1] ?? 'bin').replace(/[^a-z0-9]/g, '')
   if (sub === 'png') {
     const size = pngSize(found.base64)
@@ -82,12 +105,16 @@ async function toFile($: EngineInterface, found: Found): Promise<Omit<Picture, '
     const ran = await $.process
       .run(['ffmpeg', '-loglevel', 'error', '-n', '-i', source, '-frames:v', '1', `${stem}.png`])
       .catch(() => undefined)
-    if (ran?.exitCode !== 0) return undefined
+    if (ran?.exitCode !== 0) {
+      await $.fs.remove(`${stem}.png`).catch(() => undefined)
+      return undefined
+    }
   } finally {
     await $.fs.remove(source).catch(() => undefined)
   }
   const { base64 } = await $.fs.read(`${stem}.png`, { as: 'bytes', length: 32 })
   const size = pngSize(base64)
+  if (size === undefined) await $.fs.remove(`${stem}.png`).catch(() => undefined)
   return size === undefined ? undefined : { path: `${stem}.png`, ...size }
 }
 
@@ -131,6 +158,7 @@ function draw({ Box, Text, Image }: Elements, pictures: Picture[], viewColumns =
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'show-images', description: 'Show the images Claude looked at in this session in a pane' })
+    await sweep($).catch(() => undefined)
     return next(e)
   })
 
@@ -184,7 +212,7 @@ export const register: Register = on => {
       })
       const cache = await cacheDir($)
       for (const p of dropped) {
-        if (p.path.startsWith(`${cache}/`)) await $.fs.remove(p.path).catch(() => undefined)
+        if (cache !== undefined && p.path.startsWith(`${cache}/`)) await $.fs.remove(p.path).catch(() => undefined)
       }
     } catch (err) {
       $.ui.log(`show-images: ${String(err)}`)

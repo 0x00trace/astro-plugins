@@ -13,9 +13,9 @@ When Claude opens an image (with Read, a browser screenshot, or any tool that re
 
 ## How it works
 
-- Each image is copied as a PNG into a folder only you can read: `$XDG_RUNTIME_DIR/claude-show-images/`, or `~/.cache/claude-show-images/` where there is no runtime folder. ffmpeg converts the other formats. A copy is kept so a later file at the same path doesn't change an earlier picture.
-- The newest 60 rows keep their pictures. Older copies are deleted.
-- An image that a script loads in Code Mode is shown under the REPL or Poll call that ran the script.
+- Each image is copied as a PNG into `~/.cache/claude-show-images/`, a folder only you can read. ffmpeg converts the other formats. A copy is kept so a later file at the same path doesn't change an earlier picture. With no home folder, nothing is copied or shown.
+- The newest 60 rows keep their pictures, and older copies are deleted. Each new session also deletes copies older than a day.
+- An image from a script that is still running after its REPL call returned goes under the newest REPL or Poll row. Claude Code doesn't say which call started a script, so with two scripts running at once an image can land under the other one's row.
 - The plugin changes nothing that Claude reads. It only adds drawings to the screen.
 
 ## Install
