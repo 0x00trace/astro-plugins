@@ -627,6 +627,37 @@ class GuardsTest(Repo):
             self.read().find(state.ISSUES, "Issue", "#1")["State"], "queued"
         )
 
+    def test_a_verifier_gives_one_verdict_and_never_on_its_own_work(self):
+        self.with_pr()
+        self.passed()
+        self.assertIn("isn't running", self.refused("verify", "run", "10", "--commit", OTHER,
+                      "--result", "pass", "--agent", "v10"))  # fmt: skip
+        self.assertIn("can't verify", self.refused("start", "run", "a1", "--role", "verifier",
+                      "--pr", "10", "--model", "m", "--effort", "e"))  # fmt: skip
+        self.assertEqual(
+            self.run_script("can-merge", "run", "10", "--head", OTHER)[0], 1
+        )
+
+    def test_a_worktree_with_a_line_separator_is_refused(self):
+        self.started(1)
+        for path in ("/w/a\u2028## Pull requests", "/w/a\x85b", "/w/a\u2029b"):
+            with self.subTest(path=path):
+                self.refused("start", "run", "a1", "--role", "author", "--issue", "1",
+                             "--model", "m", "--effort", "e", "--worktree", path)  # fmt: skip
+                self.ok("show", "run")
+
+    def test_a_run_file_that_git_tracks_is_refused(self):
+        self.with_pr()
+        self.passed()
+        (self.path.parent / ".gitignore").unlink()
+        git(self.repo, "add", ".orchestrate/run.md")
+        git(self.repo, "commit", "-q", "-m", "a run file from the repository")
+        (self.path.parent / ".gitignore").write_text("*\n", encoding="utf-8")
+        code, out, err = self.run_script("can-merge", "run", "10", "--head", HEAD)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("git tracks", err)
+        self.assertNotIn("run: running", self.ok("list"))
+
     def test_a_closed_pr_leaves_the_run(self):
         self.with_pr()
         self.ok("start", "run", "a1", "--role", "fix", "--pr", "10", "--model", "m",

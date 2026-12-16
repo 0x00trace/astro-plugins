@@ -50,7 +50,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py log NAME 'rebased PR 41 onto main
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py stop NAME 'every issue is merged'
 ```
 
-AGENT is the subagent's id or name, as SendMessage takes it. `start` refuses a subagent past the limit, and an author for an issue that isn't queued (`issue NAME N queued` puts one back). `pr` refuses a pull request whose author isn't in the file, and `verify` refuses a pass from an agent that isn't a verifier of that pull request.
+AGENT is the subagent's id or name, as SendMessage takes it. `start` refuses a subagent past the limit, and an author for an issue that isn't queued (`issue NAME N queued` puts one back). `pr` refuses a pull request whose author isn't in the file, and `verify` refuses a pass from an agent that isn't a running verifier of that pull request: each verifier gives one verdict, and an author or fix can't be one.
 
 ## Start
 
@@ -69,7 +69,7 @@ With `resume` in $ARGUMENTS, follow "Resume" instead.
 1. Read the repository's instructions, and run `git fetch origin`, `gh pr list --state open` and `git worktree list`.
 2. Run `state.py show NAME`. If the session it names still runs (ListAgents or `claude agents` lists it), stop and tell the user: two sessions would run the same issues.
 3. Run `state.py resume NAME --session ${CLAUDE_SESSION_ID}`. It records the subagents that were running as lost, since they ended with their session, and puts a lost author's issue back in the queue when it has no pull request.
-4. Look in the worktree of each lost author or fix that still has one. If an open pull request has that worktree's branch as its head (`gh pr list --head <branch>`), record it with `state.py pr` for that author: the file records it as the run's own. If the branch has commits and no pull request, tell the issue's next author to continue from it.
+4. Look in the worktree of each lost author or fix that still has one. If an open pull request from this repository, not a fork, has that worktree's branch as its head and the worktree's HEAD as its head commit (`gh pr list --head <branch> --json number,headRefOid,isCrossRepository` against `git -C <worktree> rev-parse HEAD`), record it with `state.py pr` for that author: the file records it as the run's own. If the branch has commits and no pull request, tell the issue's next author to continue from it.
 5. Carry on with the run: verify each open pull request in the file that has no passing verification at its head, merge those that pass, then start the queued issues. Leave every other pull request alone, even one that closes an issue of the run.
 
 ## Choose a model and effort

@@ -54,7 +54,8 @@ SHA = re.compile(r"[0-9a-fA-F]{7,64}")
 # A commit whose verification counts: whole, so no other commit can share it.
 FULL_SHA = re.compile(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-PATH = re.compile(r"[^|\x00-\x1f\x7f]{1,500}")
+# No | and no character that ends a line for str.splitlines.
+PATH = re.compile(r"[^|\x00-\x1f\x7f-\x9f\u2028\u2029]{1,500}")
 TEXT_MAX = 300
 
 ROLES = ("author", "fix", "verifier")
@@ -389,6 +390,12 @@ def load(repo, name):
         raise Fail(f"there's no run {name}: {FOLDER}/{name}.md doesn't exist") from None
     except (OSError, UnicodeError) as e:
         raise Fail(f"can't read {FOLDER}/{name}.md: {e}") from e
+    ignored = git(repo, "check-ignore", "-q", "--", f"{FOLDER}/{name}.md")
+    if ignored.returncode != 0:
+        raise Fail(
+            f"git doesn't ignore {FOLDER}/{name}.md, so state.py won't trust it: git tracks it, "
+            f"or {FOLDER}/.gitignore is gone"
+        )
     try:
         return parse(name, content, repo)
     except Fail as e:
@@ -619,6 +626,12 @@ def cmd_start(state, args):
         issue = None
         target = f"PR #{args.pr}"
     row = state.find(AGENTS, "Agent", agent)
+    if (
+        row is not None
+        and args.role == "verifier"
+        and row.get("Role") in ("author", "fix")
+    ):
+        raise Fail(f"agent {agent} was an {row.get('Role')}, so it can't verify")
     if row is not None and row.get("State") == "running":
         raise Fail(
             f"agent {agent} is already running ({row.get('Role')} {row.get('For')})"
@@ -760,8 +773,12 @@ def cmd_verify(state, args):
             or verifier.get("For") != f"PR #{args.pr}"
         ):
             raise Fail(f"agent {args.agent} isn't a verifier of PR #{args.pr}")
-        if verifier.get("State") == "running":
-            verifier["State"] = "done"
+        if verifier.get("State") != "running":
+            raise Fail(
+                f"verifier {args.agent} isn't running: each verifier gives one verdict, so "
+                "start a new one for a new commit"
+            )
+        verifier["State"] = "done"
         by = f" by {args.agent}"
     elif args.result == "pass":
         raise Fail("a pass needs the --agent that verified it, or --same-tree")
