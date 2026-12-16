@@ -6,13 +6,14 @@ Usage:
   term.py type NAME TEXT          sends TEXT as typed, with no Enter
   term.py key NAME KEY [KEY...]   presses keys: enter, escape, down, tab, ctrl+c, ...
   term.py screen NAME [--all]     prints what the window shows (--all: with its scrollback)
-  term.py wait NAME REGEX [--timeout SECONDS]
+  term.py wait NAME REGEX [--timeout SECONDS] [--all]
                                   waits until the screen matches REGEX, then prints it
+                                  (--all: the scrollback too, for output that scrolls past)
   term.py shot NAME               takes a screenshot of the window and prints its path
   term.py close NAME              closes the window and what runs in it
   term.py list                    names the windows that are open
 
-NAME is 1 to 40 letters, digits, dashes or underscores. Each window listens on its own socket,
+NAME is 1 to 40 lowercase letters, digits, dashes or underscores. Each window listens on its own socket,
 so these commands reach only the windows this script started. Runs on Python 3.11 with only the
 standard library. Needs kitty, and for screenshots KDE's spectacle. When the program exits, its
 window closes.
@@ -28,7 +29,7 @@ import tempfile
 import time
 from pathlib import Path
 
-NAME = re.compile(r"[A-Za-z0-9_-]{1,40}")
+NAME = re.compile(r"[a-z0-9_-]{1,40}")
 PREFIX = "drive-terminal-"
 
 
@@ -52,7 +53,7 @@ def socket_dir(env):
 def socket_path(name, env):
     if not NAME.fullmatch(name):
         fail(
-            f"{name!r} isn't a name: use 1 to 40 letters, digits, dashes or underscores"
+            f"{name!r} isn't a name: use 1 to 40 lowercase letters, digits, dashes or underscores"
         )
     return socket_dir(env) / f"{PREFIX}{name}.sock"
 
@@ -76,9 +77,8 @@ def start_argv(name, sock, cwd, size, command):
         "--title",
         f"drive: {name}",
         # The program can change the title, not the class, so KWin finds the window by its class.
-        # Lowercase, as KWin keeps X11 classes.
         "--class",
-        f"drive-terminal-{name.lower()}",
+        f"drive-terminal-{name}",
         "--listen-on",
         f"unix:{sock}",
         "-o",
@@ -230,7 +230,7 @@ def is_focused(sock, name):
     time.sleep(0.5)
     if has_focus(sock):
         return True
-    kwin_raise(f"drive-terminal-{name.lower()}")
+    kwin_raise(f"drive-terminal-{name}")
     return has_focus(sock)
 
 
@@ -321,10 +321,14 @@ def main(argv, env):
     elif verb == "wait":
         if len(args) < 2:
             fail("give the text to wait for, as a regular expression")
+        options = args[2:]
+        everything = "--all" in options
         timeout = 120.0
-        if len(args) == 4 and args[2] == "--timeout":
-            timeout = float(args[3])
-        matched, text = wait_for(lambda: screen_text(sock), args[1], timeout)
+        if "--timeout" in options and options.index("--timeout") + 1 < len(options):
+            timeout = float(options[options.index("--timeout") + 1])
+        matched, text = wait_for(
+            lambda: screen_text(sock, everything=everything), args[1], timeout
+        )
         print(text, end="")
         if not matched:
             print(

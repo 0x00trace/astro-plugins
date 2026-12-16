@@ -27,7 +27,7 @@ class SocketPath(unittest.TestCase):
             term.socket_path("a_1", {})
 
     def test_refuses_a_name_that_could_leave_the_folder(self):
-        for name in ("../x", "a b", "", "x" * 41):
+        for name in ("../x", "a b", "", "x" * 41, "CC"):
             with self.subTest(name=name), self.assertRaises(SystemExit):
                 term.socket_path(name, {})
 
@@ -139,7 +139,7 @@ class KwinRaise(unittest.TestCase):
 
     def test_the_window_gets_that_class(self):
         argv = term.start_argv(
-            "CC", Path("/s/d.sock"), Path("/w"), (1400, 900), ["claude"]
+            "cc", Path("/s/d.sock"), Path("/w"), (1400, 900), ["claude"]
         )
         self.assertEqual(argv[argv.index("--class") + 1], "drive-terminal-cc")
 

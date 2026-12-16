@@ -13,7 +13,7 @@ The `drive` skill gives Claude `term.py`, a small Python script. `term.py start`
 | `start NAME [--cwd DIR] [--size WxH] -- COMMAND` | Opens the window and runs the command in it. The window closes when the command exits. |
 | `type NAME TEXT` | Types the text, with no Enter |
 | `key NAME KEY...` | Presses keys, such as `enter`, `escape`, `down` or `ctrl+c` |
-| `wait NAME REGEX [--timeout S]` | Waits until the screen matches, then prints it |
+| `wait NAME REGEX [--timeout S] [--all]` | Waits until the screen matches, then prints it. `--all` searches the scrollback too. |
 | `screen NAME [--all]` | Prints the screen, and with `--all` the scrollback too |
 | `shot NAME` | Brings the window to the front, checks it got the focus, and takes a screenshot of it as a new file in a private folder. Prints the path. |
 | `close NAME` / `list` | Closes a window, or lists the open ones |
