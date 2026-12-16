@@ -14,7 +14,7 @@ Do the work through subagents. Write code yourself only for a small fix to a pul
 
 The repository's instructions (`AGENTS.md`, `CLAUDE.md` and the documents they list) come before the rules here: how to claim an issue, name a branch, build, test and check a change, and which model and effort fit its tasks.
 
-The files beside this one hold the steps that this thread needs only at times, so that they aren't in its context all run: `resume.md` for `resume` and `--bg`, and `board.md` for a run on a board. Read one with the Read tool when a step here names it. The subagents read `author.md` and `verifier.md` themselves.
+The files beside this one hold the steps that this thread needs only at times, so that they aren't in its context all run: `resume.md` for `resume` and `--bg`, and `board.md` for a run on a board. Read one with the Read tool when a step here names it. `author.md` and `verifier.md` go into the subagents' prompts.
 
 ## Limit and tokens
 
@@ -81,8 +81,8 @@ AGENT is the subagent's id or name, as SendMessage takes it. `start` refuses a s
 
 With `resume` in $ARGUMENTS, read `resume.md` and follow its "Resume" instead.
 
-1. In one script, read the repository's instructions and the documents they list, run `git fetch origin`, `gh pr list --state open` and `git worktree list`, and check with ListAgents for other sessions in the repository. If the skill list has `github-tracking:track`, load it in that script with the Skill tool: its hook holds `gh issue` commands back until the skill has loaded, so run them in a later script.
-2. In the next script, run `gh issue list --state open`, read the issues that $ARGUMENTS names, and find out whether the run tracks its issues on the repository's GitHub Projects board: with github-tracking, run `python3 <board.py> show` in the main checkout, with the path that the track skill gives. The run tracks on the board when `show` prints the board: it ends without an error and its first line isn't `Not yours:`. Then read `board.md` and follow it all run. Without github-tracking, or when `show` says that no board is linked to the repository or that it isn't the user's, the run claims issues as the repository describes and leaves any board alone. Don't set up a board during a run. When no board is linked to the user's own repository, say in the first report that `/github-tracking:init` sets one up, unless the user has said no to a board there. When `show` fails for another reason, such as a missing `project` scope or several boards, do as the track skill's "Errors" section says.
+1. In one script, read the repository's instructions and the documents they list, run `git fetch origin`, `gh pr list --state open`, `git worktree list`, `gh issue list --state open` and `gh repo view --json projectsV2 -q '.projectsV2.Nodes | length'`, read the issues that $ARGUMENTS names, and check with ListAgents for other sessions in the repository. If the skill list has `github-tracking:track`, and `gh repo view` counts a linked board or fails, load track at the end of that script with the Skill tool. With no board, leave it unloaded: the run doesn't use its rules, and its text would stay in every later turn. github-tracking's hook lets this skill read issues before track has loaded; if it holds a `gh issue` command back, load track and run the command again in the next script.
+2. With track loaded, find out whether the run tracks its issues on the board: in the next script, run `python3 <board.py> show` in the main checkout, with the path that the track skill gives. The run tracks on the board when `show` prints the board: it ends without an error and its first line isn't `Not yours:`. Then read `board.md` and follow it all run. Without github-tracking, with no board linked, or when `show` says that no board is linked to the repository or that it isn't the user's, the run claims issues as the repository describes and leaves any board alone. Don't set up a board during a run. When no board is linked to the user's own repository and github-tracking is installed, say in the first report that `/github-tracking:init` sets one up, unless the user has said no to a board there. When `show` fails for another reason, such as a missing `project` scope or several boards, do as the track skill's "Errors" section says.
 3. If $ARGUMENTS names issues, take those. Otherwise propose the open issues that no session claims (no `in progress` label, no open pull request and no unreleased claim comment), and ask the user which to start with. On a board, also leave out the issues that `board.py show` lists under In Progress, In Review or Waiting on you, or marks `(blocked by`. Ask before taking over an issue that another session has claimed, such as one at In Progress, In Review or Waiting on you on the board. Say which limit you use, and whether the run tracks on a board.
 4. Run two issues at the same time only when they change different files, or tell each subagent which shared files to avoid.
 5. Create the run's state file with `state.py init`, with the limits of $ARGUMENTS (see "Run limits"), named by `--name` in $ARGUMENTS or else by you, short, such as after the milestone. Tell the user the name: `/orchestrate:orchestrate resume <name>` continues the run in a later session.
@@ -113,13 +113,17 @@ Raise the level when a task fails. When a subagent reports a task as unresolved,
 
 - Right before each start, run `git fetch origin` and `state.py check NAME --role ROLE`, and follow "Run limits" when `check` doesn't exit 0. On a board, `board.md` says what to move first.
 - Use `tools.Agent` with `isolation: "worktree"`, the subagent type from "Limit and tokens", and the model and effort from the table. Record each subagent, author, fix or verifier, with `state.py start` in the same script, as soon as `tools.Agent` returns, with the `agentId` it returns as AGENT: `wait.py` watches the subagents that the file records as running.
-- An author's prompt gives the facts of its task in a few lines, and sends it to `author.md` for the rules, such as:
+- An author's prompt gives the facts of its task in a few lines, then the rules in `author.md`, such as:
 
   ```
-  You are the author of issue #12 in OWNER/REPO, default branch main. Read ${CLAUDE_PLUGIN_ROOT}/skills/orchestrate/author.md and follow it.
+  prompt: `You are the author of issue #12 in OWNER/REPO, default branch main.
   Parallel work: issue #15 changes src/parse.py, so don't change that file.
   Board: none.
+
+  ${await file('${CLAUDE_PLUGIN_ROOT}/skills/orchestrate/author.md').text()}`
   ```
+
+  The script reads the file into the prompt, so the author starts work in its first turn and the text doesn't enter this thread: don't return or log the prompt. With the Agent tool called directly, write `Read ${CLAUDE_PLUGIN_ROOT}/skills/orchestrate/author.md and follow it.` instead.
 
   When this session tracks the issue on a board, the last line is `Board: this session tracks the issue on a board.` Add what else the author needs that the issue doesn't say, such as the branch of an earlier attempt.
 - Record each report when it comes: `state.py pr` for an author's pull request, `state.py verify` for a verifier's result, and `state.py end` for any other report.
@@ -130,7 +134,7 @@ Raise the level when a task fails. When a subagent reports a task as unresolved,
 
 A new subagent verifies each pull request: one that did not write the change and has not seen the author's reasoning.
 
-1. Start the verifier as "Start a subagent" says, with Opus, high for a code change, and Sonnet, medium for documentation and for a small change with tests that the user's rules count as low risk, unless the repository's rules say otherwise. For a task that the table puts at Fable, use the author's model and effort. Its prompt names the pull request, the issue and the repository, and sends it to `${CLAUDE_PLUGIN_ROOT}/skills/orchestrate/verifier.md` for the rules. Add the claims of the author's report that the pull request's description doesn't hold, such as an effect it measured, but not the author's explanations.
+1. Start the verifier as "Start a subagent" says, with Opus, high for a code change, and Sonnet, medium for documentation and for a small change with tests that the user's rules count as low risk, unless the repository's rules say otherwise. For a task that the table puts at Fable, use the author's model and effort. Its prompt names the pull request, the issue and the repository, then gives the rules in `${CLAUDE_PLUGIN_ROOT}/skills/orchestrate/verifier.md`, read into the prompt as for an author. Add the claims of the author's report that the pull request's description doesn't hold, such as an effect it measured, but not the author's explanations.
 2. Record the result with `state.py verify NAME N --commit <the whole id of the commit it checked> --result pass --agent <verifier>` (or `fail`). If a check fails or a claim is not confirmed, send the finding to the author with SendMessage, or fix it yourself if it is small, and start a new verifier for the new commit. Do not merge a pull request that fails a check.
 3. Remove the verifier's worktree after its report: it has no changes of its own.
 
