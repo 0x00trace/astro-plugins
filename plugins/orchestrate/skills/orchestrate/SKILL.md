@@ -1,9 +1,9 @@
 ---
 name: orchestrate
-description: "Runs this session as an orchestrator: hands issues to subagents with a model and effort chosen per task, at most 3 at a time unless the user sets another limit, verifies each pull request, merges it and fast-forwards the default branch. Keeps the run's state in .orchestrate/<name>.md, which a later session resumes from. Use when the user types /orchestrate:orchestrate, optionally with issue numbers, --max N, --max-hours H, --max-tokens N, --max-prs N and --name NAME, or resume NAME."
+description: "Runs this session as an orchestrator: hands issues to subagents with a model and effort chosen per task, at most 3 at a time unless the user sets another limit, verifies each pull request, merges it and fast-forwards the default branch. Keeps the run's state in .orchestrate/<name>.md, which a later session resumes from. Use when the user types /orchestrate:orchestrate, optionally with issue numbers, --max N, --max-hours H, --max-tokens N, --max-prs N and --name NAME, or resume NAME, and with --bg to run it in a background session."
 disable-model-invocation: true
-argument-hint: "[issue numbers] [--max N] [--max-hours H] [--max-tokens N] [--max-prs N] [--name NAME] | resume NAME"
-allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/state.py' *)
+argument-hint: "[issue numbers] [--max N] [--max-hours H] [--max-tokens N] [--max-prs N] [--name NAME] [--bg] | resume NAME [--bg]"
+allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/state.py' *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/background.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/background.py' *)
 ---
 
 # Orchestrate subagents
@@ -80,16 +80,30 @@ With `resume` in $ARGUMENTS, follow "Resume" instead.
 4. If $ARGUMENTS names issues, take those. Otherwise propose the open issues that no session claims (no `in progress` label, no open pull request and no unreleased claim comment), and ask the user which to start with. On a board, also leave out the issues that `board.py show` lists under In Progress, In Review or Waiting on you, or marks `(blocked by`. Ask before taking over an issue that another session has claimed, such as one at In Progress, In Review or Waiting on you on the board. Say which limit you use, and whether the run tracks on a board.
 5. Run two issues at the same time only when they change different files, or tell each subagent which shared files to avoid.
 6. Create the run's state file with `state.py init`, with the limits of $ARGUMENTS (see "Run limits"), named by `--name` in $ARGUMENTS or else by you, short, such as after the milestone. Tell the user the name: `/orchestrate:orchestrate resume <name>` continues the run in a later session.
+7. With `--bg` in $ARGUMENTS, follow "Run in the background" instead of starting the issues here.
 
 ## Resume
 
-`/orchestrate:orchestrate resume NAME` continues a run from its state file in a new session, such as after the session that ran it ended. Without a name, run `state.py list` and ask which run to resume. A `--max N` with it sets the limit: `state.py set NAME max=N`. So do the run limits: `--max-prs N` is `state.py set NAME max-prs=N`.
+`/orchestrate:orchestrate resume NAME` continues a run from its state file in a new session, such as after the session that ran it ended. Without a name, run `state.py list` and ask which run to resume. A `--max N` with it sets the limit: `state.py set NAME max=N`. So do the run limits: `--max-prs N` is `state.py set NAME max-prs=N`. With `--bg`, do steps 1 and 2, then follow "Run in the background": the background session does the rest.
 
 1. Read the repository's instructions, find out whether the run tracks its issues on a board, as "Track on the board" says, and run `git fetch origin`, `gh pr list --state open` and `git worktree list`.
 2. Run `state.py show NAME`. If the session it names is not this one (${CLAUDE_SESSION_ID}) and still runs (ListAgents or `claude agents` lists it), stop and tell the user: two sessions would run the same issues.
 3. Run `state.py resume NAME --session ${CLAUDE_SESSION_ID}`. It records the subagents that were running as lost, since they ended with their session, and sets a lost author's issue from its pull requests: in review while one is open, merged once one merged, and back in the queue when none is open or merged.
 4. Look in the worktree of each lost author or fix that still has one. If an open pull request from this repository, not a fork, has that worktree's branch as its head and the worktree's HEAD as its head commit (`gh pr list --head <branch> --json number,headRefOid,isCrossRepository` against `git -C <worktree> rev-parse HEAD`), record it with `state.py pr` for that author: the file records it as the run's own. If the branch has commits and no pull request, tell the issue's next author to continue from it.
 5. Carry on with the run: verify each open pull request in the file that has no passing verification at its head, merge those that pass, then start the queued issues. Leave every other pull request alone, even one that closes an issue of the run.
+
+## Run in the background
+
+With `--bg`, the run goes on in a background session, which /goal keeps going until the run ends, so this session can end. It needs the long-run plugin.
+
+1. Run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/background.py NAME`. It writes the run's plan to `.orchestrate/background/` and starts it with long-run's launch.py, with `--lean` and a 100k compaction window, from the main checkout. It uses this session's model unless you pass `--model`, and `--effort` sets the effort.
+2. If it exits with 2, tell the user what it printed, such as that long-run isn't on, and offer to run here instead: `/orchestrate:orchestrate resume NAME`. Any other exit but 0 and 3 means the session didn't start: tell the user what launch.py printed.
+3. If it exits with 3, the session may have started without its goal: tell the user to check it with `claude agents` and `claude attach <id>`.
+4. If it exits with 0, tell the user the run's id, which it printed and wrote to the journal, and that:
+   - `claude agents` lists the session as `long-run-orchestrate-NAME`, and `claude attach <id>` shows it and answers its permission prompts
+   - it resumes the run from the state file, and ends by itself once every issue it took is merged or needs the user, at a limit, or at a question for the user
+   - the journal's last line says why it ended: `state.py show NAME --journal 1`
+5. End the turn without starting any issue here: two sessions would run the same issues.
 
 ## Track on the board
 
