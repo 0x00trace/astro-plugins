@@ -47,7 +47,7 @@ The token limit reads long-run's `usage.py --totals`. Without long-run it can't 
 
 A run keeps its state in `.orchestrate/<name>.md` at the top of the main checkout, written by the plugin's `scripts/state.py`. Git ignores it: the `.orchestrate` folder holds a `.gitignore` that ignores everything in it, so no tracked file changes, and `git check-ignore .orchestrate/<name>.md` prints the path. The file has five sections:
 
-- Run: whether the run is running or stopped, the repository, the default branch, the limit on subagents, the run limits and the hours used so far, the session that runs it and when it started.
+- Run: whether the run is running or stopped, the repository, the default branch, the limit on subagents, the run limits, the sessions that ran it, the session that runs it and when it started.
 - Issues: each issue the run took, in queue order, with its state (queued, running, review, merged, needs-user or dropped) and its pull requests.
 - Agents: each subagent it started, with its role (author, fix or verifier), its issue or pull request, model, effort, state and worktree.
 - Pull requests: each pull request that its authors opened, with its branch and author, whether it's open, merged or closed, the commit a verifier checked and the result, whether the merge go-ahead covers it, and its merge commit.

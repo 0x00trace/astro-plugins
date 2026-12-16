@@ -761,7 +761,7 @@ class LimitsTest(Repo):
         )
         self.assertEqual(
             self.check("author", *missing),
-            (0, ("yes: no limits set\ncan't check the token limit: "
+            (0, ("yes: tokens can't be checked\ncan't check the token limit: "
                  "long-run's usage.py isn't installed\n")),
         )  # fmt: skip
         failing = self.usage("import sys\nsys.exit('No transcript found for s1.')\n")
@@ -769,6 +769,15 @@ class LimitsTest(Repo):
             self.check("author", *failing)[1].splitlines()[1],
             "can't check the token limit: usage.py failed for session s1: "
             "No transcript found for s1.",
+        )
+
+    def test_a_usage_py_crash_names_its_error_not_the_traceback(self):
+        crash = self.usage("raise RuntimeError('transcript is corrupt')\n")
+        self.limited("--max-tokens", "2k", *crash)
+        self.assertEqual(
+            self.check("author", *crash)[1].splitlines()[1],
+            "can't check the token limit: usage.py failed for session s1: "
+            "RuntimeError: transcript is corrupt",
         )
 
     def test_a_session_usage_py_cant_read_leaves_the_others_counted(self):

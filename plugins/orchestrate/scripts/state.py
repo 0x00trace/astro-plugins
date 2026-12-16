@@ -1101,7 +1101,7 @@ def tokens_used(state, script):
         if done.returncode != 0 or not found:
             why = (done.stderr or done.stdout).strip().splitlines()
             missed.append(
-                f"usage.py failed for session {session}: {why[0] if why else 'no totals'}"
+                f"usage.py failed for session {session}: {why[-1] if why else 'no totals'}"
             )
             continue
         total = (total or 0) + sum(map(int, found))
@@ -1154,6 +1154,8 @@ def cmd_check(state, args):
             reached = f"limit reached: {tokens} tokens, max-tokens {run['max-tokens']}"
         elif tokens is not None:
             done.append(f"{tokens} of {run['max-tokens']} tokens")
+        else:
+            done.append("tokens can't be checked")
     if reached:
         return [reached, *notes], 1
     limit = run.get("max-prs")
