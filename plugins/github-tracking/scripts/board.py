@@ -3719,7 +3719,8 @@ CHECKS = (
 )
 INIT = "/github-tracking:init"
 # The board's workflows init asks to have on. GitHub makes others, such as Auto-archive items, off.
-WORKFLOWS = ("Item closed", "Pull request merged", "Auto-add sub-issues")
+# By the names GitHub gives them, as a board's workflows{nodes{name}} reads them.
+WORKFLOWS = ("Item closed", "Pull request merged", "Auto-add sub-issues to project")
 # What fixes merge settings: merging says what to change, each its own way, and init offers it.
 MERGE_FIX = (
     f"run board.py merging, which says what to change, and {INIT} offers the changes"
@@ -3818,6 +3819,7 @@ def doctor(repo: str | None, project: int | None, root: Path | None = None) -> s
     only reads. repo: --repo, or None for the current folder's. root: the folder to look for a
     .project folder in, the current folder's repo by default."""
     lines = []
+    given = repo
 
     def say(name: str, said: str, fix: str | None = None) -> None:
         lines.append(f"{name}: {said}" + (f". Fix: {fix}" if fix else ""))
@@ -3920,11 +3922,9 @@ def doctor(repo: str | None, project: int | None, root: Path | None = None) -> s
             ", ".join(views_said) if views_said else "ok",
             INIT if views_said else None,
         )
-        off = [
-            w["name"]
-            for w in page["workflows"]["nodes"]
-            if not w["enabled"] and w["name"] in WORKFLOWS
-        ]
+        # Each init asks for, off or not listed at all.
+        on = {w["name"] for w in page["workflows"]["nodes"] if w["enabled"]}
+        off = [name for name in WORKFLOWS if name not in on]
         say(
             "Workflows",
             "off: " + ", ".join(off)
@@ -3948,7 +3948,19 @@ def doctor(repo: str | None, project: int | None, root: Path | None = None) -> s
     except Fail as problem:
         say("Merge settings", f"couldn't check: {flat(problem)}")
     root = root or repo_root()
-    if root is None:
+    here = repo
+    if given:
+        # --repo can name another repo than the current folder's, whose .project this isn't.
+        try:
+            here = this_repo()
+        except Fail:
+            here = None
+    if (here or "").casefold() != repo.casefold():
+        say(
+            ".project folder",
+            f"not checked, as the current folder isn't a clone of {repo}",
+        )
+    elif root is None:
         say(".project folder", "not checked, as the current folder isn't in a git repo")
     elif (root / ".project").exists():
         say(

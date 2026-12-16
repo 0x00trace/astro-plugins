@@ -57,7 +57,7 @@ If it lists stock labels to fold in, ask the user first, as it deletes labels: s
 
 ## 5. Check its workflows
 
-Run `show` again. A new board has its workflows on. If it lists Item closed, Pull request merged or Auto-add sub-issues as off, ask the user to turn them on in the board's Workflows settings, as the API can't turn on a workflow.
+Run `show` again. A new board has its workflows on. If it lists Item closed, Pull request merged or Auto-add sub-issues to project as off, ask the user to turn them on in the board's Workflows settings, as the API can't turn on a workflow.
 
 Also set the board's Pull request linked to issue workflow to move the issue to In Review. By default it moves an issue to In Progress when a pull request that closes it opens, which undoes the track skill's move to In Review a moment later. The API reads only whether a workflow is on, not what it does, and can't change it, so do it even when `show` lists none as off:
 

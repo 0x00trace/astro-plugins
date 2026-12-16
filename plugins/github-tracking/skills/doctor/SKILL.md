@@ -27,6 +27,7 @@ Tell the user, in a short list, each check that failed and its fix, and say plai
 - Merge settings: when the fix is a change only the user can make on GitHub, such as turning auto-merge off or removing a check from the repo's own rules, tell them that change. For the rest, run `board.py merging`, which says what to change and how, and offer `/github-tracking:init`, which offers those changes.
 - Workflows off: ask the user to turn them on in the board's Workflows settings, at the URL the line gives, as the API can't turn one on.
 - Several boards: ask the user which one, and pass `--project NUMBER` from then on.
+- Any other check, such as gh not on the PATH or no GitHub remote: offer its `Fix:` exactly as `doctor` prints it.
 
 Whatever the checks say, remind the user to set the board's Pull request linked to issue workflow to In Review, in the board's Workflows settings, at the URL the `Workflows` line gives: Pull request linked to issue, Edit, In Review, Save workflow. The API can't read what it sets, so `doctor` can't check it. Set to In Progress, its default, it undoes the track skill's move to In Review when a pull request opens.
 

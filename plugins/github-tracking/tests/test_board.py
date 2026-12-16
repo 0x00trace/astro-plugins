@@ -7983,7 +7983,8 @@ class Answered(BoardTest):
 GITHUB_WORKFLOWS = [
     {"name": "Item closed", "enabled": True},
     {"name": "Pull request merged", "enabled": True},
-    {"name": "Auto-add sub-issues", "enabled": True},
+    # As GitHub names it on a board (board 25 of astro-plugins, read on 2026-12-16).
+    {"name": "Auto-add sub-issues to project", "enabled": True},
     {"name": "Pull request linked to issue", "enabled": True},
     {"name": "Auto-archive items", "enabled": False},
     {"name": "Auto-add to project", "enabled": False},
@@ -7996,7 +7997,11 @@ class DoctorGh:
     """Answers doctor's calls: the token's scopes itself, the REST reads of how the repo merges
     by a MergeGh, and the rest by a FakeGh. fail: every call fails with it, as gh's error."""
 
-    def __init__(self, fake=None, merge=None, scopes="gist, project, repo", fail=None):
+    def __init__(
+        self, fake=None, merge=None, scopes="gist, project, repo", fail=None, here="o/r"
+    ):
+        # here: the repo the current folder is a clone of.
+        self.here = here
         self.fake = fake or FakeGh(priority=PRIORITIES, workflows=GITHUB_WORKFLOWS)
         self.merge = merge or MergeGh(
             settings={**board.SQUASH_ONLY, "allow_auto_merge": True},
@@ -8009,6 +8014,8 @@ class DoctorGh:
         self.calls.append(args)
         if self.fail:
             raise board.Fail(self.fail)
+        if args[:2] == ("repo", "view"):
+            return f"{self.here}\n"
         if args[:3] == ("api", "-i", "user"):
             header = "" if self.scopes is None else f"X-Oauth-Scopes: {self.scopes}\n"
             return f"HTTP/2.0 200 OK\n{header}\n{{}}"
@@ -8051,7 +8058,7 @@ class Doctor(BoardTest):
             self.assertRegex(line, r"^[^:]+: ok\b", line)
             self.assertNotIn("Fix:", line)
         self.assertIn(
-            "Workflows: ok, Item closed, Pull request merged and Auto-add sub-issues are on. The API can't read what Pull request linked to issue sets: "
+            "Workflows: ok, Item closed, Pull request merged and Auto-add sub-issues to project are on. The API can't read what Pull request linked to issue sets: "
             "check that it sets In Review at https://github.com/users/o/projects/20/workflows",
             lines,
         )
@@ -8144,7 +8151,40 @@ class Doctor(BoardTest):
                         ],
                     )
                 ),
-                f"Workflows: off: Item closed. Fix: turn them on at {url}/workflows",
+                (
+                    "Workflows: off: Item closed, Auto-add sub-issues to project. Fix: turn "
+                    f"them on at {url}/workflows"
+                ),
+            ),
+            "auto-add sub-issues off": (
+                DoctorGh(
+                    FakeGh(
+                        priority=PRIORITIES,
+                        workflows=[
+                            dict(
+                                w, enabled=w["name"] != "Auto-add sub-issues to project"
+                            )
+                            for w in GITHUB_WORKFLOWS
+                        ],
+                    )
+                ),
+                (
+                    "Workflows: off: Auto-add sub-issues to project. Fix: turn them on at "
+                    f"{url}/workflows"
+                ),
+            ),
+            "a workflow not listed at all": (
+                DoctorGh(
+                    FakeGh(
+                        priority=PRIORITIES,
+                        workflows=[
+                            w
+                            for w in GITHUB_WORKFLOWS
+                            if w["name"] != "Pull request merged"
+                        ],
+                    )
+                ),
+                f"Workflows: off: Pull request merged. Fix: turn them on at {url}/workflows",
             ),
             "type labels": (
                 DoctorGh(FakeGh(priority=PRIORITIES, labels=["bug", "fix"])),
@@ -8217,6 +8257,24 @@ class Doctor(BoardTest):
             f".project folder: {root / '.project'} is left from corkboard. Fix: "
             "/github-tracking:migrate",
         )
+
+    def test_with_repo_it_looks_for_a_project_folder_only_in_a_clone_of_that_repo(self):
+        for here, said in (
+            (
+                "x/y",
+                ".project folder: not checked, as the current folder isn't a clone of o/r",
+            ),
+            ("o/r", "is left from corkboard"),
+        ):
+            with self.subTest(here):
+                self.use(fake := DoctorGh(here=here))
+                root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+                (root / ".project").mkdir()
+                with mock.patch.object(board, "repo_root", return_value=root):
+                    code, out, err = self.run_main("doctor", "--repo", "o/r")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(fake.writes(), [])
+                self.assertIn(said, out.splitlines()[-1])
 
     def test_with_no_one_board_it_still_checks_what_needs_none(self):
         # A corkboard repo has no board yet, and migrate is what sets one up (review of #341).
