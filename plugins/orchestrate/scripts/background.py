@@ -33,6 +33,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / "scripts" / "state.py"
 SKILL = ROOT / "skills" / "orchestrate" / "SKILL.md"
+RESUME = SKILL.with_name("resume.md")
 LAUNCH = Path("skills") / "start" / "scripts" / "launch.py"
 PLANS = "background"
 STARTED = re.compile(r"backgrounded\W+([0-9a-f]{6,})")
@@ -145,8 +146,8 @@ in {run_file}, which state.py keeps. This plan says how to run it here.
    with the Read tool, and follow it. It is for users only, so the Skill tool can't load it,
    and where it says ${{CLAUDE_PLUGIN_ROOT}}, use {ROOT}; where it says ${{CLAUDE_SESSION_ID}}, use
    "$CLAUDE_CODE_SESSION_ID"; and where it says tools.Agent, call the Agent tool.
-2. Pick the run up as the skill's Resume section says, but skip its step 2: the session that
-   started this one handed the run over. Its step 3 here is
+2. Pick the run up as the Resume section of {RESUME} says, but skip its step 2: the
+   session that started this one handed the run over. Its step 3 here is
    `{script} resume {name} --session "$CLAUDE_CODE_SESSION_ID"`.
 3. Work the run as the skill says, with its subagents, model table, checks and merges, and not
    as long-run:worker steps. The state file is the run's journal: write to it only with

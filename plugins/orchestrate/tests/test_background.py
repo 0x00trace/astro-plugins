@@ -311,6 +311,8 @@ class Background(unittest.TestCase):
         plan = self.plan()
         self.assertIn(str(background.SKILL), plan)
         self.assertTrue(background.SKILL.is_file())
+        self.assertIn(str(background.RESUME), plan)
+        self.assertTrue(background.RESUME.is_file())
         self.assertIn("resume run --session", plan)
         self.assertIn("stop run '<reason>'", plan)
 

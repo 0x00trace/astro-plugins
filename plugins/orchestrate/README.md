@@ -24,8 +24,8 @@ Claude runs the skill only when you type the command. Typing it gives the run th
 | --- | --- |
 | Start | Reads the repository's instructions, checks for a github-tracking board, fetches, and lists open issues, pull requests, worktrees and other Claude sessions. With issue numbers, it takes those issues. Without them, it proposes the issues that no session has claimed, leaving out those the board shows in progress, in review, waiting on you or blocked, and asks which to start with. |
 | Choose | Picks a model and effort for each task. The repository's own rules come first. Where it has none, the skill's table chooses by how hard the task is and what a wrong result costs. A task that fails is retried one level higher. |
-| Hand off | Starts each subagent in its own worktree with a self-contained prompt: reset to the default branch, claim the issue as the repository describes (on a board, the session also moves it), run the repository's checks and tests, open a pull request without merging it, and end with a short report. Two issues run at the same time only when they change different files. |
-| Verify | Starts a new subagent for each pull request. It reads the diff without the author's reasoning, runs the repository's checks and the runs the pull request reports, and reports each claim as confirmed or not. It does not edit or push. |
+| Hand off | Starts each subagent in its own worktree with a short prompt that gives the facts of its task and points it to the skill's `author.md`, which holds the rules: reset to the default branch, claim the issue as the repository describes (on a board, the session also moves it), run the repository's checks and tests, open a pull request without merging it, and end with a short report. Two issues run at the same time only when they change different files. |
+| Verify | Starts a new subagent for each pull request, which follows the skill's `verifier.md`. It reads the diff without the author's reasoning, runs the repository's checks and the runs the pull request reports, and reports each claim as confirmed or not. It does not edit or push. |
 | Merge | Waits until GitHub reports the pull request as mergeable, posts a review comment with what was checked, checks in the state file that the pull request is the run's own and was verified at its head, merges, fast-forwards the default branch and removes the worktree. |
 | Report | Lists each issue with its pull requests, model and effort, what the verifier checked, the commit the default branch is at, and what remains open. |
 | Resume | With `resume <name>`, continues the run from its state file in a new session. |
@@ -98,10 +98,12 @@ The session runs at most 3 subagents and Codex runs at a time, or the number aft
 
 A 15-hour run of an earlier version on 2026-12-02 read 1.47 billion tokens with up to 11 subagents at a time. Most of it came from contexts that grew past 200k tokens and were read again each turn: the main thread took 656 turns, many of them checking on subagents and Codex runs. So the skill also keeps each turn small:
 
-- The main thread waits for each subagent's report instead of checking on it, waits for a pull request to become mergeable in one loop, keeps diffs and logs in files, and keeps the run's state in its state file, which it reads back in a few lines with `state.py show` after a compaction.
+- The main thread takes one turn per subagent report. It handles each report in one script, which ends with `scripts/wait.py`: that returns as soon as one of the run's running subagents ends, so the script's result comes in the same turn as that subagent's report, instead of a turn of its own. `wait.py` reads the running subagents from the state file, and sees that one ended from the transcript and `.meta.json` file that Claude Code keeps for it.
+- The main thread waits for a pull request to become mergeable in one loop, keeps diffs and logs in files, and keeps the run's state in its state file, which it reads back in a few lines with `state.py show` after a compaction.
+- The skill's rules for authors and verifiers are in `author.md` and `verifier.md`, which the subagents read, and the steps for `resume`, `--bg` and a board are in `resume.md` and `board.md`, which the main thread reads only when it needs them. So `SKILL.md`, which stays in the main thread's context all run, is about 20k characters, down from 29k.
 - Each author reviews its commits with Claude Code's `/code-review`, at a level chosen by the user's rules or the change's risk, before it opens the pull request, so the review runs in the author's context. Without that skill, it uses the review that the user's or the repository's rules name.
 - Subagents run as `long-run:worker` when the [long-run](../long-run) plugin is installed. It compacts before 100k tokens and keeps long output in files. Otherwise they run as `general-purpose` with the same rules in their prompt.
-- Verifiers run at Opus, high for code and Sonnet, medium for documentation, and at the author's level only for a task that the skill's table puts at Fable.
+- Verifiers run at Opus, high for code and Sonnet, medium for documentation and for a small change with tests that the user's rules count as low risk, and at the author's level only for a task that the skill's table puts at Fable. `verifier.md` has them run their checks in one or two scripts.
 
 ## Repository rules
 
@@ -123,6 +125,8 @@ claude plugin validate --strict plugins/orchestrate
 ```
 
 The unit tests run `scripts/state.py` in temporary git repositories: the file it writes and that git ignores it, the checks on each step, the pull requests `can-merge` refuses, `resume`, commands run at the same time, and that it keeps sections and columns it doesn't know.
+
+`tests/test_wait.py` runs `scripts/wait.py` on transcripts written as Claude Code writes them: it returns when a running subagent's `.meta.json` says it finished or its transcript ends with its final answer, keeps waiting while the subagent works or after SendMessage wakes it again, ignores subagents that the state file doesn't list as running, and times out. A live check in a Claude Code session on 2026-12-15 started a subagent and ended the script with `wait.py`: its result came 0.2 seconds after the subagent's notification, in the same delivery.
 
 `tests/test_background.py` runs `scripts/background.py` with a stand-in for long-run's `launch.py`: the options it passes, the run id in the journal, the main checkout as the folder it runs in, that it says so and starts nothing without long-run, and that the plan's goal is one `launch.py` accepts.
 
