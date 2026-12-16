@@ -56,6 +56,11 @@
       "name": "trio",
       "source": "./plugins/trio",
       "description": "Links Claude Code, Codex and Antigravity on one machine: an MCP server gives each the same tools to hand another agent a task (ask), and a message board the agents in a repository share. A write lock per git worktree keeps two agents out of one checkout, and /trio:trio runs a task with all three."
+    },
+    {
+      "name": "show-images",
+      "source": "./plugins/show-images",
+      "description": "Shows each image Claude looks at in the terminal, under the tool call that loaded it, and /show-images opens the recent ones in a pane."
     }
   ]
 }
