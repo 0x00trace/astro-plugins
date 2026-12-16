@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Starts an orchestrate run as a background Claude Code session, with long-run's launch.py.
+
+The run's state file must exist first: the skill makes it with state.py init. This script
+writes a plan for long-run at .orchestrate/background/orchestrate-NAME.md in the main
+checkout, which git ignores with the rest of .orchestrate, and runs long-run's launch.py on it
+with --lean. launch.py starts "claude --bg" with a compaction window of 100k tokens and a /goal
+that holds once state.py stop has ended the run. When launch.py's output names the new
+session's id, the script adds it to the run's journal.
+
+Exit codes: launch.py's own, so 0 when the run started and its /goal took the condition and 3
+when it started without that check; 2 when the run doesn't exist or long-run isn't on.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import importlib.util
+import io
+import json
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+STATE = ROOT / "scripts" / "state.py"
+SKILL = ROOT / "skills" / "orchestrate" / "SKILL.md"
+LAUNCH = Path("skills") / "start" / "scripts" / "launch.py"
+PLANS = "background"
+STARTED = re.compile(r"backgrounded\W+([0-9a-f]{6,})")
+NO_LONG_RUN = (
+    "background runs need the long-run plugin, and it isn't on. Install it or turn it on "
+    "with /plugin, or run in this session instead: /orchestrate:orchestrate resume {name}"
+)
+
+
+def load_state():
+    spec = importlib.util.spec_from_file_location("orchestrate_state", STATE)
+    module = sys.modules["orchestrate_state"] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+state = load_state()
+
+
+def plugins(listing=None):
+    """The enabled plugins, from claude plugin list --json or from a file holding its output."""
+    try:
+        if listing:
+            text = Path(listing).read_text(encoding="utf-8")
+        else:
+            done = subprocess.run(
+                ["claude", "plugin", "list", "--json"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            if done.returncode:
+                raise state.Fail(
+                    f"claude plugin list failed: {(done.stderr or done.stdout).strip()}"
+                )
+            text = done.stdout
+        entries = json.loads(text)
+    except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+        raise state.Fail(f"can't list the plugins with claude plugin list: {e}") from e
+    if not isinstance(entries, list):
+        raise state.Fail("claude plugin list --json didn't print a list")
+    return [p for p in entries if isinstance(p, dict) and p.get("enabled")]
+
+
+def folders(entry):
+    """The folders a plugin loads from: its marketplace folder first, then its install."""
+    for key in ("readFromFolder", "installPath"):
+        if isinstance(entry.get(key), str) and entry[key]:
+            yield Path(entry[key])
+
+
+def find_launch(entries):
+    """long-run's launch.py, from the first enabled long-run plugin that has one."""
+    for entry in entries:
+        if str(entry.get("id", "")).startswith("long-run@"):
+            for where in folders(entry):
+                if (where / LAUNCH).is_file():
+                    return where / LAUNCH
+    return None
+
+
+def keep_ids(entries):
+    """The plugins a lean run keeps on beside long-run: this one, which also gives the run the
+    Skill tool, and github-tracking, whose track skill the board steps load."""
+    keep = []
+    for entry in entries:
+        id_ = str(entry.get("id", ""))
+        mine = any(where.resolve() == ROOT for where in folders(entry))
+        if (mine or id_.startswith("github-tracking@")) and id_ not in keep:
+            keep.append(id_)
+    return keep
+
+
+def plan_text(name, repo):
+    """The plan launch.py starts the run with. Its goal is one paragraph under /goal's limit."""
+    script = f"python3 {shlex.quote(str(STATE))} -C {shlex.quote(str(repo))}"
+    run_file = repo / state.FOLDER / f"{name}.md"
+    goal = (
+        f"Orchestrate run {name} has ended: {script} show {name} prints "
+        f'"run {name}: stopped", and the last line of the Journal in {run_file}, which '
+        f"state.py stop wrote, says why: every issue the run took is merged or needs the "
+        f"user, a limit was reached, or a question only the user can answer blocks the rest."
+    )
+    return f"""# Orchestrate run {name} in the background
+
+This session runs orchestrate run {name} on its own, and nobody watches it. The run's state is
+in {run_file}, which state.py keeps. This plan says how to run it here.
+
+# Goal
+
+{goal}
+
+## Steps
+
+1. Before the first step and after each compaction, read the orchestrate skill at {SKILL}
+   with the Read tool, and follow it. It isn't loaded as a skill here, so where it says
+   ${{CLAUDE_PLUGIN_ROOT}}, use {ROOT}; where it says ${{CLAUDE_SESSION_ID}}, use
+   "$CLAUDE_CODE_SESSION_ID"; and where it says tools.Agent, call the Agent tool.
+2. Pick the run up as the skill's Resume section says, but skip its step 2: the session that
+   started this one handed the run over. Its step 3 here is
+   `{script} resume {name} --session "$CLAUDE_CODE_SESSION_ID"`.
+3. Work the run as the skill says, with its subagents, model table, checks and merges, and not
+   as long-run:worker steps. The state file is the run's journal: write to it only with
+   state.py.
+4. When an issue needs the user, record the question with
+   `{script} issue {name} N needs-user '<question>'` and go on with the others. Don't
+   wait for an answer, and don't ask with a tool call that waits.
+5. If ListAgents or SendMessage is missing, use `claude agents` to see which sessions
+   run, and start a new subagent with what it needs in place of a message to one that ended.
+6. When every issue the run took is merged or needs the user, a limit is reached, or only the
+   user can unblock the rest, run `{script} stop {name} '<reason>'`, then
+   `{script} show {name} --journal 1`, and end your turn. Write nothing to the state
+   file after the stop: its last journal line says why the run ended.
+
+## Limits
+
+The max in the state file's Run section, and the skill's other limits.
+
+## Ask the user before
+
+What the skill and the repository's CLAUDE.md say needs the user. Record it as in step 4.
+
+## Journal
+
+- The run's journal is the Journal section of {run_file}. Add nothing here.
+"""
+
+
+def record(repo, name, text):
+    """Adds a line to the run's journal; returns state.py's error, if any."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = state.main(["-C", str(repo), "log", name, text])
+    return err.getvalue().strip() if code else ""
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(
+        prog="background.py",
+        description="Start an orchestrate run as a background session with long-run.",
+    )
+    p.add_argument("name", help="the run's name, as state.py init gave it")
+    p.add_argument("-C", dest="directory", default=".", help="run as if started here")
+    p.add_argument("--model", help="the run's model; this session's by default")
+    p.add_argument("--effort", help="the run's effort level")
+    p.add_argument("--dry-run", action="store_true", help="show the options only")
+    p.add_argument(
+        "--launch", type=Path, help="long-run's launch.py, if not the one on"
+    )
+    p.add_argument("--plugins-json", help="claude plugin list --json output, for tests")
+    args = p.parse_args(argv)
+    try:
+        repo = state.main_checkout(Path(args.directory))
+        state.load(repo, args.name)
+        entries = plugins(args.plugins_json)
+        launch = args.launch or find_launch(entries)
+        if launch is None:
+            raise state.Fail(NO_LONG_RUN.format(name=args.name))
+        plans = state.folder(repo) / PLANS
+        plans.mkdir(exist_ok=True)
+        plan = plans / f"orchestrate-{args.name}.md"
+        plan.write_text(plan_text(args.name, repo), encoding="utf-8")
+    except state.Fail as e:
+        print(f"background.py: {e}", file=sys.stderr)
+        return e.code
+    except OSError as e:
+        print(f"background.py: {e}", file=sys.stderr)
+        return 2
+    command = [sys.executable, str(launch), str(plan), "--runtime", "claude", "--lean"]
+    for id_ in keep_ids(entries):
+        command += ["--keep-plugin", id_]
+    for option in ("model", "effort"):
+        if getattr(args, option):
+            command += [f"--{option}", getattr(args, option)]
+    if args.dry_run:
+        command.append("--dry-run")
+    done = subprocess.run(
+        command, cwd=repo, capture_output=True, text=True, check=False
+    )
+    output = (done.stdout + done.stderr).strip()
+    if output:
+        print(output)
+    found = STARTED.search(done.stdout)
+    if found and not args.dry_run:
+        error = record(
+            repo,
+            args.name,
+            f"background run long-run-orchestrate-{args.name}, id {found.group(1)}",
+        )
+        if error:
+            print(f"background.py: the run started, but {error}", file=sys.stderr)
+    return done.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())
