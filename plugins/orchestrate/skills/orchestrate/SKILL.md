@@ -31,7 +31,7 @@ A subagent's turns cost the same way. Use `subagent_type: "long-run:worker"` whe
 
 The user can cap a run with `--max-hours H`, `--max-tokens N` and `--max-prs N` in $ARGUMENTS. Pass them to `state.py init`. The state file keeps them, so they still hold after `resume`. Change one later with `state.py set NAME max-prs=2`, or drop it with `max-prs=none`.
 
-- `--max-hours` counts the hours that sessions ran the run: from `init` or `resume` to `stop`, or to the last journal line of a session that ended without `stop`.
+- `--max-hours` counts the hours the run ran, from the times in its journal: from `init` to `stop`, leaving out the time it was stopped or no session ran it. A session that ended without `stop` counts until its last journal line, even when `claude --resume` brings the same session back.
 - `--max-tokens` counts the tokens of every session that ran the run, its subagents included, from long-run's `usage.py --totals`. Every turn counts its whole context again, cache reads included, so the count climbs fast: a small run that merged one pull request counted about 1.4m. Set it in the tens of millions, such as `50m` or `200m`; it also takes `k` and `b`. A session counts whole, including its work before the run started.
 - `--max-prs` counts the run's merged pull requests.
 
@@ -85,7 +85,7 @@ With `resume` in $ARGUMENTS, follow "Resume" instead.
 `/orchestrate:orchestrate resume NAME` continues a run from its state file in a new session, such as after the session that ran it ended. Without a name, run `state.py list` and ask which run to resume. A `--max N` with it sets the limit: `state.py set NAME max=N`. So do the run limits: `--max-prs N` is `state.py set NAME max-prs=N`.
 
 1. Read the repository's instructions, find out whether the run tracks its issues on a board, as "Track on the board" says, and run `git fetch origin`, `gh pr list --state open` and `git worktree list`.
-2. Run `state.py show NAME`. If the session it names still runs (ListAgents or `claude agents` lists it), stop and tell the user: two sessions would run the same issues.
+2. Run `state.py show NAME`. If the session it names is not this one (${CLAUDE_SESSION_ID}) and still runs (ListAgents or `claude agents` lists it), stop and tell the user: two sessions would run the same issues.
 3. Run `state.py resume NAME --session ${CLAUDE_SESSION_ID}`. It records the subagents that were running as lost, since they ended with their session, and sets a lost author's issue from its pull requests: in review while one is open, merged once one merged, and back in the queue when none is open or merged.
 4. Look in the worktree of each lost author or fix that still has one. If an open pull request from this repository, not a fork, has that worktree's branch as its head and the worktree's HEAD as its head commit (`gh pr list --head <branch> --json number,headRefOid,isCrossRepository` against `git -C <worktree> rev-parse HEAD`), record it with `state.py pr` for that author: the file records it as the run's own. If the branch has commits and no pull request, tell the issue's next author to continue from it.
 5. Carry on with the run: verify each open pull request in the file that has no passing verification at its head, merge those that pass, then start the queued issues. Leave every other pull request alone, even one that closes an issue of the run.

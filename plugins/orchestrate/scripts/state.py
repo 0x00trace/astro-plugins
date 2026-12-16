@@ -510,8 +510,6 @@ def new_state(args):
         "started": now(),
         "format": FORMAT,
     }
-    state.run["active-since"] = state.run["started"]
-    state.run["hours-used"] = "0.00"
     limits = init_limits(args)
     state.run.update(limits)
     issues = unique(args.issues)
@@ -937,14 +935,12 @@ def cmd_stop(state, args):
     if not reason:
         raise Fail("say why the run stops")
     state.run["status"] = "stopped"
-    stop_clock(state)
     return [f"{sentence(state.log('stop: ' + reason))} {state.brief()}"], 0
 
 
 def cmd_resume(state, args):
     if args.session:
         checked(WORD, args.session, "--session")
-    resume_limits(state)
     lost = state.running()
     lines = []
     for row in lost:
@@ -967,10 +963,8 @@ def cmd_resume(state, args):
 
 
 # Run limits. The Run section keeps them as max-hours, max-tokens and max-prs, empty for none,
-# with what the checks need: hours-used (the hours of earlier sessions), active-since (when the
-# session that runs it took over, empty once it stops) and sessions (the earlier sessions' ids).
-# A file from before run limits has none of these keys. It counts from started, with no
-# earlier hours or sessions, until a resume starts its hours at 0.
+# and sessions, the ids of the sessions that ran the run before this one, for the token count.
+# The hours come from the journal's times, so a file from before run limits needs nothing new.
 TIME = "%Y-%m-%dT%H:%MZ"
 TOKEN_SUFFIX = {"": 1, "k": 10**3, "m": 10**6, "b": 10**9}
 
@@ -1015,22 +1009,24 @@ def parse_time(value):
 
 
 def hours_used(state, until=None):
-    """The hours of earlier sessions, plus this session's since it took over, up to until."""
-    run = state.run
-    try:
-        hours = float(run.get("hours-used") or 0)
-    except ValueError:
-        hours = 0.0
-    since = parse_time(run.get("active-since", run.get("started")))
+    """The hours the run has been running, from its journal. Each line counts until the next
+    one, except a stop line, and except the gap before a resume line: the run wasn't running
+    then, whether a new session took over or claude --resume brought the old one back. While
+    the run hasn't stopped, its last line counts until `until`, now by default."""
+    hours, last, running = 0.0, None, True
+    for line in state.journal:
+        stamp, _, what = line.partition(" ")
+        at = parse_time(stamp)
+        if at is None:
+            continue
+        word = what.split(" ", 1)[0].rstrip(":")
+        if last and running and word != "resume":
+            hours += max((at - last).total_seconds(), 0) / 3600
+        last, running = at, word != "stop"
     end = parse_time(until or now())
-    if since and end and end > since:
-        hours += (end - since).total_seconds() / 3600
+    if last and running and end and end > last:
+        hours += (end - last).total_seconds() / 3600
     return hours
-
-
-def stop_clock(state, until=None):
-    state.run["hours-used"] = f"{hours_used(state, until):.2f}"
-    state.run["active-since"] = ""
 
 
 def remember_session(state):
@@ -1040,19 +1036,6 @@ def remember_session(state):
         state.run["sessions"] = " ".join(
             unique(state.run.get("sessions", "").split() + [old])
         )
-
-
-def resume_limits(state):
-    """Restarts the clock. A session that ended without stop counts until its last journal
-    line, even when claude --resume brings the same session back: the time it was closed
-    doesn't count. A file from before run limits has no active-since, so its hours start here."""
-    run = state.run
-    if "active-since" not in run:
-        run["hours-used"] = run.get("hours-used") or "0.00"
-    elif run["active-since"]:
-        last = state.journal[-1].split()[0] if state.journal else None
-        stop_clock(state, last if parse_time(last) else run["active-since"])
-    run["active-since"] = now()
 
 
 def sessions(state):

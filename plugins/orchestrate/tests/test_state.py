@@ -771,16 +771,17 @@ class LimitsTest(Repo):
             "No transcript found for s1.",
         )
 
+    def at(self, time, *args):
+        with mock.patch.object(state, "now", return_value=time):
+            self.ok(*args)
+
     def test_limits_and_hours_hold_after_resume(self):
         self.limited("--max-hours", "8", "--max-prs", "1")
-        with mock.patch.object(state, "now", return_value="2026-12-15T12:00Z"):
-            self.ok("stop", "run", "the", "session", "ended")
-        self.assertEqual(self.read().run["hours-used"], "2.00")
-        with mock.patch.object(state, "now", return_value="2026-12-15T15:00Z"):
-            self.ok("resume", "run", "--session", "s2")
+        self.at("2026-12-15T12:00Z", "stop", "run", "the", "session", "ended")
+        self.at("2026-12-15T14:00Z", "set", "run", "max-hours=8")
+        self.at("2026-12-15T15:00Z", "resume", "run", "--session", "s2")
         run = self.read().run
-        self.assertEqual([run["max-hours"], run["max-prs"], run["active-since"]],
-                         ["8", "1", "2026-12-15T15:00Z"])  # fmt: skip
+        self.assertEqual([run["max-hours"], run["max-prs"]], ["8", "1"])
         self.assertEqual(
             self.check("fix", at="2026-12-15T16:00Z"),
             (0, "yes: 3.0 of 8 hours, 0 of 1 pull requests merged\n"),
@@ -788,37 +789,36 @@ class LimitsTest(Repo):
 
     def test_a_session_that_ended_without_stop_counts_to_its_last_line(self):
         self.limited("--max-hours", "8")
-        with mock.patch.object(state, "now", return_value="2026-12-15T11:00Z"):
-            self.ok("log", "run", "still", "going")
-        with mock.patch.object(state, "now", return_value="2026-12-15T15:00Z"):
-            self.ok("resume", "run", "--session", "s2")
-        self.assertEqual(self.read().run["hours-used"], "1.00")
+        self.at("2026-12-15T11:00Z", "log", "run", "still", "going")
+        self.at("2026-12-15T15:00Z", "resume", "run", "--session", "s2")
+        self.assertEqual(
+            self.check(at="2026-12-15T15:30Z"), (0, "yes: 1.5 of 8 hours\n")
+        )
 
     def test_a_resume_in_the_same_session_skips_the_time_it_was_closed(self):
         # claude --resume brings back the same session id after a night away.
         self.limited("--max-hours", "8")
-        with mock.patch.object(state, "now", return_value="2026-12-15T11:00Z"):
-            self.ok("log", "run", "an", "author", "is", "working")
+        self.at("2026-12-15T11:00Z", "log", "run", "an", "author", "is", "working")
         for session in (["--session", "s1"], []):
-            with mock.patch.object(state, "now", return_value="2026-12-16T09:00Z"):
-                self.ok("resume", "run", *session)
-            self.assertEqual(self.read().run["hours-used"], "1.00")
+            self.at("2026-12-16T09:00Z", "resume", "run", *session)
+            self.assertEqual(
+                self.check(at="2026-12-16T09:00Z"), (0, "yes: 1.0 of 8 hours\n")
+            )
 
-    def test_a_run_from_before_limits_starts_its_hours_at_resume(self):
+    def test_a_run_from_before_limits_counts_its_hours_from_the_journal(self):
         with mock.patch.object(state, "now", return_value="2026-12-08T10:00Z"):
             self.ok("init", "run", "1", "--session", "s1")
         path = self.repo / ".orchestrate" / "run.md"
         lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-        old = ("- active-since:", "- hours-used:", "- sessions:")
         path.write_text(
-            "".join(x for x in lines if not x.startswith(old)), encoding="utf-8"
+            "".join(x for x in lines if not x.startswith(("- max-", "- sessions:"))),
+            encoding="utf-8",
         )
-        with mock.patch.object(state, "now", return_value="2026-12-15T11:00Z"):
-            self.ok("log", "run", "still", "going")
-            self.ok("resume", "run", "--session", "s2")
-        self.ok("set", "run", "max-hours=8")
+        self.at("2026-12-08T11:00Z", "log", "run", "still", "going")
+        self.at("2026-12-15T11:00Z", "resume", "run", "--session", "s2")
+        self.at("2026-12-15T11:00Z", "set", "run", "max-hours=8")
         self.assertEqual(
-            self.check("author", at="2026-12-15T12:00Z"), (0, "yes: 1.0 of 8 hours\n")
+            self.check("author", at="2026-12-15T12:00Z"), (0, "yes: 2.0 of 8 hours\n")
         )
 
 
