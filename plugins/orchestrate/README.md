@@ -15,6 +15,7 @@
 /orchestrate:orchestrate 12 15 --name v04   # call the run v04
 /orchestrate:orchestrate 12 15 18 --max-prs 2 --max-hours 6   # stop after 2 merged pull requests or 6 hours
 /orchestrate:orchestrate resume v04         # continue run v04 in a new session
+/orchestrate:orchestrate 12 15 --bg        # run in a background session
 ```
 
 Claude runs the skill only when you type the command. Typing it gives the run the go-ahead to merge the pull requests that its subagents open, after it has verified them, and to fast-forward the default branch in the main checkout. The go-ahead lasts as long as the run: a session that resumes the run has it too, but only for the pull requests that the run's state file records as its own. It does not cover pull requests of other sessions or a push to the default branch.
@@ -28,6 +29,7 @@ Claude runs the skill only when you type the command. Typing it gives the run th
 | Merge | Waits until GitHub reports the pull request as mergeable, posts a review comment with what was checked, checks in the state file that the pull request is the run's own and was verified at its head, merges, fast-forwards the default branch and removes the worktree. |
 | Report | Lists each issue with its pull requests, model and effort, what the verifier checked, the commit the default branch is at, and what remains open. |
 | Resume | With `resume <name>`, continues the run from its state file in a new session. |
+| Background | With `--bg`, hands the run to a background session, which resumes it from its state file and ends by itself. |
 
 ### Run limits
 
@@ -56,6 +58,28 @@ A run keeps its state in `.orchestrate/<name>.md` at the top of the main checkou
 The session changes the file only through the script, which checks each step against the file, adds the journal line and prints one short line for the session to read. The file is Markdown, so you can read it. Edit it by hand only to repair it: the script refuses a file it can't read.
 
 `/orchestrate:orchestrate resume <name>` continues a run in a new session, such as after a reboot or once the session that ran it has ended. The new session checks that the old one no longer runs, records the subagents that were running as lost, since they ended with their session, and looks in their worktrees for pull requests they opened. Then it verifies and merges the run's pull requests and starts the queued issues. It merges only pull requests that the file records as opened by the run's own subagents and that one of the run's verifiers passed at their current head commit: `state.py can-merge` refuses any other, even one that closes an issue of the run, and refuses every pull request while the run is stopped.
+
+## Run in the background
+
+```
+/orchestrate:orchestrate 12 15 --name v04 --bg   # start run v04 in a background session
+/orchestrate:orchestrate resume v04 --bg         # resume run v04 in a background session
+```
+
+With `--bg`, the session you type the command in starts the run as usual: it takes the issues, creates the state file and checks that no other session runs it. Then it hands the run to a background session and ends its turn, so you can close it.
+
+The plugin's `scripts/background.py` writes the background session's plan to `.orchestrate/background/orchestrate-<name>.md`, which git ignores too, and starts it with long-run's `launch.py` from the main checkout: a `claude --bg` session named `long-run-orchestrate-<name>`, with a 100k compaction window and `--lean`, which leaves out MCP servers and the plugins the run doesn't need. It prints the session's id and writes it to the journal. The session gets the model and launch options the session you typed the command in was started with. If `launch.py` can't read them, the skill asks you before it starts the session without them.
+
+The background session works like `resume <name>`: it records itself as the run's session and carries on from the state file. /goal keeps it going until the run ends: once every issue it took is merged or needs you, at a limit, or at a question only you can answer. It then stops the run with `state.py stop`, so the journal's last line says why, and ends.
+
+- `claude agents` lists it, and `claude attach <id>` shows it.
+- The run's limits hold there too. It runs `state.py check` before each subagent starts, and its tokens, its subagents' included, count toward `--max-tokens`.
+- It runs in the permission mode of the session that started it, so a permission prompt waits until you attach and answer it.
+- It doesn't wait for answers. A question goes into the state file, with the issue at needs-user. Answer it in a later `resume <name>`.
+
+Background runs need the long-run plugin. Without it, `background.py` says so and starts nothing, and the skill offers to run in the session you typed the command in instead: `/orchestrate:orchestrate resume <name>`. The state file is ready by then, so nothing is lost.
+
+Claude Code starts background sessions only in a folder it trusts. If you have never run `claude` in the repository and accepted its trust prompt, the first `--bg` start fails with "Workspace not trusted", and the skill shows that and offers `resume <name>`. Run `claude` there once, accept the prompt, and start it again.
 
 ## Board
 
@@ -88,7 +112,7 @@ The repository's instructions (`AGENTS.md`, `CLAUDE.md` and the documents they l
 - `git` and `gh`, logged in to an account that can push to the repository and merge its pull requests.
 - Python 3.11 or later, for the state script.
 - The Codex CLI, only for tasks handed to Codex.
-- The long-run plugin, only for `--max-tokens`.
+- The long-run plugin, only for `--max-tokens` and background runs.
 - The github-tracking plugin, only for tracking issues on a board. `gh` then needs the `project` scope.
 
 ## Tests
@@ -100,7 +124,11 @@ claude plugin validate --strict plugins/orchestrate
 
 The unit tests run `scripts/state.py` in temporary git repositories: the file it writes and that git ignores it, the checks on each step, the pull requests `can-merge` refuses, `resume`, commands run at the same time, and that it keeps sections and columns it doesn't know.
 
+`tests/test_background.py` runs `scripts/background.py` with a stand-in for long-run's `launch.py`: the options it passes, the run id in the journal, the main checkout as the folder it runs in, that it says so and starts nothing without long-run, and that the plan's goal is one `launch.py` accepts.
+
 Resume was checked on 2026-12-15 in a live `claude -p` session on a private sandbox repository, with the plugin loaded from this folder. The state file of run `demo` recorded pull request 3 as opened by the run's author and verified at its head, and issue 2 as waiting for the user. It didn't record pull request 4, which closes issue 2. `/orchestrate:orchestrate resume demo` checked that the earlier session no longer ran, ran `state.py resume` with its own session id, merged pull request 3 once `can-merge` said yes, recorded the merge, and stopped the run with the reason as the journal's last line. It left pull request 4 open, because the file doesn't record it as the run's. It took 8 turns.
+
+Background runs were checked on 2026-12-15 on a private sandbox repository with two small issues, with the plugin loaded from this folder. The first `--bg` start failed, because Claude Code didn't trust the folder yet: the skill showed the error and offered `resume <name>`. After the folder was trusted, `/orchestrate:orchestrate resume bg --bg` printed the id of the background session, and `claude agents` listed it as `long-run-orchestrate-bg`. About three minutes later the background session had merged both pull requests, closed both issues and ended by itself, with the journal's last line `stop: every issue merged: #1 via PR #4 (8ed642e), #2 via PR #3 (8c5d583)`.
 
 The skill was checked in a live session: `/orchestrate:orchestrate` appears in the command menu with its description, and running it loads the skill from the plugin and starts its first step.
 
