@@ -14,7 +14,7 @@ When Claude opens an image (with Read, a browser screenshot, or any tool that re
 ## How it works
 
 - Pictures are kept in memory as PNG bytes and drawn from there. Nothing is written to disk.
-- ffmpeg converts JPEG, GIF and WebP images to PNG through a pipe (`base64 -d | ffmpeg | base64`), with no file on disk, and shrinks them to 640 pixels wide. It also shrinks a PNG wider than that when it's over 512 KiB, such as a full-screen screenshot, so several fit in one row. Those show a little softer in a wide pane. Without ffmpeg, or when it takes over 10 seconds, JPEG, GIF and WebP images are skipped and big PNGs are kept at full size.
+- ffmpeg converts JPEG, GIF and WebP images to PNG through a pipe (`base64 -d | ffmpeg | base64`), with no file on disk. It also shrinks a picture wider than 640 pixels to that width when its PNG is over 512 KiB, such as a full-screen screenshot, so several fit in one row. Those show a little softer in a wide pane, and their label keeps the real size. Without ffmpeg, or when it takes over 10 seconds, JPEG, GIF and WebP images are skipped and big PNGs are kept at full size.
 - The newest 40 pictures are kept, and fewer when they pass about 4 MB together, the most one session can store. Older rows lose their pictures. A single image over 2 MiB as a PNG is too large to draw and is skipped.
 - One drawing holds at most 2 MiB of pictures. Shrunk to 640 pixels wide, seven or eight 1280×720 screenshots fit in one row; past that, a row draws the first ones and names the rest.
 - An image from a script that is still running after its REPL call returned goes under the newest REPL or Poll row. Claude Code doesn't say which call started a script, so with two scripts running at once an image can land under the other one's row.

@@ -28,13 +28,17 @@ type Disk = {
   result: unknown
   // How the conversion ends: ffmpeg is missing, fails, or writes the PNG.
   convert?: 'missing' | 'fails' | 'hangs' | 'ok'
+  // What ffmpeg turns a picture into when it isn't told to shrink it: a 1280×720 PNG of about a megabyte.
+  unshrunk?: 'wide'
+  // Pictures already on the shelf, as a session left them before the plugin reloaded.
+  shelf?: unknown[]
 }
 
 // Stands for the engine and keeps what the mod did.
 function engine(on: On, disk: Disk) {
   const seen = { runs: [] as { argv: string[]; stdin?: string; timeoutMs?: number }[], files: [] as string[], logs: [] as string[], busy: 0, mostBusy: 0 }
   const state = new Map<string, { value: unknown; version: number }>()
-  on('state.get', (_, e) => ({ value: state.get(e.key) ?? { value: undefined, version: 0 } }))
+  on('state.get', (_, e) => ({ value: state.get(e.key) ?? (disk.shelf ? { value: { shape: 'shelf-4', value: disk.shelf }, version: 1 } : { value: undefined, version: 0 }) }))
   on('state.set', (_, e) => {
     // The engine refuses a value over 4 MiB of JSON.
     const chars = JSON.stringify(e.value).length
@@ -67,7 +71,8 @@ function engine(on: On, disk: Disk) {
     await new Promise(done => setTimeout(done, 5))
     seen.busy--
     const ok = (disk.convert ?? 'ok') === 'ok'
-    return { value: { exitCode: ok ? 0 : 1, stdout: ok ? PNG + '\n' : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    const out = disk.unshrunk === 'wide' && !e.argv[2]?.includes('scale=') ? WIDE + 'A'.repeat(1_000_000) : PNG
+    return { value: { exitCode: ok ? 0 : 1, stdout: ok ? out + '\n' : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
@@ -344,6 +349,31 @@ test('images from two tools a script runs at once all show under its row, each o
   const keys = (await ui.findAll({ type: 'Box' })).flatMap(b => (typeof b.key === 'string' && /^p\d/.test(b.key) ? [b.key] : []))
   expect(keys).toHaveLength(4)
   expect(new Set(keys).size).toBe(4)
+  await ui.unmount()
+})
+
+test('a big JPEG is labelled with its real size, not the shrunk one', async ($, on) => {
+  engine(on, { result: READ_JPEG, unshrunk: 'wide' })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Read', file_path: '/work/photo.jpg', tool_use_id: 'toolu_jpg' })
+
+  const ui = await $.ui.mount(row('toolu_jpg'))
+  expect((await ui.find({ type: 'Image' }))?.props.source).toEqual({ png: PNG })
+  expect((await ui.find({ type: 'Text', text: /photo\.jpg/ }))?.text).toBe('photo.jpg (1280×720)')
+  await ui.unmount()
+})
+
+test('after the plugin reloads, a new picture does not take the key of one already on the shelf', async ($, on) => {
+  const kept = [0, 1].map(seq => ({ png: PNG, width: 48, height: 27, label: 'old.png', call: 'toolu_old', anchor: 'toolu_repl', seq }))
+  engine(on, { result: (e: { tool: string }) => (e.tool === 'REPL' ? { text: '(dispatched #2)' } : READ_PNG), shelf: kept })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'REPL', code: 'x', tool_use_id: 'toolu_repl' } as never)
+  await $.tool.call({ tool: 'Read', file_path: '/work/new.png', tool_use_id: 'toolu_new' })
+
+  const ui = await $.ui.mount(row('toolu_repl', 'REPL'))
+  const keys = (await ui.findAll({ type: 'Box' })).flatMap(b => (typeof b.key === 'string' && /^p\d/.test(b.key) ? [b.key] : []))
+  expect(keys).toHaveLength(3)
+  expect(new Set(keys).size).toBe(3)
   await ui.unmount()
 })
 
