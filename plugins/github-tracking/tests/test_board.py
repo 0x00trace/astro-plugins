@@ -341,7 +341,7 @@ class FakeGh:
         boards=None,
         contents=None,
         pages=None,
-        workflows=(),
+        workflows=None,
         updates=(),
         milestones=(),
         views=None,
@@ -480,7 +480,12 @@ class FakeGh:
             9: ("PR9", "PullRequest"),
         }
         self.pages = pages or [[]]
-        self.workflows = list(workflows)
+        # By default, the workflows init asks for, on, as on a new board.
+        self.workflows = (
+            [{"name": n, "enabled": True} for n in board.WORKFLOWS]
+            if workflows is None
+            else list(workflows)
+        )
         self.updates = list(updates)
         self.milestones = list(milestones)
         # When the board was made.
@@ -2612,6 +2617,7 @@ class Show(BoardTest):
                 workflows=[
                     {"name": "Item closed", "enabled": True},
                     {"name": "Pull request merged", "enabled": False},
+                    {"name": "Auto-add sub-issues to project", "enabled": True},
                     # Off on a new board, and init doesn't ask for it (review of #341).
                     {"name": "Auto-archive items", "enabled": False},
                 ],
@@ -6192,7 +6198,11 @@ class NotYours(BoardTest):
         self.use(
             FakeGh(
                 permission="TRIAGE",
-                workflows=[{"name": "Item closed", "enabled": False}],
+                workflows=[
+                    {"name": "Item closed", "enabled": False},
+                    {"name": "Pull request merged", "enabled": True},
+                    {"name": "Auto-add sub-issues to project", "enabled": True},
+                ],
                 views=[view("Board"), made(board.VIEWS[0], before=True)],
             )
         )
@@ -6210,6 +6220,20 @@ class NotYours(BoardTest):
         self.assertNotIn("Views missing", out)
         self.assertNotIn("Views to update", out)
         self.assertNotIn("Statuses missing", out)
+
+    def test_show_counts_a_workflow_the_board_doesn_t_list_as_off(self):
+        # As doctor does (review of #341).
+        self.use(
+            FakeGh(
+                workflows=[
+                    {"name": "Item closed", "enabled": True},
+                    {"name": "Auto-add sub-issues to project", "enabled": True},
+                ]
+            )
+        )
+        code, out, err = self.run_main("show")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Workflows off: Pull request merged", out.splitlines())
 
     def test_a_fork_is_not_yours_even_as_its_admin(self):
         # Work in a fork goes to its parent, so the fork's own board isn't where it's tracked.
@@ -6259,7 +6283,11 @@ class NotYours(BoardTest):
         self.use(
             FakeGh(
                 permission="TRIAGE",
-                workflows=[{"name": "Item closed", "enabled": False}],
+                workflows=[
+                    {"name": "Item closed", "enabled": False},
+                    {"name": "Pull request merged", "enabled": True},
+                    {"name": "Auto-add sub-issues to project", "enabled": True},
+                ],
                 views=[],
                 issues=[[open_issue(3, "loose", boards=())]],
             )

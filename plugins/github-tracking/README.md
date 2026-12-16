@@ -254,7 +254,7 @@ It adds the ones the board lacks, by name, and removes View 1 if no one has chan
 
 ## Workflows
 
-The board's own workflows do part of the job: Item closed and Pull request merged move items to Done, and Auto-add sub-issues puts a step's sub-issues on the board. A new board has them on. Pull request linked to issue moves an issue when a pull request that closes it opens, to In Progress unless you set it otherwise: set it to In Review, or it undoes the track skill's move to In Review. `/github-tracking:init` sets it in a browser when Claude has one, or asks you to. `show` lists those three when they're off, but not the workflows GitHub makes off, such as Auto-archive items, and the API can't turn one on, so you switch them on in the board's Workflows settings.
+The board's own workflows do part of the job: Item closed and Pull request merged move items to Done, and Auto-add sub-issues to project puts a step's sub-issues on the board. A new board has them on. Pull request linked to issue moves an issue when a pull request that closes it opens, to In Progress unless you set it otherwise: set it to In Review, or it undoes the track skill's move to In Review. `/github-tracking:init` sets it in a browser when Claude has one, or asks you to. `show` lists those three when they're off or missing, but not the workflows GitHub makes off, such as Auto-archive items, and the API can't turn one on, so you switch them on in the board's Workflows settings.
 
 ## Tests
 

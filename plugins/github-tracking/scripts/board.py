@@ -1602,6 +1602,17 @@ def views_to_update(page: dict) -> list[str]:
     ]
 
 
+# The board's workflows init asks to have on. GitHub makes others, such as Auto-archive items, off.
+# By the names GitHub gives them, as a board's workflows{nodes{name}} reads them.
+WORKFLOWS = ("Item closed", "Pull request merged", "Auto-add sub-issues to project")
+
+
+def workflows_off(page: dict) -> list[str]:
+    """The WORKFLOWS a board, as ITEMS reads it, has off or doesn't list at all."""
+    on = {w["name"] for w in page["workflows"]["nodes"] if w["enabled"]}
+    return [name for name in WORKFLOWS if name not in on]
+
+
 STATUS_OPTIONS = """query($f:ID!){node(id:$f){... on ProjectV2SingleSelectField{
   options{id name color description}}}}"""
 
@@ -2310,12 +2321,7 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
 
     lines = [f"{b['title']} (board {b['number']}, linked to {repo}): {b['url']}"]
     # How the board is set up is its owner's choice, so it's out of step only on the user's own.
-    # Only those init asks for: GitHub makes others, such as Auto-archive items, off.
-    off = [
-        w["name"]
-        for w in page["workflows"]["nodes"]
-        if not w["enabled"] and w["name"] in WORKFLOWS
-    ]
+    off = workflows_off(page)
     if off and not theirs:
         lines.append("Workflows off: " + ", ".join(off))
     have = {v["name"] for v in page["views"]["nodes"]}
@@ -3718,9 +3724,6 @@ CHECKS = (
     ".project folder",
 )
 INIT = "/github-tracking:init"
-# The board's workflows init asks to have on. GitHub makes others, such as Auto-archive items, off.
-# By the names GitHub gives them, as a board's workflows{nodes{name}} reads them.
-WORKFLOWS = ("Item closed", "Pull request merged", "Auto-add sub-issues to project")
 # What fixes merge settings: merging says what to change, each its own way, and init offers it.
 MERGE_FIX = (
     f"run board.py merging, which says what to change, and {INIT} offers the changes"
@@ -3922,9 +3925,7 @@ def doctor(repo: str | None, project: int | None, root: Path | None = None) -> s
             ", ".join(views_said) if views_said else "ok",
             INIT if views_said else None,
         )
-        # Each init asks for, off or not listed at all.
-        on = {w["name"] for w in page["workflows"]["nodes"] if w["enabled"]}
-        off = [name for name in WORKFLOWS if name not in on]
+        off = workflows_off(page)
         say(
             "Workflows",
             "off: " + ", ".join(off)

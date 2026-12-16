@@ -498,7 +498,28 @@ class WorkflowsOffTest(unittest.TestCase):
         }
         with mock.patch.object(board, "graphql", return_value={"node": page}):
             state = migrate.GitHub("me/game", None).board_state({"id": "P"})
-        self.assertEqual(state["workflows_off"], ["Item closed"])
+        self.assertEqual(
+            state["workflows_off"],
+            ["Item closed", "Pull request merged", "Auto-add sub-issues to project"],
+        )
+
+    def test_scan_counts_a_workflow_the_board_doesn_t_list_as_off(self):
+        page = {
+            "createdAt": "2026-10-01T00:00:00Z",
+            "workflows": {
+                "nodes": [
+                    {"name": "Item closed", "enabled": True},
+                    {"name": "Auto-add sub-issues to project", "enabled": True},
+                ]
+            },
+            "views": {"nodes": []},
+            "fields": {"nodes": []},
+            "statusUpdates": {"nodes": []},
+            "items": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+        }
+        with mock.patch.object(board, "graphql", return_value={"node": page}):
+            state = migrate.GitHub("me/game", None).board_state({"id": "P"})
+        self.assertEqual(state["workflows_off"], ["Pull request merged"])
 
 
 class GraphQLPagesTest(unittest.TestCase):
