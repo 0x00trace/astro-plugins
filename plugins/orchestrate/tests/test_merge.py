@@ -28,6 +28,8 @@ with open(path + ".log", "a") as log:
 print("A new release of gh is available", file=sys.stderr)
 key = " ".join(args[:2])
 if key == "pr view" and "mergeCommit" in args[args.index("--json") + 1]:
+    if spec.get("merged_exit"):
+        sys.exit(spec["merged_exit"])
     print(json.dumps(spec["merged"]))
 elif key == "pr view":
     views = spec["views"]
@@ -38,6 +40,8 @@ elif key == "pr view":
 elif key == "repo view":
     print(json.dumps(spec.get("repo", {"squashMergeAllowed": True})))
 elif key == "pr list":
+    if spec.get("list_exit"):
+        sys.exit(spec["list_exit"])
     print(json.dumps(spec.get("based", [])))
 elif key == "pr merge":
     sys.exit(spec.get("merge_exit", 0))
@@ -248,11 +252,35 @@ class Merge(unittest.TestCase):
     def test_a_main_checkout_with_changes_isnt_fast_forwarded(self):
         self.spec({})
         (self.main / "note.txt").write_text("mine\n")
+        git(self.main, "add", "note.txt")
         before = git(self.main, "rev-parse", "HEAD")
         code, out = self.run_merge()
         self.assertEqual(code, 0, out)
         self.assertIn("not fast-forwarded: it has changes", out)
         self.assertEqual(git(self.main, "rev-parse", "HEAD"), before)
+
+    def test_an_untracked_file_doesnt_stop_the_fast_forward(self):
+        # Such as an author's worktree under .claude/worktrees in a repo that doesn't ignore it.
+        self.spec({})
+        (self.main / "note.txt").write_text("mine\n")
+        code, out = self.run_merge()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(git(self.main, "rev-parse", "HEAD"), self.merged)
+
+    def test_a_failure_after_the_merge_still_records_it(self):
+        self.spec({"list_exit": 1})
+        code, out = self.run_merge()
+        self.assertEqual(code, 0, out)
+        self.assertIn("kept the remote branch feat/1-x: gh pr list failed", out)
+        run_file = (self.main / ".orchestrate" / "run.md").read_text()
+        self.assertIn("| #4 | #1 | feat/1-x | a1 | merged |", run_file)
+
+    def test_a_merge_it_cant_confirm_says_what_is_left(self):
+        self.spec({"merged_exit": 1})
+        code, out = self.run_merge()
+        self.assertEqual(code, 2)
+        self.assertIn("gh pr merge merged PR #4, but", out)
+        self.assertIn("state.py merged run 4 --commit", out)
 
     def test_a_fork_branch_is_left_alone(self):
         self.spec({})

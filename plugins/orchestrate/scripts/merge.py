@@ -141,7 +141,9 @@ def fast_forward(checkout, branch):
     on = git(checkout, "symbolic-ref", "-q", "--short", "HEAD").stdout.strip()
     if on != branch:
         return f"main checkout not fast-forwarded: it is on {on or 'a detached HEAD'}"
-    if git(checkout, "status", "--porcelain").stdout.strip():
+    # Untracked files, such as authors' worktrees in a repo that doesn't ignore them, can't stop
+    # a fast-forward unless it would write over one, and then merge --ff-only refuses.
+    if git(checkout, "status", "--porcelain", "--untracked-files=no").stdout.strip():
         return "main checkout not fast-forwarded: it has changes"
     done = git(checkout, "merge", "-q", "--ff-only", f"origin/{branch}")
     if done.returncode:
@@ -189,18 +191,14 @@ def clean_up(checkout, repo, info):
             if done.returncode == 0
             else f"left branch {name}: {done.stderr.strip().splitlines()[-1]}"
         )
-    based = gh_json(
-        "pr",
-        "list",
-        "--repo",
-        repo,
-        "--base",
-        name,
-        "--state",
-        "open",
-        "--json",
-        "number",
-    )
+    try:
+        based = gh_json(
+            "pr", "list", "--repo", repo, "--base", name, "--state", "open",
+            "--json", "number",
+        )  # fmt: skip
+    except Fail:
+        lines.append(f"kept the remote branch {name}: gh pr list failed")
+        return lines
     if based:
         numbers = ", ".join(f"#{p.get('number')}" for p in based)
         lines.append(f"kept the remote branch {name}: {numbers} is based on it")
@@ -254,9 +252,16 @@ def merge(args):
     if done.returncode:
         said = (done.stderr or done.stdout).strip().splitlines()
         raise Fail(f"gh pr merge failed: {said[-1] if said else done.returncode}", 1)
-    merged = gh_json(
-        "pr", "view", str(args.pr), "--repo", repo, "--json", "state,mergeCommit"
+    left = (
+        f"record it with state.py merged {args.name} {args.pr} --commit <merge commit> once "
+        "gh pr view shows it"
     )
+    try:
+        merged = gh_json(
+            "pr", "view", str(args.pr), "--repo", repo, "--json", "state,mergeCommit"
+        )
+    except Fail as e:
+        raise Fail(f"gh pr merge merged PR #{args.pr}, but {e}: {left}") from e
     commit = (merged.get("mergeCommit") or {}).get("oid")
     if merged.get("state") != "MERGED" or not commit:
         raise Fail(
@@ -268,7 +273,9 @@ def merge(args):
     )
     print(said)
     if code:
-        raise Fail("state.py merged failed")
+        raise Fail(
+            f"gh pr merge merged PR #{args.pr}, but state.py merged failed: {left}"
+        )
     print(fast_forward(checkout, branch))
     for line in clean_up(checkout, repo, info):
         print(line)
@@ -293,8 +300,8 @@ def parser():
     p.add_argument(
         "--timeout",
         type=float,
-        default=900,
-        help="seconds to wait for GitHub (default 900)",
+        default=540,
+        help="seconds to wait for GitHub (default 540, under a shell call's 10 minutes)",
     )
     p.add_argument("--interval", type=float, default=10, help=argparse.SUPPRESS)
     return p

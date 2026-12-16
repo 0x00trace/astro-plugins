@@ -176,6 +176,15 @@ class Wait(unittest.TestCase):
         self.assertIn("ended: a2", out)
         self.assertNotIn("a1", out)
 
+    def test_one_that_had_ended_counts_once_the_others_cant_be_found(self):
+        self.author("a1")
+        self.author("a2", issue="2")
+        self.transcript("a1", line("assistant", "end_turn"), meta={"finished": True})
+        with mock.patch.object(wait, "FIND_TIMEOUT", 0.3):
+            code, out = self.run_wait(timeout="3")
+        self.assertEqual(code, 0, out)
+        self.assertIn("ended: a1", out)
+
     def test_nothing_running(self):
         code, out = self.run_wait()
         self.assertEqual(code, 1)

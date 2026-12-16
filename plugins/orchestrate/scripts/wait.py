@@ -201,6 +201,8 @@ def main(argv=None):
             # its report on the way already: this wait ends with the next one, so that its result
             # comes with that report instead of on its own.
             before = set(done) if len(done) < len(agents) else set()
+        if before and len(found) < len(agents) and now - start >= FIND_TIMEOUT:
+            before = set()  # the others can't be found, so none of them may end
         done = [agent for agent in done if agent not in before]
         if done:
             # Claude Code sends the report within a few hundredths of a second of these writes.
