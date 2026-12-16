@@ -27,6 +27,7 @@ Runs on Python 3.11 with only the standard library.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 import subprocess
@@ -34,6 +35,11 @@ import sys
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows: one orchestrator writes at a time there.
+    fcntl = None
 
 FOLDER = ".orchestrate"
 FORMAT = "1"
@@ -170,6 +176,10 @@ def text(words):
         "".join(c for c in " ".join(words) if c.isprintable() or c.isspace()).split()
     )
     return line if len(line) <= TEXT_MAX else line[: TEXT_MAX - 1] + "…"
+
+
+def sentence(line):
+    return line if line.endswith((".", "?", "!", "…")) else line + "."
 
 
 def checked(pattern, value, what):
@@ -398,6 +408,24 @@ def save(repo, state):
             os.unlink(temporary)
 
 
+@contextlib.contextmanager
+def locked(repo):
+    """Holds .orchestrate/.lock while a command reads and rewrites a file, so two commands that
+    run at the same time, such as two starts sent together, don't lose one's change."""
+    path = folder(repo)
+    if not path.is_dir():
+        yield
+        return
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path / ".lock", flags, 0o600)
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 # Commands. Each returns the lines to print and the exit code.
 
 
@@ -415,9 +443,7 @@ def unique(items):
 
 
 def cmd_init(repo, args):
-    path = state_path(repo, args.name)
-    if path.exists():
-        raise Fail(f"run {args.name} exists: resume it, or choose another name")
+    state_path(repo, args.name)
     if args.max < 1:
         raise Fail("--max must be 1 or more")
     for value, pattern, what in (
@@ -428,12 +454,21 @@ def cmd_init(repo, args):
         if value:
             checked(pattern, value, what)
     make_folder(repo)
-    ignored = git(repo, "check-ignore", "-q", "--", f"{FOLDER}/{args.name}.md")
-    if ignored.returncode != 0:
-        raise Fail(
-            f"git doesn't ignore {FOLDER}/{args.name}.md, so state.py won't write it: "
-            f"check {FOLDER}/.gitignore"
-        )
+    with locked(repo):
+        if state_path(repo, args.name).exists():
+            raise Fail(f"run {args.name} exists: resume it, or choose another name")
+        ignored = git(repo, "check-ignore", "-q", "--", f"{FOLDER}/{args.name}.md")
+        if ignored.returncode != 0:
+            raise Fail(
+                f"git doesn't ignore {FOLDER}/{args.name}.md, so state.py won't write it: "
+                f"check {FOLDER}/.gitignore"
+            )
+        state = new_state(args)
+        save(repo, state)
+    return [f"Created {FOLDER}/{args.name}.md, which git ignores. {state.brief()}"], 0
+
+
+def new_state(args):
     state = State(args.name)
     state.run = {
         "status": "running",
@@ -450,8 +485,7 @@ def cmd_init(repo, args):
     state.log(
         f"start run {args.name}: issues {numbers([f'#{n}' for n in issues], 20)}, max {args.max}"
     )
-    save(repo, state)
-    return [f"Created {FOLDER}/{args.name}.md, which git ignores. {state.brief()}"], 0
+    return state
 
 
 def cmd_show(state, args):
@@ -538,7 +572,7 @@ def cmd_take(state, args):
             added.append(f"#{number}")
     if not added:
         return [f"Each issue is already in the run. {state.brief()}"], 0
-    return [f"{state.log('take ' + ' '.join(added))}. {state.brief()}"], 0
+    return [f"{sentence(state.log('take ' + ' '.join(added)))} {state.brief()}"], 0
 
 
 def cmd_start(state, args):
@@ -590,7 +624,7 @@ def cmd_start(state, args):
     line = state.log(
         f"start {args.role} {agent} for {target} ({args.model} {args.effort}){again}"
     )
-    return [f"{line}. {state.brief()}"], 0
+    return [f"{sentence(line)} {state.brief()}"], 0
 
 
 def settle(state, agent_row):
@@ -620,7 +654,7 @@ def cmd_end(state, args):
     row["State"] = "done"
     note = text(args.note)
     line = state.log(f"end {args.agent}" + (f": {note}" if note else ""))
-    return [f"{line}.{settle(state, row)} {state.brief()}"], 0
+    return [f"{sentence(line)}{settle(state, row)} {state.brief()}"], 0
 
 
 def cmd_pr(state, args):
@@ -662,7 +696,7 @@ def cmd_pr(state, args):
     if issue.get("State") != "merged":
         issue["State"] = "review"
     line = state.log(f"PR #{args.pr} for #{args.issue} by {args.agent}")
-    return [f"{line}. {state.brief()}"], 0
+    return [f"{sentence(line)} {state.brief()}"], 0
 
 
 def cmd_verify(state, args):
@@ -679,7 +713,7 @@ def cmd_verify(state, args):
     line = f"verify PR #{args.pr} at {sha[:7]}: {args.result}"
     line += f" by {args.agent}" if args.agent else ""
     line += f": {note}" if note else ""
-    return [f"{state.log(line)}. {state.brief()}"], 0
+    return [f"{sentence(state.log(line))} {state.brief()}"], 0
 
 
 def cmd_go_ahead(state, args):
@@ -689,7 +723,7 @@ def cmd_go_ahead(state, args):
     line = state.log(
         f"go-ahead {args.answer} for PR #{args.pr}" + (f": {note}" if note else "")
     )
-    return [f"{line}. {state.brief()}"], 0
+    return [f"{sentence(line)} {state.brief()}"], 0
 
 
 def cmd_can_merge(state, args):
@@ -729,7 +763,7 @@ def cmd_merged(state, args):
         if all(p is not None and p.get("Merged") for p in prs):
             issue["State"] = "merged"
     line = state.log(f"merged PR #{args.pr} as {sha[:7]}")
-    return [f"{line}. {state.brief()}"], 0
+    return [f"{sentence(line)} {state.brief()}"], 0
 
 
 def cmd_issue(state, args):
@@ -737,7 +771,7 @@ def cmd_issue(state, args):
     row["State"] = args.state
     note = text(args.note)
     line = state.log(f"#{args.issue} {args.state}" + (f": {note}" if note else ""))
-    return [f"{line}. {state.brief()}"], 0
+    return [f"{sentence(line)} {state.brief()}"], 0
 
 
 def cmd_set(state, args):
@@ -754,14 +788,14 @@ def cmd_set(state, args):
         state.run[key] = value
         changes.append(f"{key} {value}")
     line = state.log("set " + ", ".join(changes))
-    return [f"{line}. {state.brief()}"], 0
+    return [f"{sentence(line)} {state.brief()}"], 0
 
 
 def cmd_log(state, args):
     line = text(args.text)
     if not line:
         raise Fail("there's no text to log")
-    return [f"{state.log(line)}. {state.brief()}"], 0
+    return [f"{sentence(state.log(line))} {state.brief()}"], 0
 
 
 def cmd_stop(state, args):
@@ -769,7 +803,7 @@ def cmd_stop(state, args):
     if not reason:
         raise Fail("say why the run stops")
     state.run["status"] = "stopped"
-    return [f"{state.log('stop: ' + reason)}. {state.brief()}"], 0
+    return [f"{sentence(state.log('stop: ' + reason))} {state.brief()}"], 0
 
 
 def cmd_resume(state, args):
@@ -792,7 +826,7 @@ def cmd_resume(state, args):
     if lost:
         line += ": lost " + " ".join(r["Agent"] for r in lost)
     state.log(line)
-    return [f"{line}. {state.brief()}", *lines], 0
+    return [f"{sentence(line)} {state.brief()}", *lines], 0
 
 
 CHANGES = {
@@ -915,12 +949,16 @@ def main(argv=None):
         elif args.command in READS:
             lines, code = READS[args.command](load(repo, args.name), args)
         else:
-            state = load(repo, args.name)
-            lines, code = CHANGES[args.command](state, args)
-            save(repo, state)
+            with locked(repo):
+                state = load(repo, args.name)
+                lines, code = CHANGES[args.command](state, args)
+                save(repo, state)
     except Fail as e:
         print(f"state.py: {e}", file=sys.stderr)
         return e.code
+    except OSError as e:
+        print(f"state.py: {e}", file=sys.stderr)
+        return 2
     print("\n".join(lines))
     return code
 

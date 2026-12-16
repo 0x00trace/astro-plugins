@@ -464,7 +464,39 @@ class FormatTest(Repo):
     def test_leaves_no_temporary_files(self):
         self.with_pr()
         self.assertEqual(sorted(p.name for p in self.path.parent.iterdir()),
-                         [".gitignore", "run.md"])  # fmt: skip
+                         [".gitignore", ".lock", "run.md"])  # fmt: skip
+
+
+class LockTest(Repo):
+    def test_commands_run_together_lose_no_change(self):
+        self.started()
+        runs = [
+            subprocess.Popen(
+                [sys.executable, str(SCRIPT), "take", "run", str(n)],
+                cwd=self.repo,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            for n in range(1, 13)
+        ]
+        for run in runs:
+            _, err = run.communicate(timeout=60)
+            self.assertEqual(run.returncode, 0, err)
+        self.assertEqual(
+            sorted(self.read().queue()), sorted(f"#{n}" for n in range(1, 13))
+        )
+        self.assertEqual(len(self.read().journal), 13)
+
+    def test_a_file_in_the_folder_s_place_is_an_error(self):
+        (self.repo / ".orchestrate").write_text("", encoding="utf-8")
+        code, out, err = self.run_script("init", "run")
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(err.startswith("state.py: "), err)
+
+    def test_a_question_ends_its_line_once(self):
+        self.started(1)
+        out = self.ok("issue", "run", "1", "needs-user", "which API?")
+        self.assertEqual(out, "#1 needs-user: which API? Running 0/3; queue empty.\n")
 
 
 class CommandLineTest(Repo):
