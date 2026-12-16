@@ -19,7 +19,8 @@ const running: string[] = []
 // Claude Code doesn't say which call started a script, so this is the best guess.
 let lastTop: string | undefined
 
-type Found = { base64: string; mime: string }
+// size: the picture's real size, where the tool says it (Read does).
+type Found = { base64: string; mime: string; size?: { width: number; height: number } }
 
 /** Every base64 image block in a tool result, in the shapes MCP and the API use. */
 function findImages(value: unknown, out: Found[] = [], depth = 0): Found[] {
@@ -64,22 +65,52 @@ function pngSize(base64: string): { width: number; height: number } | undefined 
 /** How many bytes a base64 text holds. */
 const byteSize = (base64: string) => Math.floor((base64.length * 3) / 4)
 
+/** The real size Read reports for an image, when it gives one. */
+function readSize(file: Record<string, unknown>) {
+  const d = file.dimensions as Record<string, unknown> | undefined
+  const width = d?.originalWidth
+  const height = d?.originalHeight
+  return typeof width === 'number' && typeof height === 'number' && width > 0 && height > 0 ? { width, height } : undefined
+}
+
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 
-// Turns any image ffmpeg reads into a PNG, base64 in and out, with no file on disk.
-// base64 -d and a plain base64 are the flags both GNU and macOS have.
-const CONVERT = "base64 -d | ffmpeg -loglevel error -i pipe:0 -frames:v 1 -f image2pipe -vcodec png pipe:1 | base64 | tr -d '\\n'"
+// The widest a big PNG is kept. A 1280×720 screenshot shrunk to it is about a quarter of its bytes,
+// so a row's 2 MiB draws seven or eight of them.
+const MAX_WIDTH = 640
+// A PNG is shrunk only past this many bytes, so a row draws four as they are; smaller ones stay sharp.
+const SHRINK_OVER = TREE_BYTES / 4
+// How long ffmpeg may take before the engine stops it: the image is then kept as it is, or skipped when it isn't a PNG.
+const CONVERT_MS = 10_000
 
-/** The image as PNG bytes with its size; undefined when it can't be read or converted. */
+// Turns any image ffmpeg reads into a PNG, shrunk to MAX_WIDTH when asked, base64 in and out, with no file on disk.
+// base64 -d and a plain base64 are the flags both GNU and macOS have.
+const ffmpeg = (shrink: boolean) =>
+  `base64 -d | ffmpeg -loglevel error -i pipe:0 ${shrink ? `-vf 'scale=min(${MAX_WIDTH}\\,iw):-1' ` : ''}-frames:v 1 -f image2pipe -vcodec png pipe:1 | base64 | tr -d '\\n'`
+
+/** ffmpeg's PNG, or undefined when it fails, gives no PNG or runs past CONVERT_MS. */
+async function runFfmpeg($: EngineInterface, base64: string, shrink: boolean): Promise<string | undefined> {
+  const ran = await $.process.run(['sh', '-c', ffmpeg(shrink)], { stdin: base64, timeoutMs: CONVERT_MS }).catch(() => undefined)
+  const png = ran !== undefined && ran.exitCode === 0 && !ran.isStdoutTruncated ? ran.stdout.trim() : undefined
+  return png !== undefined && pngSize(png) !== undefined ? png : undefined
+}
+
+/**
+ * The image as PNG bytes with its size as loaded; undefined when it can't be read or converted. Each picture
+ * gets at most one ffmpeg run: a JPEG, GIF or WebP is converted and, when wider than MAX_WIDTH, shrunk in the
+ * same pass; a big wide PNG is shrunk, and kept as it is when ffmpeg can't do that. The size comes from what
+ * Read reports, then the PNG's own header, then, for other tools' JPEG, GIF and WebP, the shrunk picture.
+ */
 async function toPng($: EngineInterface, found: Found): Promise<Pick<Picture, 'png' | 'width' | 'height'> | undefined> {
-  let png = found.base64
-  if (found.mime !== 'image/png') {
-    const ran = await $.process.run(['sh', '-c', CONVERT], { stdin: found.base64 }).catch(() => undefined)
-    if (ran === undefined || ran.exitCode !== 0 || ran.isStdoutTruncated) return undefined
-    png = ran.stdout.trim()
+  // A file named .png can hold a JPEG, so the bytes decide.
+  const original = pngSize(found.base64)
+  if (original === undefined) {
+    const png = await runFfmpeg($, found.base64, true)
+    const size = png === undefined ? undefined : pngSize(png)
+    return png === undefined || size === undefined ? undefined : { png, ...(found.size ?? size) }
   }
-  const size = pngSize(png)
-  return size === undefined ? undefined : { png, ...size }
+  const shrunk = original.width > MAX_WIDTH && byteSize(found.base64) > SHRINK_OVER ? await runFfmpeg($, found.base64, true) : undefined
+  return { png: shrunk ?? found.base64, ...(found.size ?? original) }
 }
 
 /** Fits a picture into the width given, cells being about twice as tall as wide. */
@@ -170,7 +201,7 @@ export const register: Register = on => {
       const isRead = e.tool === 'Read'
       const found: Found[] =
         isRead && result?.type === 'image' && file !== undefined
-          ? [{ base64: String(file.base64), mime: String(file.type) }]
+          ? [{ base64: String(file.base64), mime: String(file.type), size: readSize(file) }]
           : isRead
             ? []
             : findImages(ran.result).slice(0, 8)
@@ -178,12 +209,14 @@ export const register: Register = on => {
       const path = (e as unknown as { file_path?: unknown }).file_path
       const label = isRead ? baseName(typeof path === 'string' ? path : '') || 'image' : e.tool.replace(/^mcp__/, '')
       const anchor = running.at(-1) ?? lastTop ?? e.tool_use_id
-      const pictures: Picture[] = []
-      for (const one of found) {
-        const png = await toPng($, one)
-        if (png) pictures.push({ ...png, label, call: e.tool_use_id, anchor, seq: Date.now() + pictures.length })
+      const pngs = (await Promise.all(found.map(one => toPng($, one)))).filter(png => png !== undefined)
+      // Each seq follows the newest on the shelf, which outlives a reload of this module, so no two share a key.
+      if (pngs.length > 0) {
+        await update($, shelf, list => {
+          const after = list.at(-1)?.seq ?? 0
+          return trim([...list, ...pngs.map((png, i) => ({ ...png, label, call: e.tool_use_id, anchor, seq: after + 1 + i }))])
+        })
       }
-      if (pictures.length > 0) await update($, shelf, list => trim([...list, ...pictures]))
     } catch (err) {
       $.ui.log(`show-images: ${String(err)}`)
     }
