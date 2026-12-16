@@ -44,7 +44,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py can-merge NAME 40 --head SHA   # 
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py merged NAME 40 --commit SHA
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py closed NAME 40 'replaced by PR 41'                                    # closed without a merge
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py go-ahead NAME 40 no 'the user tests it first'                         # or yes
-python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py issue NAME 15 needs-user 'which API to keep?'                          # or queued, dropped
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py issue NAME 15 needs-user 'which API to keep?'                          # or queued, review, dropped
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py set NAME max=2
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py log NAME 'rebased PR 41 onto main'
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py stop NAME 'every issue is merged'
@@ -57,20 +57,34 @@ AGENT is the subagent's id or name, as SendMessage takes it. `start` refuses a s
 With `resume` in $ARGUMENTS, follow "Resume" instead.
 
 1. Read the repository's instructions and the documents they list.
-2. Run `git fetch origin`, `gh issue list --state open`, `gh pr list --state open` and `git worktree list`, and check with ListAgents for other sessions in the repository.
-3. If $ARGUMENTS names issues, take those. Otherwise propose the open issues that no session claims (no `in progress` label, no open pull request and no unreleased claim comment), and ask the user which to start with. Ask before taking over an issue that another session has claimed. Say which limit you use.
-4. Run two issues at the same time only when they change different files, or tell each subagent which shared files to avoid.
-5. Create the run's state file with `state.py init`, named by `--name` in $ARGUMENTS or else by you, short, such as after the milestone. Tell the user the name: `/orchestrate:orchestrate resume <name>` continues the run in a later session.
+2. Find out whether the run tracks its issues on a board, as "Track on the board" says.
+3. Run `git fetch origin`, `gh issue list --state open`, `gh pr list --state open` and `git worktree list`, and check with ListAgents for other sessions in the repository.
+4. If $ARGUMENTS names issues, take those. Otherwise propose the open issues that no session claims (no `in progress` label, no open pull request and no unreleased claim comment), and ask the user which to start with. On a board, also leave out the issues that `board.py show` lists under In Progress, In Review or Waiting on you, or marks `(blocked by`. Ask before taking over an issue that another session has claimed, such as one at In Progress, In Review or Waiting on you on the board. Say which limit you use, and whether the run tracks on a board.
+5. Run two issues at the same time only when they change different files, or tell each subagent which shared files to avoid.
+6. Create the run's state file with `state.py init`, named by `--name` in $ARGUMENTS or else by you, short, such as after the milestone. Tell the user the name: `/orchestrate:orchestrate resume <name>` continues the run in a later session.
 
 ## Resume
 
 `/orchestrate:orchestrate resume NAME` continues a run from its state file in a new session, such as after the session that ran it ended. Without a name, run `state.py list` and ask which run to resume. A `--max N` with it sets the limit: `state.py set NAME max=N`.
 
-1. Read the repository's instructions, and run `git fetch origin`, `gh pr list --state open` and `git worktree list`.
+1. Read the repository's instructions, find out whether the run tracks its issues on a board, as "Track on the board" says, and run `git fetch origin`, `gh pr list --state open` and `git worktree list`.
 2. Run `state.py show NAME`. If the session it names still runs (ListAgents or `claude agents` lists it), stop and tell the user: two sessions would run the same issues.
 3. Run `state.py resume NAME --session ${CLAUDE_SESSION_ID}`. It records the subagents that were running as lost, since they ended with their session, and sets a lost author's issue from its pull requests: in review while one is open, merged once one merged, and back in the queue when none is open or merged.
 4. Look in the worktree of each lost author or fix that still has one. If an open pull request from this repository, not a fork, has that worktree's branch as its head and the worktree's HEAD as its head commit (`gh pr list --head <branch> --json number,headRefOid,isCrossRepository` against `git -C <worktree> rev-parse HEAD`), record it with `state.py pr` for that author: the file records it as the run's own. If the branch has commits and no pull request, tell the issue's next author to continue from it.
 5. Carry on with the run: verify each open pull request in the file that has no passing verification at its head, merge those that pass, then start the queued issues. Leave every other pull request alone, even one that closes an issue of the run.
+
+## Track on the board
+
+The run tracks its issues on the repository's GitHub Projects board when the github-tracking plugin is installed and the repository has a board. Otherwise it claims issues as the repository describes.
+
+1. If the skill list has `github-tracking:track`, load it on its own before the first `gh issue` command: its hook holds `gh issue` commands back until then. Its commands name `board.py` by its full path in the plugin's folder: use that path. Run `python3 <board.py> show` in the main checkout.
+2. The run tracks on the board when `show` prints the board: it ends without an error and its first line isn't `Not yours:`. Without github-tracking, or when `show` says that no board is linked to the repository or that it isn't the user's, the run claims issues as the repository describes and leaves any board alone. Don't set up a board during a run. When no board is linked to the user's own repository, say in the first report that `/github-tracking:init` sets one up, unless the user has said no to a board there. When `show` fails for another reason, such as a missing `project` scope or several boards, do as the track skill's "Errors" section says.
+3. On a board, this session runs every `board.py` command, from the main checkout, and authors don't change the board. Pass `--body` in single quotes as the track skill says. When `show` lists In Review or Waiting on you under `Statuses missing:`, skip the moves to that status: the issue stays at In Progress, and a question goes in the reply and on the issue with `board.py comment`, as `ask` needs Waiting on you.
+   - Right before an author starts: `board.py move N 'In Progress'`. That is the claim, in addition to any claim that the repository's instructions name, which the author still makes.
+   - Once the author reports its pull request: `board.py sync`, and check that its output moved the issue to In Review. `sync` leaves an issue whose pull request is a draft, and one whose pull request says `Part of #N`: that issue stays at In Progress until the pull request that closes it opens.
+   - For a question that needs the user, such as a choice that is hard to undo or a review that still fails after three rounds: `board.py ask N --body 'QUESTION'`, which posts it on the issue and moves the issue to Waiting on you, as well as asking in the reply and recording it with `state.py issue NAME N needs-user` once the state file exists (a question asked in Start, before `state.py init`, needs no record). Write it so that it makes sense on its own, with the options. Once the user answers, `board.py answered N`, which moves the issue to In Progress (the next `sync` puts it back at In Review while an open pull request closes it), or `board.py answered N --status Todo` when no author works on it yet or the user puts it off. Then set its state in the file: `state.py issue NAME N review` while an open pull request of the run closes it, `queued` when the run starts a new author on it, or `dropped`. Never set an issue with an open pull request to `queued`: `start` would then take a second author for it.
+   - `board.py comment N --body '…'`, in a few lines, for a decision that the issue doesn't settle, such as splitting it, raising a task's level after a failure or dropping an approach, and when the run stops with the issue unfinished: what is done, what is next, and the branch. Then move it back to Todo, unless the run goes on with it later or an open pull request still closes it, which `sync` would put back at In Review.
+   - Before a merge, tick the acceptance criteria that the verifier confirmed: match each to the issue's checkboxes by its text, and pass their places as `tick` counts them, among the boxes under the issue's Acceptance criteria heading, or among all its boxes when it has none: `board.py tick N 1 3`. Skip it when `tick` refuses, such as for criteria with no checkboxes. After it, `board.py sync`, which moves the issue to Done if the board's workflows haven't.
 
 ## Choose a model and effort
 
@@ -97,7 +111,7 @@ Raise the level when a task fails. When a subagent reports a task as unresolved,
 - The prompt is self-contained. It tells the subagent to:
   - read the repository's instructions and the documents of the topic
   - run `git fetch origin`, reset to `origin/<default branch>` before the first edit if HEAD is elsewhere, and rename the branch by the repository's rule
-  - run the repository's setup for a new worktree, and claim the issue as the repository describes
+  - run the repository's setup for a new worktree, and claim the issue as the repository describes. When this session tracks the issue on a board, the prompt says so: the author still claims as the repository describes, but leaves the board to this session and runs no `board.py` command (when the repository claims with a board move, this session's move is that claim), and names in its report each decision that the issue doesn't settle
   - avoid the files of parallel work, which the prompt names
   - run the formatter, the linters, the build and the tests that the repository names, and any run that shows the effect of the change, before and after where it applies. A defect counts as reproduced only when at least 3 runs show it. A fix counts as working only when enough runs show the defect gone that a defect at the measured rate would show in one of them with 95 % probability: ln 0.05 / ln (1 − rate) runs, and at least 3. Use a fast, repeatable reproduction (a replay, a unit test) while looking for the cause, and full runs to confirm. Look at the output that the change affects, such as pictures, and not only at logs
   - commit, then, before pushing, review the commits with Claude Code's /code-review (the Skill tool, skill `code-review`, with a level as `args` by the user's rule or the change's risk, and never `max` or `ultra` unless the user asked for one: without a level it reuses the last level typed; at some levels it reviews `@{upstream}...HEAD`, which is empty once the branch is pushed with `-u`). The Skill call can return at once with "Running in the background as @code-review": its findings then arrive later as a task notification, so keep this turn open and wait for them, and don't push or end the turn before they come (if none comes within 30 minutes, report that the review didn't finish). Handle the findings as the user's and the repository's rules say. If this session's skill list has no `code-review`, name the review that those rules ask for instead
@@ -111,10 +125,10 @@ Raise the level when a task fails. When a subagent reports a task as unresolved,
 A new subagent verifies each pull request: one that did not write the change and has not seen the author's reasoning.
 
 1. Run `git fetch origin` and start the verifier with `tools.Agent` and `isolation: "worktree"`, with Opus, high for a code change and Sonnet, medium for documentation, unless the repository's rules say otherwise. For a task that the table puts at Fable, use the author's model and effort.
-2. The prompt gives the pull request number, the issue and its acceptance list, and the claims of the author's report: the commands and their results, and the effects that the pull request names. It does not give the author's explanations. It tells the verifier to:
+2. The prompt gives the pull request number, the issue and its acceptance list, copied from the issue in its order, and the claims of the author's report: the commands and their results, and the effects that the pull request names. It does not give the author's explanations. It tells the verifier to:
    - read the repository's instructions, check out the pull request's branch in its own worktree, and run the repository's setup
    - check that the branch contains the default branch and that the local commit equals the remote branch
-   - read the diff and check it against the acceptance list, and check that the evidence supports each claim
+   - read the diff and check it against the acceptance list, and check that the evidence supports each claim. Report each item of the acceptance list by its number as confirmed or not
    - search the diff, the commit messages and the pull request text for what the repository's rules keep out, such as private names or paths
    - run the repository's checks, build and tests, and each run whose result the pull request reports, under `timeout -k 5`, and compare the results with the claims. Repeat a run whose result can vary (timing, threads, pictures) as often as the repository says, and at least 3 times
    - not edit, commit or push, and not comment on the pull request
