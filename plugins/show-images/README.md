@@ -15,7 +15,7 @@ When Claude opens an image (with Read, a browser screenshot, or any tool that re
 
 - Pictures are kept in memory as PNG bytes and drawn from there. Nothing is written to disk.
 - ffmpeg converts JPEG, GIF and WebP images to PNG through a pipe (`base64 -d | ffmpeg | base64`), with no file on disk. Without ffmpeg those images are skipped.
-- The newest 40 pictures are kept. Older rows lose their pictures.
+- The newest 40 pictures are kept, and fewer when they pass about 4 MB together, the most one session can store. Older rows lose their pictures. A single image over 2 MiB as a PNG is too large to draw and is skipped.
 - One drawing holds at most 2 MiB of pictures, so a row with several big screenshots draws the first ones and names the rest.
 - An image from a script that is still running after its REPL call returned goes under the newest REPL or Poll row. Claude Code doesn't say which call started a script, so with two scripts running at once an image can land under the other one's row.
 - The plugin changes nothing that Claude reads. It only adds drawings to the screen.
