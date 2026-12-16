@@ -3,7 +3,7 @@ name: orchestrate
 description: "Runs this session as an orchestrator: hands issues to subagents with a model and effort chosen per task, at most 3 at a time unless the user sets another limit, verifies each pull request, merges it and fast-forwards the default branch. Keeps the run's state in .orchestrate/<name>.md, which a later session resumes from. Use when the user types /orchestrate:orchestrate, optionally with issue numbers, --max N, --max-hours H, --max-tokens N, --max-prs N and --name NAME, or resume NAME, and with --bg to run it in a background session."
 disable-model-invocation: true
 argument-hint: "[issue numbers] [--max N] [--max-hours H] [--max-tokens N] [--max-prs N] [--name NAME] [--bg] | resume NAME [--bg]"
-allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/state.py' *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/background.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/background.py' *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/wait.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/wait.py' *)
+allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/state.py' *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/background.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/background.py' *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/wait.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/wait.py' *), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/merge.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/merge.py' *)
 ---
 
 # Orchestrate subagents
@@ -136,16 +136,16 @@ A new subagent verifies each pull request: one that did not write the change and
 
 ## Merge
 
-Run these steps on the main checkout only: `git -C <main checkout>` and `gh ... --repo OWNER/REPO`. Write them once as a function in the REPL, such as `globalThis.merge`, and call it from the script that records the verifier's pass.
+1. Run `git fetch origin`. If the default branch moved since the verification, read the new commits. For a change that can conflict, rebase and verify again.
+2. Merge with `merge.py`, in the script that records the verifier's pass. Pass `--method` when the repository's CLAUDE.md or AGENTS.md names a merge method; otherwise it takes the first of squash, merge and rebase that the repository allows. The note is the review comment it posts, since GitHub does not let the author approve their own pull request and all sessions use one account:
 
-1. `git fetch origin`. If the default branch moved since the verification, read the new commits. For a change that can conflict, rebase and verify again.
-2. Wait until `gh pr view N --json mergeStateStatus` shows `CLEAN`, in one loop with a timeout.
-3. Post a review comment with what you checked and the results: `gh pr review N --comment`. GitHub does not let the author approve their own pull request, and all sessions use one account.
-4. Run `state.py can-merge NAME N --head <headRefOid>`, with the head from `gh pr view N --json headRefOid`, and merge only when it prints `yes`. It refuses a pull request that the file doesn't record as the run's own, one taken out of the go-ahead, one whose head isn't the commit that passed verification, and every pull request while the run is stopped. Then `gh pr merge N` with the merge method the repo's CLAUDE.md or AGENTS.md names. Where they name none, read `gh repo view --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed` and pass `--squash` if it is allowed, else `--merge`, else `--rebase`: GitHub refuses a method the repo turned off. Add `--delete-branch` only for the last part of a stack.
-5. `git fetch origin` and `git -C <main checkout> merge --ff-only origin/<default branch>`, when the main checkout is on the default branch and has no changes. Record the merge: `state.py merged NAME N --commit <merge commit>`.
-6. For a stack, after each part: rebase the next part in the worktree onto the default branch, check that its tree equals the tree that you verified, record the new commit with `state.py verify NAME N --commit <new commit> --result pass --same-tree`, which checks that the trees match, push with `--force-with-lease`, set its base to the default branch, and wait for `CLEAN`.
-7. Remove the worktree and the local branch of the merged pull request. Delete the remote branch if it remains, and remove the claim label of a closed issue.
-8. Tell other sessions and running subagents which shared files the merge changed.
+   ```
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/merge.py NAME N --note '<what the verifier checked, and the results>'
+   ```
+
+   It works in the main checkout. It waits until GitHub reports the pull request as mergeable, and merges only when `state.py can-merge` says `yes` for the head that GitHub reports, with that head checked by GitHub. `can-merge` refuses a pull request that the file doesn't record as the run's own, one taken out of the go-ahead, one whose head isn't the commit that passed verification, and every pull request while the run is stopped. Then it records the merge with `state.py merged`, fast-forwards the main checkout when it is on the default branch and has no changes, and removes the pull request's worktree and its local and remote branches. Exit 0: merged. Exit 1: not merged, and its last line says why, such as a conflict or a head that wasn't verified. Exit 2: an error.
+3. Remove the claim label of a closed issue, when the repository claims with one, and tell other sessions and running subagents which shared files the merge changed.
+4. For a stack, `merge.py` keeps the remote branch of a part that another open pull request is based on. After each part: rebase the next part in the worktree onto the default branch, check that its tree equals the tree that you verified, record the new commit with `state.py verify NAME N --commit <new commit> --result pass --same-tree`, which checks that the trees match, push with `--force-with-lease`, set its base to the default branch, and wait for `CLEAN`.
 
 ## Report
 
