@@ -105,6 +105,24 @@ A 15-hour run of an earlier version on 2026-12-02 read 1.47 billion tokens with 
 - Subagents run as `long-run:worker` when the [long-run](../long-run) plugin is installed. It compacts before 100k tokens and keeps long output in files. Otherwise they run as `general-purpose` with the same rules in their prompt.
 - Verifiers run at Opus, high for code and Sonnet, medium for documentation and for a small change with tests that the user's rules count as low risk, and at the author's level only for a task that the skill's table puts at Fable. `verifier.md` has them run their checks in one or two scripts.
 
+### Measured
+
+Measured with long-run's `usage.py` on sandbox copies of one repository with the same three issues, run with `/orchestrate:orchestrate 1 2 3 --max 2` in the foreground, Opus 5.5 at medium effort, Code Mode on and long-run off, and no steering. Each sandbox was a fresh private repository made by the same setup script.
+
+| Run | Main-thread turns | Main-thread tokens | Per merged pull request | Subagent tokens per issue |
+| --- | --- | --- | --- | --- |
+| 0.3.0, before this change | 21 | 1,282,287 | 427,429 | 667k |
+| This change, last run | 8 | 455,714 | 151,905 (64% less) | 567k |
+| This change, in the background with long-run | 39 | 2,010,711 | 670,237 | 900k |
+
+All three pull requests merged in each run, each after a pass from a verifier that didn't write it.
+
+Five earlier runs of the change found what each fix in it is for: 419k, 289k, 574k, 239k and 298k per merged pull request. The extra turns came from a reply to another session's message that didn't wait, an author waiting 30 minutes for a review that had already returned, a pull request pushed without a rebase, merge steps that read `gh` output with its notices mixed in, a wrong session id given to `state.py init`, a script result that came a second after its report, and pull request descriptions with a test count from before a rebase, each of which failed a verification.
+
+The background run used an earlier commit of this change, before the last two fixes. Its session is a lean long-run session, which has no Code Mode, so each tool call is a turn of its own: three turns to start each subagent. One of its pull requests also failed two verifications, for being behind the default branch and for a stale test count.
+
+Subagents still read more than 400k tokens per issue. Per issue in the last run, the author read about 220k, its `/code-review medium` about 210k a round, and the verifier about 137k. Every subagent turn reads 25k to 35k tokens of system prompt, instructions, memory and tool list before any work.
+
 ## Repository rules
 
 The repository's instructions (`AGENTS.md`, `CLAUDE.md` and the documents they list) come before the skill's own rules: how to claim an issue, name a branch, build, test, and choose a model for a kind of task.
