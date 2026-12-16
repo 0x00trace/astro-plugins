@@ -2512,9 +2512,21 @@ OPEN_PRS = """query($owner:String!,$name:String!,$after:String){repository(owner
   pullRequests(states:OPEN,first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{
     id number title isDraft createdAt body baseRefName projectItems(first:100){nodes{project{id}}}
     labels(first:20){nodes{name}}
-    closes:closingIssuesReferences(first:50){nodes{id number title state closedAt repository{nameWithOwner}
-      labels(first:20){nodes{name}}}}
-    byHand:closingIssuesReferences(first:50,userLinkedOnly:true){nodes{id}}}}}}"""
+    closes:closingIssuesReferences(first:50){pageInfo{hasNextPage endCursor}
+      nodes{id number title state closedAt repository{nameWithOwner} labels(first:20){nodes{name}}}}
+    byHand:closingIssuesReferences(first:50,userLinkedOnly:true){pageInfo{hasNextPage endCursor}
+      nodes{id}}}}}}"""
+# The issues an open PR closes past those OPEN_PRS gives, all or those linked by hand, 100 at a
+# time.
+MORE_CLOSES = """query($id:ID!,$after:String!){node(id:$id){... on PullRequest{
+  closingIssuesReferences(first:100,after:$after%s){pageInfo{hasNextPage endCursor} nodes{%s}}}}}"""
+CLOSES_FIELDS = {
+    "closes": (
+        "",
+        "id number title state closedAt repository{nameWithOwner} labels(first:20){nodes{name}}",
+    ),
+    "byHand": (",userLinkedOnly:true", "id"),
+}
 
 # GitHub's closing words. One before an issue's reference anywhere in a PR's description links the
 # issue, so the PR closes it when it merges into the default branch.
@@ -2541,6 +2553,17 @@ def open_prs(repo: str) -> list[dict]:
             for pr in filter(None, page["nodes"])
         ]
         if not page["pageInfo"]["hasNextPage"]:
+            # A PR lists the first 50 issues it closes, so read the rest.
+            for pr in prs:
+                for key, (args, fields) in CLOSES_FIELDS.items():
+                    got = pr[key]
+                    while (got.get("pageInfo") or {}).get("hasNextPage"):
+                        got = graphql(
+                            MORE_CLOSES % (args, fields),
+                            id=pr["id"],
+                            after=got["pageInfo"]["endCursor"],
+                        )["node"]["closingIssuesReferences"]
+                        pr[key]["nodes"] += got["nodes"]
             return prs
         after = page["pageInfo"]["endCursor"]
 
