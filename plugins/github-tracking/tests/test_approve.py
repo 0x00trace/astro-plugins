@@ -67,7 +67,8 @@ class Rules(unittest.TestCase):
         self.assertEqual(", ".join(written + others), line.strip())
         for rule in others:
             self.assertRegex(
-                rule, r"^Skill\(github-tracking:(show|start|file|update|plan|triage)\)$"
+                rule,
+                r"^Skill\(github-tracking:(show|start|file|update|plan|triage|doctor)\)$",
             )
         self.assertEqual(
             [f"Bash({p.replace(ROOT, '$' + '{CLAUDE_PLUGIN_ROOT}')} *)" for p in RULES],
@@ -504,7 +505,7 @@ class HoldsBackIssueCommands(unittest.TestCase):
 
 
 class CommandSkills(unittest.TestCase):
-    # show, start, file, update, plan and triage share track's allowed-tools, so once one of them is loaded,
+    # show, start, file, update, plan, triage and doctor share track's allowed-tools, so once one of them is loaded,
     # the hook approves those commands in later turns. gh issue commands still wait for track.
     def event(self, command, name):
         path = transcript(skill_loaded(PLUGIN, name))

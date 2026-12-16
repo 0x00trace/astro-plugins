@@ -9,8 +9,8 @@ status update, make
 issues sub-issues of another, set an issue's or PR's priority, tick an issue's acceptance criteria,
 post a status update, give the board its In Review status and its views, set up the repo's type
 labels, list the repo's
-milestones, put issues and PRs in one, make one, close one whose issues and PRs are closed, and
-show and set up how the repo merges.
+milestones, put issues and PRs in one, make one, close one whose issues and PRs are closed,
+show and set up how the repo merges, and check the repo's tracking setup (doctor).
 Stdlib only, so any python3 runs it.
 """
 
@@ -28,6 +28,7 @@ import time
 import urllib.parse
 from collections import defaultdict
 from html.parser import HTMLParser
+from pathlib import Path
 
 UPDATE_STATUSES = ("on-track", "at-risk", "off-track", "complete", "inactive")
 # The Priority field `priority` and `views` give a board that has none: each option's name, color and
@@ -1640,6 +1641,17 @@ def views_to_update(page: dict) -> list[str]:
     ]
 
 
+# The board's workflows init asks to have on. GitHub makes others, such as Auto-archive items, off.
+# By the names GitHub gives them, as a board's workflows{nodes{name}} reads them.
+WORKFLOWS = ("Item closed", "Pull request merged", "Auto-add sub-issues to project")
+
+
+def workflows_off(page: dict) -> list[str]:
+    """The WORKFLOWS a board, as ITEMS reads it, has off or doesn't list at all."""
+    on = {w["name"] for w in page["workflows"]["nodes"] if w["enabled"]}
+    return [name for name in WORKFLOWS if name not in on]
+
+
 STATUS_OPTIONS = """query($f:ID!){node(id:$f){... on ProjectV2SingleSelectField{
   options{id name color description}}}}"""
 
@@ -2348,7 +2360,7 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
 
     lines = [f"{b['title']} (board {b['number']}, linked to {repo}): {b['url']}"]
     # How the board is set up is its owner's choice, so it's out of step only on the user's own.
-    off = [w["name"] for w in page["workflows"]["nodes"] if not w["enabled"]]
+    off = workflows_off(page)
     if off and not theirs:
         lines.append("Workflows off: " + ", ".join(off))
     have = {v["name"] for v in page["views"]["nodes"]}
@@ -3760,6 +3772,270 @@ def apply_ruleset(p: dict, said: list[str]) -> None:
     )
 
 
+# The checks doctor makes, in the order it prints them.
+CHECKS = (
+    "gh",
+    "GitHub remote",
+    "Yours",
+    "Board",
+    "Statuses and Priority",
+    "Views",
+    "Workflows",
+    "Type labels",
+    "Merge settings",
+    ".project folder",
+)
+INIT = "/github-tracking:init"
+# What fixes merge settings: merging says what to change, each its own way, and init offers it.
+MERGE_FIX = (
+    f"run board.py merging, which says what to change, and {INIT} offers the changes"
+)
+
+
+def scopes() -> list[str] | None:
+    """The scopes of gh's token, as GitHub names them in a reply's X-OAuth-Scopes header, or None
+    for a token that has none, such as a fine-grained one, whose access GitHub doesn't list."""
+    for line in gh("api", "-i", "user").splitlines():
+        if not line.strip():
+            break
+        name, _, value = line.partition(":")
+        if name.strip().casefold() == "x-oauth-scopes":
+            return [s.strip() for s in value.split(",") if s.strip()]
+    return None
+
+
+def repo_root() -> Path | None:
+    """The top folder of the git repo the current folder is in, or None outside one."""
+    try:
+        done = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        return None
+    return Path(done.stdout.strip()) if done.returncode == 0 else None
+
+
+def merge_problems(p: dict) -> list[tuple[str, str]]:
+    """What's out of step in how the repo merges, as plan_merging reads it, against how
+    /github-tracking:init sets it up: squash merges only, and auto-merge that waits for CI's gate.
+    Each comes with its fix: MERGE_FIX, or a change only the user can make on GitHub, where
+    board.py merging changes nothing."""
+    out = []
+    branch = p["branch"]
+    if not squash_only(p["settings"]):
+        out.append(("it allows more than squash merges", MERGE_FIX))
+    if p["settings"].get("allow_auto_merge") and not p["rules"]:
+        out.append(
+            (
+                (
+                    f"auto-merge is on but {branch} can't require checks, as branch rules need "
+                    "GitHub Pro, Team or Enterprise, or a public repo, so gh pr merge --auto "
+                    "merges at once"
+                ),
+                "turn auto-merge off in the repo's settings on GitHub, as board.py merging can't",
+            )
+        )
+    elif p["settings"].get("allow_auto_merge") and not p["required"]:
+        out.append(
+            (
+                (
+                    f"auto-merge is on but {branch} requires no checks, so gh pr merge --auto "
+                    "merges at once"
+                ),
+                MERGE_FIX,
+            )
+        )
+    out += [(change, MERGE_FIX) for change in auto_merge_changes(p)]
+    if p["rules"] and not gate_ready(p) and not p["required"]:
+        out.append(
+            (
+                f"{GATE} can't be required, as {p['gate_why_not']}"
+                if p["gate_why_not"]
+                else f"CI has no {GATE} gate job for {branch} to require",
+                MERGE_FIX,
+            )
+        )
+    for check in p["stale"]:
+        out.append(
+            (
+                (
+                    f"{branch} requires {check}, which #{p['latest']}, the latest merged pull "
+                    "request, didn't report"
+                ),
+                MERGE_FIX
+                if p["required"].get(check) == "ours"
+                else f"remove {check} from the repo's own branch protection or ruleset on "
+                "GitHub, as board.py merging leaves them as they are",
+            )
+        )
+    return out
+
+
+def flat(problem: Exception) -> str:
+    """An error on one line, as doctor gives each check one."""
+    return " ".join(str(problem).split()).rstrip(".")
+
+
+def doctor(repo: str | None, project: int | None, root: Path | None = None) -> str:
+    """One line per check of the repo's tracking setup: ok, or what's wrong and what fixes it. It
+    only reads. repo: --repo, or None for the current folder's. root: the folder to look for a
+    .project folder in, the current folder's repo by default."""
+    lines = []
+    given = repo
+
+    def say(name: str, said: str, fix: str | None = None) -> None:
+        lines.append(f"{name}: {said}" + (f". Fix: {fix}" if fix else ""))
+
+    def rest_unchecked(why: str) -> str:
+        for name in CHECKS[len(lines) :]:
+            say(name, f"not checked, as {why}")
+        return "\n".join(lines)
+
+    try:
+        have = scopes()
+    except Fail as problem:
+        if "isn't on the PATH" in str(problem):
+            say(
+                "gh",
+                "the gh CLI isn't on the PATH",
+                "install it from https://cli.github.com",
+            )
+        else:
+            say("gh", f"it can't reach GitHub: {flat(problem)}", "! gh auth login")
+        return rest_unchecked("gh can't reach GitHub")
+    if have is not None and "project" not in have:
+        say("gh", "its token lacks the project scope", "! gh auth refresh -s project")
+    else:
+        say("gh", "ok, signed in with the project scope" if have else "ok, signed in")
+    if repo:
+        say("GitHub remote", f"not checked, as --repo gives {repo}")
+    else:
+        try:
+            repo = this_repo()
+        except Fail as problem:
+            say(
+                "GitHub remote",
+                f"none found: {flat(problem)}",
+                "run it in a clone of a GitHub repo, or add a remote with git remote add origin URL",
+            )
+            return rest_unchecked("there's no GitHub repo")
+        say("GitHub remote", f"ok, {repo}")
+    try:
+        theirs = not_mine(repo)
+    except Fail as problem:
+        say("Yours", f"couldn't check: {flat(problem)}")
+        return rest_unchecked(f"{repo} couldn't be read")
+    if theirs:
+        say(
+            "Yours", f"no, {theirs}. Its board and settings are its maintainers' to set"
+        )
+        return rest_unchecked(f"{repo} isn't yours")
+    say("Yours", "ok")
+    try:
+        b = board(repo, project)
+    except NoBoard:
+        b, unboarded = None, "there's no board"
+        say("Board", f"no board is linked to {repo}", INIT)
+    except Fail as problem:
+        several = "has several boards" in str(problem)
+        say(
+            "Board",
+            flat(problem),
+            "pass --project NUMBER, or close or unlink the boards not in use"
+            if several
+            else None,
+        )
+        b, unboarded = None, "there's no one board"
+    else:
+        say("Board", f"ok, {b['title']} (board {b['number']}): {b['url']}")
+    # The board's checks. Those after them need no board, so a corkboard repo still gets migrate.
+    page = None
+    if b is None:
+        for name in ("Statuses and Priority", "Views", "Workflows"):
+            say(name, f"not checked, as {unboarded}")
+    else:
+        try:
+            page = graphql(ITEMS, id=b["id"])["node"]
+        except Fail as problem:
+            for name in ("Statuses and Priority", "Views", "Workflows"):
+                say(name, f"couldn't check: {flat(problem)}")
+    if page:
+        lacking = missing_statuses(b)
+        field = priority_field(page["fields"]["nodes"])
+        if not (
+            field
+            and field["__typename"] == "ProjectV2SingleSelectField"
+            and field["options"]
+        ):
+            lacking.append("a Priority field with options")
+        say(
+            "Statuses and Priority",
+            "lacks " + ", ".join(lacking) if lacking else "ok",
+            INIT if lacking else None,
+        )
+        have_views = {v["name"] for v in page["views"]["nodes"]}
+        views_said = [
+            f"lacks {name}"
+            for name in (v["name"] for v in VIEWS)
+            if name not in have_views
+        ] + [f"{name} out of date" for name in views_to_update(page)]
+        say(
+            "Views",
+            ", ".join(views_said) if views_said else "ok",
+            INIT if views_said else None,
+        )
+        off = workflows_off(page)
+        say(
+            "Workflows",
+            "off: " + ", ".join(off)
+            if off
+            else f"ok, {listed(list(WORKFLOWS))} are on. The API can't read what Pull request linked to issue sets: "
+            f"check that it sets In Review at {b['url']}/workflows",
+            f"turn them on at {b['url']}/workflows" if off else None,
+        )
+    try:
+        setup = labels_said(plan_labels(repo))
+        say("Type labels", setup if setup else "ok", INIT if setup else None)
+    except Fail as problem:
+        say("Type labels", f"couldn't check: {flat(problem)}")
+    try:
+        wrong = merge_problems(plan_merging(repo))
+        say(
+            "Merge settings",
+            "; ".join(problem for problem, _ in wrong) if wrong else "ok",
+            "; ".join(dict.fromkeys(fix for _, fix in wrong)) if wrong else None,
+        )
+    except Fail as problem:
+        say("Merge settings", f"couldn't check: {flat(problem)}")
+    root = root or repo_root()
+    here = repo
+    if given:
+        # --repo can name another repo than the current folder's, whose .project this isn't.
+        try:
+            here = this_repo()
+        except Fail:
+            here = None
+    if (here or "").casefold() != repo.casefold():
+        say(
+            ".project folder",
+            f"not checked, as the current folder isn't a clone of {repo}",
+        )
+    elif root is None:
+        say(".project folder", "not checked, as the current folder isn't in a git repo")
+    elif (root / ".project").exists():
+        say(
+            ".project folder",
+            f"{root / '.project'} is left from corkboard",
+            "/github-tracking:migrate",
+        )
+    else:
+        say(".project folder", "ok, none")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     # --repo and --project go before or after the command. After it, SUPPRESS keeps the
@@ -4045,6 +4321,14 @@ def main(argv: list[str] | None = None) -> int:
         help="how the repo merges, and what merging.py auto-merge and squash would change",
     )
     commands.add_parser(
+        "doctor",
+        parents=[options],
+        help="check the repo's tracking setup, one line per check: gh and its project scope, "
+        "the GitHub remote, whether the repo is yours, its one board, In Review and Priority, "
+        "views, workflows, type labels, merge settings and a .project folder, each with what "
+        "fixes it",
+    )
+    commands.add_parser(
         "views",
         parents=[options, writes],
         help="give the board a Priority field, Waiting on you and In Review statuses, and views "
@@ -4100,6 +4384,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.repo and not re.fullmatch(r"[^/\s]+/[^/\s]+", args.repo):
             raise Fail(f"--repo is OWNER/NAME, not {args.repo}")
+        # doctor checks the remote itself, and only reads.
+        if args.command == "doctor":
+            print(doctor(args.repo, args.project))
+            return 0
         repo = args.repo or this_repo()
         # sub changes the issues it links, which a URL can put in another repo than this one.
         changed = [repo]

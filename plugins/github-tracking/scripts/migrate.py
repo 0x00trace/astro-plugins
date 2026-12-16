@@ -328,9 +328,7 @@ class GitHub:
         return {
             "views": {v["name"] for v in page["views"]["nodes"]},
             "views_to_update": gb.views_to_update(page),
-            "workflows_off": [
-                w["name"] for w in page["workflows"]["nodes"] if not w["enabled"]
-            ],
+            "workflows_off": gb.workflows_off(page),
             "items": [
                 {
                     "number": (i["content"] or {}).get("number"),

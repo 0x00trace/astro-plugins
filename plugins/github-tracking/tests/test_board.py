@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 import urllib.parse
 from pathlib import Path
@@ -340,7 +341,7 @@ class FakeGh:
         boards=None,
         contents=None,
         pages=None,
-        workflows=(),
+        workflows=None,
         updates=(),
         milestones=(),
         views=None,
@@ -479,7 +480,12 @@ class FakeGh:
             9: ("PR9", "PullRequest"),
         }
         self.pages = pages or [[]]
-        self.workflows = list(workflows)
+        # By default, the workflows init asks for, on, as on a new board.
+        self.workflows = (
+            [{"name": n, "enabled": True} for n in board.WORKFLOWS]
+            if workflows is None
+            else list(workflows)
+        )
         self.updates = list(updates)
         self.milestones = list(milestones)
         # When the board was made.
@@ -2651,6 +2657,9 @@ class Show(BoardTest):
                 workflows=[
                     {"name": "Item closed", "enabled": True},
                     {"name": "Pull request merged", "enabled": False},
+                    {"name": "Auto-add sub-issues to project", "enabled": True},
+                    # Off on a new board, and init doesn't ask for it (review of #341).
+                    {"name": "Auto-archive items", "enabled": False},
                 ],
                 milestones=[{"title": "Slice 4", "open_issues": 3, "closed_issues": 1}],
                 updates=[
@@ -6323,7 +6332,11 @@ class NotYours(BoardTest):
         self.use(
             FakeGh(
                 permission="TRIAGE",
-                workflows=[{"name": "Item closed", "enabled": False}],
+                workflows=[
+                    {"name": "Item closed", "enabled": False},
+                    {"name": "Pull request merged", "enabled": True},
+                    {"name": "Auto-add sub-issues to project", "enabled": True},
+                ],
                 views=[view("Board"), made(board.VIEWS[0], before=True)],
             )
         )
@@ -6341,6 +6354,20 @@ class NotYours(BoardTest):
         self.assertNotIn("Views missing", out)
         self.assertNotIn("Views to update", out)
         self.assertNotIn("Statuses missing", out)
+
+    def test_show_counts_a_workflow_the_board_doesn_t_list_as_off(self):
+        # As doctor does (review of #341).
+        self.use(
+            FakeGh(
+                workflows=[
+                    {"name": "Item closed", "enabled": True},
+                    {"name": "Auto-add sub-issues to project", "enabled": True},
+                ]
+            )
+        )
+        code, out, err = self.run_main("show")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Workflows off: Pull request merged", out.splitlines())
 
     def test_a_fork_is_not_yours_even_as_its_admin(self):
         # Work in a fork goes to its parent, so the fork's own board isn't where it's tracked.
@@ -6390,7 +6417,11 @@ class NotYours(BoardTest):
         self.use(
             FakeGh(
                 permission="TRIAGE",
-                workflows=[{"name": "Item closed", "enabled": False}],
+                workflows=[
+                    {"name": "Item closed", "enabled": False},
+                    {"name": "Pull request merged", "enabled": True},
+                    {"name": "Auto-add sub-issues to project", "enabled": True},
+                ],
                 views=[],
                 issues=[[open_issue(3, "loose", boards=())]],
             )
@@ -8108,6 +8139,328 @@ class Answered(BoardTest):
                 self.assertEqual(code, 1)
                 self.assertIn(problem, err)
                 self.assertEqual(self.moved(), [])
+
+
+# A board's workflows as GitHub makes them: those init asks to have on start on, and others off.
+GITHUB_WORKFLOWS = [
+    {"name": "Item closed", "enabled": True},
+    {"name": "Pull request merged", "enabled": True},
+    # As GitHub names it on a board (board 25 of astro-plugins, read on 2026-12-16).
+    {"name": "Auto-add sub-issues to project", "enabled": True},
+    {"name": "Pull request linked to issue", "enabled": True},
+    {"name": "Auto-archive items", "enabled": False},
+    {"name": "Auto-add to project", "enabled": False},
+    {"name": "Code review approved", "enabled": False},
+    {"name": "Code changes requested", "enabled": False},
+]
+
+
+class DoctorGh:
+    """Answers doctor's calls: the token's scopes itself, the REST reads of how the repo merges
+    by a MergeGh, and the rest by a FakeGh. fail: every call fails with it, as gh's error."""
+
+    def __init__(
+        self, fake=None, merge=None, scopes="gist, project, repo", fail=None, here="o/r"
+    ):
+        # here: the repo the current folder is a clone of.
+        self.here = here
+        self.fake = fake or FakeGh(priority=PRIORITIES, workflows=GITHUB_WORKFLOWS)
+        self.merge = merge or MergeGh(
+            settings={**board.SQUASH_ONLY, "allow_auto_merge": True},
+            rulesets=[ours(["CI passed"])],
+        )
+        self.scopes, self.fail = scopes, fail
+        self.calls = []
+
+    def __call__(self, *args, input=None, once=False):
+        self.calls.append(args)
+        if self.fail:
+            raise board.Fail(self.fail)
+        if args[:2] == ("repo", "view"):
+            return f"{self.here}\n"
+        if args[:3] == ("api", "-i", "user"):
+            header = "" if self.scopes is None else f"X-Oauth-Scopes: {self.scopes}\n"
+            return f"HTTP/2.0 200 OK\n{header}\n{{}}"
+        if (
+            args[0] == "api"
+            and args[1].startswith("repos/")
+            and "/labels" not in args[1]
+        ):
+            return self.merge(*args, input=input, once=once)
+        return self.fake(*args, input=input, once=once)
+
+    def writes(self):
+        """The calls that would change GitHub: a mutation, or a REST call that isn't a GET."""
+        return [
+            call
+            for call in self.calls
+            if any("mutation" in a for a in call)
+            or any(m in call for m in ("POST", "PATCH", "PUT", "DELETE"))
+        ]
+
+
+class Doctor(BoardTest):
+    def doctor(self, fake, project_folder=False):
+        self.use(fake)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        if project_folder:
+            (root / ".project").mkdir()
+        with mock.patch.object(board, "repo_root", return_value=root):
+            code, out, err = self.run_main("doctor")
+        self.assertEqual(code, 0, err)
+        # It only reads, whatever it finds.
+        self.assertEqual(fake.writes(), [])
+        lines = out.splitlines()
+        self.assertEqual([line.split(":")[0] for line in lines], list(board.CHECKS))
+        return lines, root
+
+    def test_a_repo_set_up_as_init_sets_it_up_passes_every_check(self):
+        lines, _ = self.doctor(DoctorGh())
+        for line in lines:
+            self.assertRegex(line, r"^[^:]+: ok\b", line)
+            self.assertNotIn("Fix:", line)
+        self.assertIn(
+            "Workflows: ok, Item closed, Pull request merged and Auto-add sub-issues to project are on. The API can't read what Pull request linked to issue sets: "
+            "check that it sets In Review at https://github.com/users/o/projects/20/workflows",
+            lines,
+        )
+
+    def test_it_says_what_fails_each_check_and_what_fixes_it(self):
+        url = "https://github.com/users/o/projects/20"
+        cases = {
+            "no gh": (
+                DoctorGh(fail="the gh CLI isn't on the PATH"),
+                "gh: the gh CLI isn't on the PATH. Fix: install it from https://cli.github.com",
+            ),
+            "signed out": (
+                DoctorGh(
+                    fail="gh: To get started with GitHub CLI, please run:  gh auth login"
+                ),
+                (
+                    "gh: it can't reach GitHub: gh: To get started with GitHub CLI, please run: gh "
+                    "auth login. Fix: ! gh auth login"
+                ),
+            ),
+            "no project scope": (
+                DoctorGh(scopes="gist, read:org, repo"),
+                "gh: its token lacks the project scope. Fix: ! gh auth refresh -s project",
+            ),
+            "not the user's": (
+                DoctorGh(FakeGh(priority=PRIORITIES, permission="WRITE")),
+                (
+                    "Yours: no, o/r belongs to o, and your permission on it is write. Its board and "
+                    "settings are its maintainers' to set"
+                ),
+            ),
+            "a fork": (
+                DoctorGh(FakeGh(priority=PRIORITIES, fork_of="up/r")),
+                (
+                    "Yours: no, o/r is a fork of up/r. Its board and settings are its maintainers' "
+                    "to set"
+                ),
+            ),
+            "no board": (
+                DoctorGh(FakeGh(boards=[])),
+                "Board: no board is linked to o/r. Fix: /github-tracking:init",
+            ),
+            "several boards": (
+                DoctorGh(FakeGh(boards=[project(20), project(21, "Other")])),
+                (
+                    "Board: o/r has several boards: 20 (Printborn), 21 (Other). Say which with "
+                    "--project NUMBER. Fix: pass --project NUMBER, or close or unlink the boards "
+                    "not in use"
+                ),
+            ),
+            "no In Review": (
+                DoctorGh(
+                    FakeGh(boards=[project(field=OLD_STATUS)], priority=PRIORITIES)
+                ),
+                (
+                    "Statuses and Priority: lacks Waiting on you, In Review. Fix: "
+                    "/github-tracking:init"
+                ),
+            ),
+            "no Priority": (
+                DoctorGh(FakeGh()),
+                (
+                    "Statuses and Priority: lacks a Priority field with options. Fix: "
+                    "/github-tracking:init"
+                ),
+            ),
+            "views missing": (
+                DoctorGh(FakeGh(priority=PRIORITIES, views=[made(board.VIEWS[0])])),
+                "Views: lacks Milestones, lacks Recently done. Fix: /github-tracking:init",
+            ),
+            "views out of date": (
+                DoctorGh(
+                    FakeGh(
+                        priority=PRIORITIES,
+                        views=[made(v, before=True) for v in board.VIEWS],
+                    )
+                ),
+                (
+                    "Views: Open work out of date, Milestones out of date, Recently done out of "
+                    "date. Fix: /github-tracking:init"
+                ),
+            ),
+            "workflows off": (
+                DoctorGh(
+                    FakeGh(
+                        priority=PRIORITIES,
+                        workflows=[
+                            {"name": "Item closed", "enabled": False},
+                            {"name": "Pull request merged", "enabled": True},
+                        ],
+                    )
+                ),
+                (
+                    "Workflows: off: Item closed, Auto-add sub-issues to project. Fix: turn "
+                    f"them on at {url}/workflows"
+                ),
+            ),
+            "auto-add sub-issues off": (
+                DoctorGh(
+                    FakeGh(
+                        priority=PRIORITIES,
+                        workflows=[
+                            dict(
+                                w, enabled=w["name"] != "Auto-add sub-issues to project"
+                            )
+                            for w in GITHUB_WORKFLOWS
+                        ],
+                    )
+                ),
+                (
+                    "Workflows: off: Auto-add sub-issues to project. Fix: turn them on at "
+                    f"{url}/workflows"
+                ),
+            ),
+            "a workflow not listed at all": (
+                DoctorGh(
+                    FakeGh(
+                        priority=PRIORITIES,
+                        workflows=[
+                            w
+                            for w in GITHUB_WORKFLOWS
+                            if w["name"] != "Pull request merged"
+                        ],
+                    )
+                ),
+                f"Workflows: off: Pull request merged. Fix: turn them on at {url}/workflows",
+            ),
+            "type labels": (
+                DoctorGh(FakeGh(priority=PRIORITIES, labels=["bug", "fix"])),
+                (
+                    "Type labels: make feat, docs, test, chore, refactor; describe fix; fold in bug "
+                    "as fix. Fix: /github-tracking:init"
+                ),
+            ),
+            "merge settings": (
+                DoctorGh(merge=MergeGh()),
+                (
+                    "Merge settings: it allows more than squash merges; turn on auto-merge; require "
+                    "CI passed on main with a ruleset named CI must pass that repo admins can "
+                    "bypass. Fix: run board.py merging, which says what to change, and /github-tracking:init "
+                    "offers the changes"
+                ),
+            ),
+            "auto-merge that waits for nothing": (
+                DoctorGh(
+                    merge=MergeGh(
+                        settings={**board.SQUASH_ONLY, "allow_auto_merge": True},
+                        checks=[("ruff", "success")],
+                    )
+                ),
+                (
+                    "Merge settings: auto-merge is on but main requires no checks, so gh pr merge "
+                    "--auto merges at once; CI has no CI passed gate job for main to require."
+                    " Fix: run board.py merging, which says what to change, and /github-tracking:init "
+                    "offers the changes"
+                ),
+            ),
+            "auto-merge on a plan with no branch rules": (
+                DoctorGh(
+                    merge=MergeGh(
+                        settings={**board.SQUASH_ONLY, "allow_auto_merge": True},
+                        upgrade=True,
+                    )
+                ),
+                (
+                    "Merge settings: auto-merge is on but main can't require checks, as branch "
+                    "rules need GitHub Pro, Team or Enterprise, or a public repo, so gh pr merge "
+                    "--auto merges at once. Fix: turn auto-merge off in the repo's settings on "
+                    "GitHub, as board.py merging can't"
+                ),
+            ),
+            "a check the repo's own rules require that no longer reports": (
+                DoctorGh(
+                    merge=MergeGh(
+                        settings={**board.SQUASH_ONLY, "allow_auto_merge": True},
+                        rulesets=[ours(["CI passed"])],
+                        protection=["ci/old"],
+                    )
+                ),
+                (
+                    "Merge settings: main requires ci/old, which #10, the latest merged pull "
+                    "request, didn't report. Fix: remove ci/old from the repo's own branch "
+                    "protection or ruleset on GitHub, as board.py merging leaves them as they are"
+                ),
+            ),
+        }
+        for name, (fake, said) in cases.items():
+            with self.subTest(name):
+                lines, _ = self.doctor(fake)
+                self.assertIn(said, lines)
+
+    def test_it_finds_a_project_folder_left_from_corkboard(self):
+        lines, root = self.doctor(DoctorGh(), project_folder=True)
+        self.assertEqual(
+            lines[-1],
+            f".project folder: {root / '.project'} is left from corkboard. Fix: "
+            "/github-tracking:migrate",
+        )
+
+    def test_with_repo_it_looks_for_a_project_folder_only_in_a_clone_of_that_repo(self):
+        for here, said in (
+            (
+                "x/y",
+                ".project folder: not checked, as the current folder isn't a clone of o/r",
+            ),
+            ("o/r", "is left from corkboard"),
+        ):
+            with self.subTest(here):
+                self.use(fake := DoctorGh(here=here))
+                root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+                (root / ".project").mkdir()
+                with mock.patch.object(board, "repo_root", return_value=root):
+                    code, out, err = self.run_main("doctor", "--repo", "o/r")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(fake.writes(), [])
+                self.assertIn(said, out.splitlines()[-1])
+
+    def test_with_no_one_board_it_still_checks_what_needs_none(self):
+        # A corkboard repo has no board yet, and migrate is what sets one up (review of #341).
+        for boards, why in (
+            ([], "no board"),
+            ([project(20), project(21)], "no one board"),
+        ):
+            with self.subTest(why):
+                lines, root = self.doctor(
+                    DoctorGh(FakeGh(boards=boards)), project_folder=True
+                )
+                self.assertEqual(
+                    lines[4:7],
+                    [
+                        f"{name}: not checked, as there's {why}"
+                        for name in ("Statuses and Priority", "Views", "Workflows")
+                    ],
+                )
+                self.assertEqual(lines[7:9], ["Type labels: ok", "Merge settings: ok"])
+                self.assertEqual(
+                    lines[9],
+                    f".project folder: {root / '.project'} is left from corkboard. Fix: "
+                    "/github-tracking:migrate",
+                )
 
 
 if __name__ == "__main__":

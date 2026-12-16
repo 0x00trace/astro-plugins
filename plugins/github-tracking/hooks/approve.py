@@ -32,7 +32,7 @@ SKILL = Path("skills/track/SKILL.md")
 # The skills whose allowed-tools are the track skill's. Once the session has loaded any of them, the
 # hook approves those commands and the gh reads in later turns. Holding back gh issue commands
 # waits for track itself, as its rules are the ones they're for.
-LOADS = ("track", "show", "start", "file", "update", "plan", "triage")
+LOADS = ("track", "show", "start", "file", "update", "plan", "triage", "doctor")
 # A rule the hook can follow: Bash(PREFIX *), as the track skill writes each of its rules.
 RULE = re.compile(r"Bash\(([^()]+?) \*\)")
 # Characters a word may hold outside quotes, none of which a shell treats as syntax.

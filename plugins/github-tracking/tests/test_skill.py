@@ -23,11 +23,12 @@ SKILLS = [
     "update",
     "plan",
     "triage",
+    "doctor",
     "init",
     "migrate",
 ]
 # The skills a user runs as commands, which share track's allowed-tools (approve.LOADS).
-COMMAND_SKILLS = ["show", "start", "file", "update", "plan", "triage"]
+COMMAND_SKILLS = ["show", "start", "file", "update", "plan", "triage", "doctor"]
 # A rule that pre-approves one of the plugin's scripts.
 SCRIPT_RULE = re.compile(
     r"Bash\(python3 (\$\{CLAUDE_PLUGIN_ROOT\}/scripts/\w+\.py)( [^)]*)?\)"
@@ -43,6 +44,7 @@ GH_READS = {
     "update": {"gh pr view"},
     "plan": {"gh issue view", "gh issue list"},
     "triage": {"gh issue view", "gh issue list"},
+    "doctor": set(),
     "init": {"gh repo view"},
 }
 INIT_REPO_VIEW = "gh repo view --json nameWithOwner --jq .nameWithOwner"
@@ -271,6 +273,7 @@ class BoardSkillsTest(unittest.TestCase):
                 "file",
             },
         )
+        self.assertEqual(named["doctor"], {"doctor", "merging"})
         for command in set().union(*named.values()):
             code, _ = help_text(board.main, [command, "--help"])
             self.assertEqual(code, 0, command)
@@ -388,6 +391,7 @@ class TrackTest(unittest.TestCase):
                 "update",
                 "plan",
                 "triage",
+                "doctor",
             ],
         )
         _, out = help_text(board.main, ["--help"])
@@ -755,6 +759,24 @@ class TriageTest(unittest.TestCase):
             "Make a new parent issue only when the user said yes to it", self.body
         )
         self.assertIn("Leave an issue that already has a parent under it", self.body)
+
+
+class DoctorTest(unittest.TestCase):
+    def test_it_offers_each_fix_and_the_workflow_the_api_can_t_read(self):
+        body = " ".join(skill("doctor")[1].split())
+        for fix in (
+            "`! gh auth refresh -s project`",
+            "`/github-tracking:init`",
+            "`/github-tracking:migrate`",
+        ):
+            self.assertIn(fix, body)
+        self.assertIn(
+            "remind the user to set the board's Pull request linked to issue", body
+        )
+        self.assertIn("make it only once the user says yes", body)
+        # It names the checks as board.py doctor prints them.
+        for name in board.CHECKS:
+            self.assertIn(f"`{name}`", body)
 
 
 class BlockedTest(unittest.TestCase):
