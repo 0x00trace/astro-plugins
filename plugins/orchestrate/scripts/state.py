@@ -927,6 +927,11 @@ def cmd_log(state, args):
     line = text(args.text)
     if not line:
         raise Fail("there's no text to log")
+    if line.split(" ", 1)[0].rstrip(":").lower() in ("stop", "resume"):
+        raise Fail(
+            "a journal line that starts with stop or resume counts as one for --max-hours: "
+            "use state.py stop or resume, or say it another way"
+        )
     return [f"{sentence(state.log(line))} {state.brief()}"], 0
 
 
@@ -1022,7 +1027,9 @@ def hours_used(state, until=None):
         word = what.split(" ", 1)[0].rstrip(":")
         if last and running and word != "resume":
             hours += max((at - last).total_seconds(), 0) / 3600
-        last, running = at, word != "stop"
+        if word in ("stop", "resume"):
+            running = word == "resume"
+        last = at
     end = parse_time(until or now())
     if last and running and end and end > last:
         hours += (end - last).total_seconds() / 3600
@@ -1072,11 +1079,12 @@ def token_problem(state, script):
 
 
 def tokens_used(state, script):
-    """(tokens, None) for every session of the run, subagents included, or (None, why not)."""
+    """(tokens, missed): the tokens of every session usage.py could read, subagents
+    included, or None when it read none, and why each other session was left out."""
     why = token_problem(state, script)
     if why:
-        return None, why
-    total = 0
+        return None, [why]
+    total, missed = None, []
     for session in sessions(state):
         try:
             done = subprocess.run(
@@ -1087,16 +1095,17 @@ def tokens_used(state, script):
                 check=False,
             )
         except (OSError, subprocess.SubprocessError) as e:
-            return None, f"usage.py failed: {e}"
+            missed.append(f"usage.py failed for session {session}: {e}")
+            continue
         found = re.findall(r"^(?:input|output) (\d+)$", done.stdout, re.MULTILINE)
         if done.returncode != 0 or not found:
             why = (done.stderr or done.stdout).strip().splitlines()
-            return (
-                None,
-                f"usage.py failed for session {session}: {why[0] if why else 'no totals'}",
+            missed.append(
+                f"usage.py failed for session {session}: {why[0] if why else 'no totals'}"
             )
-        total += sum(map(int, found))
-    return total, None
+            continue
+        total = (total or 0) + sum(map(int, found))
+    return total, missed
 
 
 def merged_count(state):
@@ -1129,15 +1138,20 @@ def cmd_check(state, args):
         done.append(f"{hours_used(state):.1f} of {run['max-hours']} hours")
     notes = []
     if not reached and run.get("max-tokens"):
-        tokens, why = tokens_used(state, usage_script(args))
-        if tokens is None:
-            notes.append(f"can't check the token limit: {why}")
-        elif tokens >= int(run["max-tokens"]):
+        tokens, missed = tokens_used(state, usage_script(args))
+        if missed:
+            what = (
+                "can't check the token limit"
+                if tokens is None
+                else "the token count leaves out"
+            )
+            notes.append(f"{what}: {'; '.join(missed)}")
+        if tokens is not None and tokens >= int(run["max-tokens"]):
             reached = f"limit reached: {tokens} tokens, max-tokens {run['max-tokens']}"
-        else:
+        elif tokens is not None:
             done.append(f"{tokens} of {run['max-tokens']} tokens")
     if reached:
-        return [reached], 1
+        return [reached, *notes], 1
     limit = run.get("max-prs")
     if limit:
         merged = merged_count(state)

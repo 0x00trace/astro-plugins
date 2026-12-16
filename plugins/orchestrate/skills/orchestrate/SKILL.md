@@ -32,7 +32,7 @@ A subagent's turns cost the same way. Use `subagent_type: "long-run:worker"` whe
 The user can cap a run with `--max-hours H`, `--max-tokens N` and `--max-prs N` in $ARGUMENTS. Pass them to `state.py init`. The state file keeps them, so they still hold after `resume`. Change one later with `state.py set NAME max-prs=2`, or drop it with `max-prs=none`.
 
 - `--max-hours` counts the hours the run ran, from the times in its journal: from `init` to `stop`, leaving out the time it was stopped or no session ran it. A session that ended without `stop` counts until its last journal line, even when `claude --resume` brings the same session back.
-- `--max-tokens` counts the tokens of every session that ran the run, its subagents included, from long-run's `usage.py --totals`. Every turn counts its whole context again, cache reads included, so the count climbs fast: a small run that merged one pull request counted about 1.4m. Set it in the tens of millions, such as `50m` or `200m`; it also takes `k` and `b`. A session counts whole, including its work before the run started.
+- `--max-tokens` counts the tokens of every session that ran the run, its subagents included, from long-run's `usage.py --totals`. Every turn counts its whole context again, cache reads included, so the count climbs fast: a small run that merged one pull request counted about 1.4m. Set it in the tens of millions, such as `50m` or `200m`; it also takes `k` and `b`. A session counts whole, including its work before the run started. When `usage.py` can't read one of the sessions, `check` counts the others and names the one it left out.
 - `--max-prs` counts the run's merged pull requests.
 
 Right before each subagent starts, author, fix or verifier, run `state.py check NAME --role ROLE`:

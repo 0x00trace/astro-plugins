@@ -771,6 +771,22 @@ class LimitsTest(Repo):
             "No transcript found for s1.",
         )
 
+    def test_a_session_usage_py_cant_read_leaves_the_others_counted(self):
+        fake = self.usage(
+            "import sys\n"
+            "if sys.argv[-1] == 's1':\n"
+            "    sys.exit('No transcript found for s1.')\n"
+            "print('input 1500')\nprint('output 600')\n"
+        )
+        self.limited("--max-tokens", "2k", *fake)
+        self.ok("set", "run", "session=s2")
+        self.assertEqual(
+            self.check("author", *fake),
+            (1, ("limit reached: 2100 tokens, max-tokens 2000\n"
+                 "the token count leaves out: usage.py failed for session s1: "
+                 "No transcript found for s1.\n")),
+        )  # fmt: skip
+
     def at(self, time, *args):
         with mock.patch.object(state, "now", return_value=time):
             self.ok(*args)
@@ -804,6 +820,26 @@ class LimitsTest(Repo):
             self.assertEqual(
                 self.check(at="2026-12-16T09:00Z"), (0, "yes: 1.0 of 8 hours\n")
             )
+
+    def test_a_logged_line_that_starts_with_stop_or_resume_keeps_the_clock(self):
+        self.limited("--max-hours", "8")
+        for time, words in (("10:30", "stop the flaky verifier"),
+                            ("11:00", "resume work on #12")):  # fmt: skip
+            with mock.patch.object(state, "now", return_value=f"2026-12-15T{time}Z"):
+                code, _, err = self.run_script("log", "run", *words.split())
+            self.assertEqual(code, 2)
+            self.assertIn("use state.py stop or resume", err)
+        self.assertEqual(
+            self.check(at="2026-12-15T13:30Z"), (0, "yes: 3.5 of 8 hours\n")
+        )
+
+    def test_lines_after_a_stop_dont_restart_the_clock(self):
+        self.limited("--max-hours", "8")
+        self.at("2026-12-15T12:00Z", "stop", "run", "the", "session", "ended")
+        self.at("2026-12-15T12:01Z", "log", "run", "author", "a1", "finished", "late")
+        self.assertEqual(
+            self.check(at="2026-12-15T15:00Z"), (0, "yes: 2.0 of 8 hours\n")
+        )
 
     def test_a_run_from_before_limits_counts_its_hours_from_the_journal(self):
         with mock.patch.object(state, "now", return_value="2026-12-08T10:00Z"):
