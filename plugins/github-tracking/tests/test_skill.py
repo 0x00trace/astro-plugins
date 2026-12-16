@@ -721,24 +721,22 @@ class TriageTest(unittest.TestCase):
             )
         )
 
-    def test_it_puts_the_issues_off_the_board_on_it_with_sync_once_the_user_says_yes(
-        self,
-    ):
-        # priority adds an item and sets only its Priority, leaving it under no status; a move to
-        # Todo misplaces an issue an open PR closes, and a board with no Priority field never got
-        # them on at all. sync puts each where it belongs, as one row the user approves (review
-        # of #283).
+    def test_it_leaves_the_issues_off_the_board_to_sync(self):
+        # Putting them on with sync moved far more than the row approved, and a priority set on
+        # one left it under no status, so triage only names them (review of #283).
         self.assertIn(
-            "one row of its own: put the issues listed under `Not on the board:` on it with "
-            "`board.py sync`, which puts each at Todo, or at In Review when an open PR closes it",
+            "Make no suggestion for the issues listed under `Not on the board:`, and change "
+            "nothing for them",
             self.body,
         )
-        self.assertIn(
-            "Run `board.py sync` only when the user said yes to that row, before you set any "
-            "priority",
-            self.body,
+        self.assertIn("`board.py sync` puts them on the board", self.body)
+        _, raw = skill("triage")
+        self.assertFalse(
+            re.findall(r"^python3 \S+board\.py (sync|move)", raw, re.MULTILINE)
         )
         self.assertNotIn("board.py move", self.body)
+        # Each suggestion is a bullet of its own.
+        self.assertIn("\n- A milestone: ", raw)
 
     def test_it_links_sub_issues_and_makes_a_parent_only_with_a_yes(self):
         self.assertIn("Sub-issue links", self.body)
