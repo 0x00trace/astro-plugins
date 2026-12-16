@@ -112,9 +112,8 @@ The repository's instructions (`AGENTS.md`, `CLAUDE.md` and the documents they l
 - `git` and `gh`, logged in to an account that can push to the repository and merge its pull requests.
 - Python 3.11 or later, for the state script.
 - The Codex CLI, only for tasks handed to Codex.
-- The long-run plugin, only for `--max-tokens`.
+- The long-run plugin, only for `--max-tokens` and background runs.
 - The github-tracking plugin, only for tracking issues on a board. `gh` then needs the `project` scope.
-- The long-run plugin, only for background runs.
 
 ## Tests
 

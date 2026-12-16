@@ -241,7 +241,9 @@ def main(argv=None):
     )
     p.add_argument("--dry-run", action="store_true", help="show the options only")
     p.add_argument(
-        "--launch", type=Path, help="long-run's launch.py, if not the one on"
+        "--launch",
+        type=Path,
+        help="long-run's launch.py, if not the one the installed long-run plugin has",
     )
     p.add_argument("--plugins-json", help="claude plugin list --json output, for tests")
     args = p.parse_args(argv)
