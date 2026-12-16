@@ -185,6 +185,17 @@ class Wait(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("ended: a1", out)
 
+    def test_one_that_had_ended_waits_while_another_found_works(self):
+        self.author("a1")
+        self.author("a2", issue="2")
+        self.state("take", "run", "3")
+        self.author("a3", issue="3")
+        self.transcript("a1", line("assistant", "end_turn"), meta={"finished": True})
+        self.transcript("a2", line("assistant", "tool_use"), meta={})
+        with mock.patch.object(wait, "FIND_TIMEOUT", 0.3):
+            code, out = self.run_wait(timeout="1")
+        self.assertEqual(code, 3, out)
+
     def test_nothing_running(self):
         code, out = self.run_wait()
         self.assertEqual(code, 1)
