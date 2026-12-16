@@ -489,6 +489,47 @@ class HoldsBackIssueCommands(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(run(self.event(command, [])), (0, "", ""))
 
+    def test_it_lets_a_session_running_orchestrate_read_issues(self):
+        # Its authors, which are subagents, start the work, and it loads track on a board.
+        for root in (
+            "/home/u/Projects/astro-plugins/plugins/orchestrate",
+            "/home/u/.claude/plugins/cache/astro-plugins/orchestrate/0.4.0",
+        ):
+            orchestrate = skill_loaded(root, "orchestrate")
+            for command in (
+                "gh issue view 3",
+                "gh issue list --state open",
+                "gh issue view 3 --json title,body -q '.title'",
+                "gh issue list --state open; gh issue view 3",
+            ):
+                with self.subTest(root=root, command=command):
+                    self.assertEqual(
+                        run(self.event(command, [orchestrate])), (0, "", "")
+                    )
+            for command in (
+                "gh issue create --title t --body b",
+                "gh issue edit 3 --remove-label x",
+                "gh issue view 3; gh issue close 3",
+                "gh issue -R o/r view 3",
+                "gh issue",
+            ):
+                with self.subTest(root=root, command=command):
+                    _, out, _ = run(self.event(command, [orchestrate]))
+                    self.assertEqual(
+                        json.loads(out)["hookSpecificOutput"]["permissionDecision"],
+                        "deny",
+                    )
+        # Another skill named in a path, or one whose folder only starts with orchestrate.
+        for other in (
+            skill_loaded("/x/orchestrate/skills", "show"),
+            skill_loaded("/x/plugins/orchestrate", "orchestrate-old"),
+        ):
+            with self.subTest(other=other):
+                _, out, _ = run(self.event("gh issue view 3", [other]))
+                self.assertEqual(
+                    json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny"
+                )
+
     def test_it_leaves_a_subagent_alone(self):
         # A subagent, such as a code reviewer reading a linked issue, isn't starting work.
         event = self.event("gh issue view 3", [], agent_id="a1", agent_type="Explore")

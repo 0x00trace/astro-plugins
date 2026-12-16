@@ -24,9 +24,9 @@ Claude runs the skill only when you type the command. Typing it gives the run th
 | --- | --- |
 | Start | Reads the repository's instructions, checks for a github-tracking board, fetches, and lists open issues, pull requests, worktrees and other Claude sessions. With issue numbers, it takes those issues. Without them, it proposes the issues that no session has claimed, leaving out those the board shows in progress, in review, waiting on you or blocked, and asks which to start with. |
 | Choose | Picks a model and effort for each task. The repository's own rules come first. Where it has none, the skill's table chooses by how hard the task is and what a wrong result costs. A task that fails is retried one level higher. |
-| Hand off | Starts each subagent in its own worktree with a self-contained prompt: reset to the default branch, claim the issue as the repository describes (on a board, the session also moves it), run the repository's checks and tests, open a pull request without merging it, and end with a short report. Two issues run at the same time only when they change different files. |
-| Verify | Starts a new subagent for each pull request. It reads the diff without the author's reasoning, runs the repository's checks and the runs the pull request reports, and reports each claim as confirmed or not. It does not edit or push. |
-| Merge | Waits until GitHub reports the pull request as mergeable, posts a review comment with what was checked, checks in the state file that the pull request is the run's own and was verified at its head, merges, fast-forwards the default branch and removes the worktree. |
+| Hand off | Starts each subagent in its own worktree with a short prompt that gives the facts of its task, followed by the skill's `author.md`, which holds the rules: reset to the default branch, claim the issue as the repository describes (on a board, the session also moves it), run the repository's checks and tests, open a pull request without merging it, and end with a short report. Two issues run at the same time only when they change different files. |
+| Verify | Starts a new subagent for each pull request, whose prompt holds the skill's `verifier.md`. It reads the diff without the author's reasoning, runs the repository's checks and the runs the pull request reports, and reports each claim as confirmed or not. It does not edit or push. |
+| Merge | Runs the skill's `scripts/merge.py`, which waits until GitHub reports the pull request as mergeable, checks in the state file that the pull request is the run's own and verified at its head (`state.py can-merge`), posts a review comment with what was checked, merges with that head, records the merge, fast-forwards the default branch in the main checkout, and removes the worktree and branches. A change on the default branch since the verification that can conflict gets a rebase and a new verification first. |
 | Report | Lists each issue with its pull requests, model and effort, what the verifier checked, the commit the default branch is at, and what remains open. |
 | Resume | With `resume <name>`, continues the run from its state file in a new session. |
 | Background | With `--bg`, hands the run to a background session, which resumes it from its state file and ends by itself. |
@@ -90,7 +90,7 @@ When the [github-tracking](../github-tracking) plugin is installed and the repos
 - It posts a question that needs you on the issue with `board.py ask`, which moves the issue to Waiting on you, as well as asking in the session.
 - It logs decisions and where it stopped with `board.py comment`, moves an issue it stops on back to Todo unless the run goes on with it later, ticks the acceptance criteria the verifier confirmed, and runs `sync` again after each merge.
 
-The session finds `board.py` by loading github-tracking's track skill, whose commands name the script by its path in the installed plugin. Only the session changes the board: authors don't. Without github-tracking, without a board, or in a repository that isn't yours (`board.py show` starts with `Not yours:`), the session claims issues as the repository describes, as it did before board tracking, and doesn't set up a board.
+The session finds `board.py` by loading github-tracking's track skill, whose commands name the script by its path in the installed plugin. It loads the skill only when `gh repo view --json projectsV2` finds a board linked to the repository, or can't tell: without a board the run doesn't use the skill's rules, which would otherwise sit in every later turn of the main thread. github-tracking's hook lets the session read issues with `gh issue view` and `gh issue list` before then. Only the session changes the board: authors don't. Without github-tracking, without a board, or in a repository that isn't yours (`board.py show` starts with `Not yours:`), the session claims issues as the repository describes, as it did before board tracking, and doesn't set up a board.
 
 ## Tokens
 
@@ -98,10 +98,30 @@ The session runs at most 3 subagents and Codex runs at a time, or the number aft
 
 A 15-hour run of an earlier version on 2026-12-02 read 1.47 billion tokens with up to 11 subagents at a time. Most of it came from contexts that grew past 200k tokens and were read again each turn: the main thread took 656 turns, many of them checking on subagents and Codex runs. So the skill also keeps each turn small:
 
-- The main thread waits for each subagent's report instead of checking on it, waits for a pull request to become mergeable in one loop, keeps diffs and logs in files, and keeps the run's state in its state file, which it reads back in a few lines with `state.py show` after a compaction.
+- The main thread takes one turn per subagent report. It handles each report in one script, which ends with `scripts/wait.py`: that returns as soon as one of the run's running subagents ends, so the script's result comes in the same turn as that subagent's report, instead of a turn of its own. That holds only when the reply that sent the script waits for it, so while subagents run, every reply of the main thread sends such a script, also one that answers the user or another session. `wait.py` reads the running subagents from the state file, and sees that one ended from the transcript and `.meta.json` file that Claude Code keeps for it. Claude Code holds a subagent's report for under a second when a script of the session still runs, so `wait.py` ends 0.15 seconds after the subagent's transcript says it ended, and leaves out a subagent that had ended before it began while another still works: that one's report is on the way, and a result for it would wake the session on its own.
+- The main thread waits for a pull request to become mergeable in one loop, keeps diffs and logs in files, and keeps the run's state in its state file, which it reads back in a few lines with `state.py show` after a compaction.
+- The skill's rules for authors and verifiers are in `author.md` and `verifier.md`, which the main thread's script reads into each subagent's prompt without returning them, so a subagent starts work in its first turn, and the steps for `resume`, `--bg` and a board are in `resume.md` and `board.md`, which the main thread reads only when it needs them. So `SKILL.md`, which stays in the main thread's context all run, is about 22k characters, down from 29k.
 - Each author reviews its commits with Claude Code's `/code-review`, at a level chosen by the user's rules or the change's risk, before it opens the pull request, so the review runs in the author's context. Without that skill, it uses the review that the user's or the repository's rules name.
 - Subagents run as `long-run:worker` when the [long-run](../long-run) plugin is installed. It compacts before 100k tokens and keeps long output in files. Otherwise they run as `general-purpose` with the same rules in their prompt.
-- Verifiers run at Opus, high for code and Sonnet, medium for documentation, and at the author's level only for a task that the skill's table puts at Fable.
+- Verifiers run at Opus, high for code and Sonnet, medium for documentation and for a small change with tests that the user's rules count as low risk, and at the author's level only for a task that the skill's table puts at Fable. `verifier.md` has them run their checks in one or two scripts.
+
+### Measured
+
+Measured with long-run's `usage.py` on sandbox copies of one repository with the same three issues, run with `/orchestrate:orchestrate 1 2 3 --max 2` in the foreground, Opus 5.5 at medium effort, Code Mode on and long-run off, and no steering. Each sandbox was a fresh private repository made by the same setup script.
+
+| Run | Main-thread turns | Main-thread tokens | Per merged pull request | Subagent tokens per issue |
+| --- | --- | --- | --- | --- |
+| 0.3.0, before this change | 21 | 1,282,287 | 427,429 | 667k |
+| This change, last run | 8 | 455,714 | 151,905 (64% less) | 567k |
+| This change, in the background with long-run | 39 | 2,010,711 | 670,237 | 900k |
+
+All three pull requests merged in each run, each after a pass from a verifier that didn't write it.
+
+Five earlier runs of the change found what each fix in it is for: 419k, 289k, 574k, 239k and 298k per merged pull request. The extra turns came from a reply to another session's message that didn't wait, an author waiting 30 minutes for a review that had already returned, a pull request pushed without a rebase, merge steps that read `gh` output with its notices mixed in, a wrong session id given to `state.py init`, a script result that came a second after its report, and pull request descriptions with a test count from before a rebase, each of which failed a verification.
+
+The background run used an earlier commit of this change, before the last two fixes. Its session is a lean long-run session, which has no Code Mode, so each tool call is a turn of its own: three turns to start each subagent. One of its pull requests also failed two verifications, for being behind the default branch and for a stale test count.
+
+Subagents still read more than 400k tokens per issue. Per issue in the last run, the author read about 220k, its `/code-review medium` about 210k a round, and the verifier about 137k. Every subagent turn reads 25k to 35k tokens of system prompt, instructions, memory and tool list before any work.
 
 ## Repository rules
 
@@ -123,6 +143,10 @@ claude plugin validate --strict plugins/orchestrate
 ```
 
 The unit tests run `scripts/state.py` in temporary git repositories: the file it writes and that git ignores it, the checks on each step, the pull requests `can-merge` refuses, `resume`, commands run at the same time, and that it keeps sections and columns it doesn't know.
+
+`tests/test_wait.py` runs `scripts/wait.py` on transcripts written as Claude Code writes them: it returns when a running subagent's `.meta.json` says it finished or its transcript ends with its final answer, keeps waiting while the subagent works or after SendMessage wakes it again, ignores subagents that the state file doesn't list as running, and times out. A live check in a Claude Code session on 2026-12-15 started a subagent and ended the script with `wait.py`: its result came 0.2 seconds after the subagent's notification, in the same delivery.
+
+`tests/test_merge.py` runs `scripts/merge.py` in a temporary main checkout with an origin repository and a stand-in for `gh` that prints a notice on its error output: the merge with the head checked, the method from the repository's settings or `--method`, waiting for a mergeable state, stopping at a conflict, a timeout or a `can-merge` no without posting or merging, the fast-forward and when it's skipped, the clean-up, and the branches it keeps.
 
 `tests/test_background.py` runs `scripts/background.py` with a stand-in for long-run's `launch.py`: the options it passes, the run id in the journal, the main checkout as the folder it runs in, that it says so and starts nothing without long-run, and that the plan's goal is one `launch.py` accepts.
 

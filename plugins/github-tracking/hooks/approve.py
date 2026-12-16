@@ -16,7 +16,10 @@ the hook. The user's deny and ask rules still apply. Stdlib only, as it runs on 
 
 Given "start #12", Claude read the issue with gh issue view and loaded the skill after, so the
 skill's rules came after the commands they're for. So the hook denies a gh issue command in the
-main session until the skill is loaded, with a reason that tells Claude to load it first.
+main session until the skill is loaded, with a reason that tells Claude to load it first. A
+session running the orchestrate plugin's skill may read issues with gh issue view and gh issue
+list before then: its authors, which are subagents, start the work, and it loads track when the
+repo has a board.
 """
 
 from __future__ import annotations
@@ -150,6 +153,7 @@ def approves(command: str, prefixes: list[str]) -> bool:
 # command it misses runs as it would without it.
 ISSUE = re.compile(
     r"(?:^|[;&|(`\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+issue(?![^\s;&|)`])"
+    r"(?:\s+([a-z-]+))?"
 )
 HEAD_END = re.compile(r"['\"]|<<")
 HOLD = (
@@ -159,9 +163,14 @@ HOLD = (
 )
 
 
-def holds_back(command: str) -> bool:
+def issue_commands(command: str) -> list[str]:
+    """The gh issue commands in the command's head, such as view, or "" for a bare gh issue."""
     head = HEAD_END.split(command, maxsplit=1)[0].replace("\\\n", " ")
-    return ISSUE.search(head) is not None
+    return [match.group(1) or "" for match in ISSUE.finditer(head)]
+
+
+def holds_back(command: str) -> bool:
+    return bool(issue_commands(command))
 
 
 def loaded(transcript: str, root: str, names: tuple[str, ...] = ("track",)) -> bool:
@@ -169,6 +178,30 @@ def loaded(transcript: str, root: str, names: tuple[str, ...] = ("track",)) -> b
     adds to the conversation when it does, which starts with the skill's folder. Text Claude reads,
     such as an issue body, comes back inside a tool result, never as such a block."""
     marks = [f"Base directory for this skill: {root}/skills/{name}" for name in names]
+    return any(
+        text == mark or text.startswith(mark + "\n")
+        for text in skill_blocks(transcript)
+        for mark in marks
+    )
+
+
+# The block Claude Code adds when the session loads the orchestrate plugin's skill, from wherever
+# that plugin is installed.
+ORCHESTRATE = re.compile(
+    r"Base directory for this skill: [^\n]*/skills/orchestrate(?:\n|$)"
+)
+# The gh issue commands that read, which a session running orchestrate's skill may run first.
+ISSUE_READS = ("view", "list")
+
+
+def orchestrating(transcript: str) -> bool:
+    """Whether the session has loaded orchestrate's skill. Such a session reads the issues it
+    hands to authors, and the authors, which are subagents, start the work."""
+    return any(ORCHESTRATE.match(text) for text in skill_blocks(transcript))
+
+
+def skill_blocks(transcript: str):
+    """The text of each block Claude Code added to the conversation as it loaded a skill."""
     with open(transcript, encoding="utf-8", errors="replace") as lines:
         for line in lines:
             if "Base directory for this skill: " not in line:
@@ -182,11 +215,10 @@ def loaded(transcript: str, root: str, names: tuple[str, ...] = ("track",)) -> b
                 if not isinstance(block, dict) or block.get("type") != "text":
                     continue
                 text = block.get("text")
-                if isinstance(text, str) and any(
-                    text == mark or text.startswith(mark + "\n") for mark in marks
+                if isinstance(text, str) and text.startswith(
+                    "Base directory for this skill: "
                 ):
-                    return True
-    return False
+                    yield text
 
 
 def decide(event: dict) -> tuple[str, str] | None:
@@ -197,11 +229,16 @@ def decide(event: dict) -> tuple[str, str] | None:
     root = os.environ.get("CLAUDE_PLUGIN_ROOT") or str(
         Path(__file__).resolve().parent.parent
     )
-    # A subagent, such as a code reviewer reading a linked issue, isn't starting work.
+    # A subagent, such as a code reviewer reading a linked issue, isn't starting work, and nor is
+    # a session running orchestrate's skill that reads issues.
+    issues = [] if "agent_id" in event else issue_commands(command)
     if (
-        "agent_id" not in event
-        and holds_back(command)
+        issues
         and not loaded(event["transcript_path"], root)
+        and not (
+            all(name in ISSUE_READS for name in issues)
+            and orchestrating(event["transcript_path"])
+        )
     ):
         return "deny", HOLD
     if event.get("permission_mode") == "plan":
