@@ -2612,6 +2612,8 @@ class Show(BoardTest):
                 workflows=[
                     {"name": "Item closed", "enabled": True},
                     {"name": "Pull request merged", "enabled": False},
+                    # Off on a new board, and init doesn't ask for it (review of #341).
+                    {"name": "Auto-archive items", "enabled": False},
                 ],
                 milestones=[{"title": "Slice 4", "open_issues": 3, "closed_issues": 1}],
                 updates=[
@@ -8156,7 +8158,8 @@ class Doctor(BoardTest):
                 (
                     "Merge settings: it allows more than squash merges; turn on auto-merge; require "
                     "CI passed on main with a ruleset named CI must pass that repo admins can "
-                    "bypass. Fix: merging.py squash; merging.py auto-merge"
+                    "bypass. Fix: run board.py merging, which says what to change, and /github-tracking:init "
+                    "offers the changes"
                 ),
             ),
             "auto-merge that waits for nothing": (
@@ -8168,9 +8171,9 @@ class Doctor(BoardTest):
                 ),
                 (
                     "Merge settings: auto-merge is on but main requires no checks, so gh pr merge "
-                    "--auto merges at once; CI has no CI passed gate job for main to require. Fix: "
-                    "add CI's gate job, CI passed, by a pull request, which /github-tracking:init "
-                    "offers, then run merging.py auto-merge"
+                    "--auto merges at once; CI has no CI passed gate job for main to require."
+                    " Fix: run board.py merging, which says what to change, and /github-tracking:init "
+                    "offers the changes"
                 ),
             ),
             "auto-merge on a plan with no branch rules": (
@@ -8183,8 +8186,8 @@ class Doctor(BoardTest):
                 (
                     "Merge settings: auto-merge is on but main can't require checks, as branch "
                     "rules need GitHub Pro, Team or Enterprise, or a public repo, so gh pr merge "
-                    "--auto merges at once. Fix: turn auto-merge off in the repo's settings on "
-                    "GitHub"
+                    "--auto merges at once. Fix: run board.py merging, which says what to change, and /github-tracking:init "
+                    "offers the changes"
                 ),
             ),
             "a check the repo's own rules require that no longer reports": (
@@ -8197,8 +8200,8 @@ class Doctor(BoardTest):
                 ),
                 (
                     "Merge settings: main requires ci/old, which #10, the latest merged pull "
-                    "request, didn't report. Fix: remove ci/old from the repo's own branch "
-                    "protection or ruleset on GitHub"
+                    "request, didn't report. Fix: run board.py merging, which says what to change, and /github-tracking:init "
+                    "offers the changes"
                 ),
             ),
         }

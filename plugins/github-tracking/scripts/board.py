@@ -2310,7 +2310,12 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
 
     lines = [f"{b['title']} (board {b['number']}, linked to {repo}): {b['url']}"]
     # How the board is set up is its owner's choice, so it's out of step only on the user's own.
-    off = [w["name"] for w in page["workflows"]["nodes"] if not w["enabled"]]
+    # Only those init asks for: GitHub makes others, such as Auto-archive items, off.
+    off = [
+        w["name"]
+        for w in page["workflows"]["nodes"]
+        if not w["enabled"] and w["name"] in WORKFLOWS
+    ]
     if off and not theirs:
         lines.append("Workflows off: " + ", ".join(off))
     have = {v["name"] for v in page["views"]["nodes"]}
@@ -3715,10 +3720,9 @@ CHECKS = (
 INIT = "/github-tracking:init"
 # The board's workflows init asks to have on. GitHub makes others, such as Auto-archive items, off.
 WORKFLOWS = ("Item closed", "Pull request merged", "Auto-add sub-issues")
-# What adds CI's gate, without which auto-merge can't wait for CI.
-ADD_GATE = (
-    f"add CI's gate job, {GATE}, by a pull request, which {INIT} offers, then run merging.py "
-    "auto-merge"
+# What fixes merge settings: merging says what to change, each its own way, and init offers it.
+MERGE_FIX = (
+    f"run board.py merging, which says what to change, and {INIT} offers the changes"
 )
 
 
@@ -3748,57 +3752,35 @@ def repo_root() -> Path | None:
     return Path(done.stdout.strip()) if done.returncode == 0 else None
 
 
-def merge_problems(p: dict) -> list[tuple[str, str]]:
+def merge_problems(p: dict) -> list[str]:
     """What's out of step in how the repo merges, as plan_merging reads it, against how
-    /github-tracking:init sets it up, squash merges only and auto-merge that waits for CI's gate:
-    each as (the problem, what fixes it)."""
+    /github-tracking:init sets it up: squash merges only, and auto-merge that waits for CI's gate."""
     out = []
     branch = p["branch"]
     if not squash_only(p["settings"]):
-        out.append(("it allows more than squash merges", "merging.py squash"))
+        out.append("it allows more than squash merges")
     if p["settings"].get("allow_auto_merge") and not p["rules"]:
         out.append(
-            (
-                (
-                    f"auto-merge is on but {branch} can't require checks, as branch rules need "
-                    "GitHub Pro, Team or Enterprise, or a public repo, so gh pr merge --auto "
-                    "merges at once"
-                ),
-                "turn auto-merge off in the repo's settings on GitHub",
-            )
+            f"auto-merge is on but {branch} can't require checks, as branch rules need GitHub "
+            "Pro, Team or Enterprise, or a public repo, so gh pr merge --auto merges at once"
         )
     elif p["settings"].get("allow_auto_merge") and not p["required"]:
         out.append(
-            (
-                (
-                    f"auto-merge is on but {branch} requires no checks, so gh pr merge --auto "
-                    "merges at once"
-                ),
-                "merging.py auto-merge" if gate_ready(p) else ADD_GATE,
-            )
+            f"auto-merge is on but {branch} requires no checks, so gh pr merge --auto merges "
+            "at once"
         )
-    out += [(change, "merging.py auto-merge") for change in auto_merge_changes(p)]
+    out += auto_merge_changes(p)
     if p["rules"] and not gate_ready(p) and not p["required"]:
         out.append(
-            (
-                f"{GATE} can't be required, as {p['gate_why_not']}"
-                if p["gate_why_not"]
-                else f"CI has no {GATE} gate job for {branch} to require",
-                ADD_GATE,
-            )
+            f"{GATE} can't be required, as {p['gate_why_not']}"
+            if p["gate_why_not"]
+            else f"CI has no {GATE} gate job for {branch} to require"
         )
-    for check in p["stale"]:
-        out.append(
-            (
-                (
-                    f"{branch} requires {check}, which #{p['latest']}, the latest merged pull "
-                    "request, didn't report"
-                ),
-                ADD_GATE
-                if p["required"].get(check) == "ours"
-                else f"remove {check} from the repo's own branch protection or ruleset on GitHub",
-            )
-        )
+    out += [
+        f"{branch} requires {check}, which #{p['latest']}, the latest merged pull request, "
+        "didn't report"
+        for check in p["stale"]
+    ]
     return out
 
 
@@ -3936,8 +3918,8 @@ def doctor(repo: str | None, project: int | None, root: Path | None = None) -> s
         wrong = merge_problems(plan_merging(repo))
         say(
             "Merge settings",
-            "; ".join(problem for problem, _ in wrong) if wrong else "ok",
-            "; ".join(dict.fromkeys(fix for _, fix in wrong)) if wrong else None,
+            "; ".join(wrong) if wrong else "ok",
+            MERGE_FIX if wrong else None,
         )
     except Fail as problem:
         say("Merge settings", f"couldn't check: {flat(problem)}")

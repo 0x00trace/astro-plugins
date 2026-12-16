@@ -113,7 +113,7 @@ The board's newest status update is where the user reads what changed, so keep i
 
 - A new issue or PR isn't on the board until something adds it, and the API can't turn on a board's auto-add workflow. `file` files an issue onto the board, `move` and `priority` add an item that isn't on the board yet, `show` lists the repo's open issues that aren't on it, and `sync` puts them on it, with the repo's open PRs that GitHub links to no issue at In Review.
 - A PR whose body says `Closes #N` closes issue N when it merges, and the board shows the PR in the issue's row.
-- The board's Item closed and Pull request merged workflows move an item to Done when it closes or merges. A new board has them on, and `show` lists any that are off. The API can't turn one on: the user switches it on in the board's Workflows settings.
+- The board's Item closed and Pull request merged workflows move an item to Done when it closes or merges. A new board has them on, and `show` lists them, and Auto-add sub-issues, when they're off. The API can't turn one on: the user switches it on in the board's Workflows settings.
 - The board's Pull request linked to issue workflow moves an issue when a PR that closes it opens: to In Progress, unless the user set it to In Review. Set to In Progress, it can undo your move to In Review a moment later. Run `board.py sync` again, and set the workflow to In Review as `/github-tracking:init` says: in a browser when you have one, or else ask the user to.
 - The board's Auto-add sub-issues workflow puts the sub-issues `sub` makes on the board. Only an issue can be a parent or a sub-issue, not a PR.
 - A milestone stays open after its last issue or PR closes. `show` marks it, and once the user agrees, `board.py close-milestone TITLE` closes it.

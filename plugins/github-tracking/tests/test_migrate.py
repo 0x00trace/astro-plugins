@@ -479,6 +479,28 @@ class PagesTest(CorkboardRepo):
         self.assertEqual([c for c in self.gh.calls if c[0] == "create_label"], [])
 
 
+class WorkflowsOffTest(unittest.TestCase):
+    def test_scan_names_only_the_workflows_init_asks_for(self):
+        # GitHub makes some workflows off, such as Auto-archive items, which init doesn't ask
+        # for, so naming them would contradict doctor (review of #341).
+        page = {
+            "createdAt": "2026-10-01T00:00:00Z",
+            "workflows": {
+                "nodes": [
+                    {"name": "Item closed", "enabled": False},
+                    {"name": "Auto-archive items", "enabled": False},
+                ]
+            },
+            "views": {"nodes": []},
+            "fields": {"nodes": []},
+            "statusUpdates": {"nodes": []},
+            "items": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+        }
+        with mock.patch.object(board, "graphql", return_value={"node": page}):
+            state = migrate.GitHub("me/game", None).board_state({"id": "P"})
+        self.assertEqual(state["workflows_off"], ["Item closed"])
+
+
 class GraphQLPagesTest(unittest.TestCase):
     """GitHub's GraphQL connections give at most 100 a page, and the rest from a cursor."""
 

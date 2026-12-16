@@ -257,7 +257,7 @@ class BoardSkillsTest(unittest.TestCase):
                 "close-milestone",
             },
         )
-        self.assertEqual(named["doctor"], {"doctor"})
+        self.assertEqual(named["doctor"], {"doctor", "merging"})
         for command in set().union(*named.values()):
             code, _ = help_text(board.main, [command, "--help"])
             self.assertEqual(code, 0, command)
