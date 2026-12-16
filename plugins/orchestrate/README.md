@@ -20,9 +20,9 @@ Claude runs the skill only when you type the command. Typing it gives the run th
 
 | Step | What Claude does |
 | --- | --- |
-| Start | Reads the repository's instructions, fetches, and lists open issues, pull requests, worktrees and other Claude sessions. With issue numbers, it takes those issues. Without them, it proposes the issues that no session has claimed and asks which to start with. |
+| Start | Reads the repository's instructions, checks for a github-tracking board, fetches, and lists open issues, pull requests, worktrees and other Claude sessions. With issue numbers, it takes those issues. Without them, it proposes the issues that no session has claimed, leaving out those the board shows in progress, in review, waiting on you or blocked, and asks which to start with. |
 | Choose | Picks a model and effort for each task. The repository's own rules come first. Where it has none, the skill's table chooses by how hard the task is and what a wrong result costs. A task that fails is retried one level higher. |
-| Hand off | Starts each subagent in its own worktree with a self-contained prompt: reset to the default branch, claim the issue, run the repository's checks and tests, open a pull request without merging it, and end with a short report. Two issues run at the same time only when they change different files. |
+| Hand off | Starts each subagent in its own worktree with a self-contained prompt: reset to the default branch, claim the issue as the repository describes (on a board, the session also moves it), run the repository's checks and tests, open a pull request without merging it, and end with a short report. Two issues run at the same time only when they change different files. |
 | Verify | Starts a new subagent for each pull request. It reads the diff without the author's reasoning, runs the repository's checks and the runs the pull request reports, and reports each claim as confirmed or not. It does not edit or push. |
 | Merge | Waits until GitHub reports the pull request as mergeable, posts a review comment with what was checked, checks in the state file that the pull request is the run's own and was verified at its head, merges, fast-forwards the default branch and removes the worktree. |
 | Report | Lists each issue with its pull requests, model and effort, what the verifier checked, the commit the default branch is at, and what remains open. |
@@ -41,6 +41,17 @@ A run keeps its state in `.orchestrate/<name>.md` at the top of the main checkou
 The session changes the file only through the script, which checks each step against the file, adds the journal line and prints one short line for the session to read. The file is Markdown, so you can read it. Edit it by hand only to repair it: the script refuses a file it can't read.
 
 `/orchestrate:orchestrate resume <name>` continues a run in a new session, such as after a reboot or once the session that ran it has ended. The new session checks that the old one no longer runs, records the subagents that were running as lost, since they ended with their session, and looks in their worktrees for pull requests they opened. Then it verifies and merges the run's pull requests and starts the queued issues. It merges only pull requests that the file records as opened by the run's own subagents and that one of the run's verifiers passed at their current head commit: `state.py can-merge` refuses any other, even one that closes an issue of the run, and refuses every pull request while the run is stopped.
+
+## Board
+
+When the [github-tracking](../github-tracking) plugin is installed and the repository has a GitHub Projects board linked, the session tracks its issues there with github-tracking's `board.py`, so the board shows what the run is doing:
+
+- It moves an issue to In Progress right before its author starts. That is the claim, in addition to any way of claiming that the repository's instructions name.
+- It runs `board.py sync` once the author's pull request is open, which moves the issue to In Review. An issue whose pull request says `Part of #N` stays at In Progress until the pull request that closes it opens.
+- It posts a question that needs you on the issue with `board.py ask`, which moves the issue to Waiting on you, as well as asking in the session.
+- It logs decisions and where it stopped with `board.py comment`, moves an issue it stops on back to Todo unless the run goes on with it later, ticks the acceptance criteria the verifier confirmed, and runs `sync` again after each merge.
+
+The session finds `board.py` by loading github-tracking's track skill, whose commands name the script by its path in the installed plugin. Only the session changes the board: authors don't. Without github-tracking, without a board, or in a repository that isn't yours (`board.py show` starts with `Not yours:`), the session claims issues as the repository describes, as 0.3.0 did, and doesn't set up a board.
 
 ## Tokens
 
@@ -62,6 +73,7 @@ The repository's instructions (`AGENTS.md`, `CLAUDE.md` and the documents they l
 - `git` and `gh`, logged in to an account that can push to the repository and merge its pull requests.
 - Python 3.11 or later, for the state script.
 - The Codex CLI, only for tasks handed to Codex.
+- The github-tracking plugin, only for tracking issues on a board. `gh` then needs the `project` scope.
 
 ## Tests
 
@@ -77,3 +89,5 @@ Resume was checked on 2026-12-15 in a live `claude -p` session on a private sand
 The skill was checked in a live session: `/orchestrate:orchestrate` appears in the command menu with its description, and running it loads the skill from the plugin and starts its first step.
 
 The limit was checked on 2026-12-03 in a live session on a sandbox repository with a local stand-in for `gh`: `/orchestrate:orchestrate 1 2 3 --max 2`. It started the authors of issues 1 and 2, then the verifiers of both pull requests before the author of issue 3, never ran more than 2 subagents at a time, and merged all three. Its subagents ran as `long-run:worker`, and its main thread took 19 turns and peaked at 73k tokens of context. A second run, `/orchestrate:orchestrate 1 3 --max 1`, ran one subagent at a time, and each author reviewed its commits with the `codex-review` skill before opening its pull request (with a stand-in for the Codex CLI). Both runs predate 0.3.0, which has authors review with `/code-review` instead. That step was checked on 2026-12-05 outside a full run: a `general-purpose` subagent with `isolation: "worktree"` committed a change and called `/code-review low`, which ran in the background in that worktree, reviewed the commit, and sent its findings back as a task notification about 7 seconds later.
+
+Board tracking was checked on 2026-12-16 in a live session with this plugin loaded from a worktree, on a private sandbox repository with a github-tracking board and two issues: one to add a script, and one whose body asked the owner to choose a license. A loop ran `board.py show` every 20 seconds during `/orchestrate:orchestrate 1 2 --max 2`. The session loaded the track skill, found `board.py` by its path there, and saw the board. It asked on issue 2 with `board.py ask`, which posted the question and put the issue at Waiting on you, and moved issue 1 to In Progress before its author started. `show` printed issue 1 at In Progress while its author worked and at In Review once `sync` ran after its pull request opened, then Done after the merge. Once the question was answered in the session, it ran `board.py answered 2` and `board.py comment 2` with the decision, and issue 2 went through In Progress and In Review to Done the same way. On the same repository before its board was linked, `board.py show` failed with `no board is linked`, which is the case where the skill claims issues as 0.3.0 did.
