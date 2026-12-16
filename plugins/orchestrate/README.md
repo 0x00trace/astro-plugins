@@ -36,7 +36,7 @@ A run can stop on its own at a limit:
 | Option | What it counts |
 | --- | --- |
 | `--max-hours H` | Hours that sessions ran the run, from start or `resume` to the end of each session. |
-| `--max-tokens N` | Tokens of every session that ran the run, its subagents included. Takes `500k` or `2m`. Needs the [long-run](../long-run) plugin. |
+| `--max-tokens N` | Tokens of every session that ran the run, its subagents included. Each turn counts its whole context again, cache reads included, so a small run that merged one pull request counted about 1.4m: set it in the tens of millions, such as `50m`. Needs the [long-run](../long-run) plugin. |
 | `--max-prs N` | Pull requests the run merged. |
 
 The state file keeps the limits, so they still hold after `resume`. `state.py set <name> max-prs=2` changes one and `max-prs=none` drops it. Right before it starts each subagent, the run runs `state.py check <name> --role <role>`. It starts no new author once the merged pull requests plus those still open would make `--max-prs`. Once a limit is reached, it starts nothing new and merges nothing more, lets the running subagents finish, records the limit as the journal's last line, stops, and lists what is left.

@@ -32,13 +32,13 @@ A subagent's turns cost the same way. Use `subagent_type: "long-run:worker"` whe
 The user can cap a run with `--max-hours H`, `--max-tokens N` and `--max-prs N` in $ARGUMENTS. Pass them to `state.py init`. The state file keeps them, so they still hold after `resume`. Change one later with `state.py set NAME max-prs=2`, or drop it with `max-prs=none`.
 
 - `--max-hours` counts the hours that sessions ran the run: from `init` or `resume` to `stop`, or to the last journal line of a session that ended without `stop`.
-- `--max-tokens` counts the tokens of every session that ran the run, its subagents included, from long-run's `usage.py --totals`. It takes `500k` and `2m`. A session counts whole, including its work before the run started.
+- `--max-tokens` counts the tokens of every session that ran the run, its subagents included, from long-run's `usage.py --totals`. Every turn counts its whole context again, cache reads included, so the count climbs fast: a small run that merged one pull request counted about 1.4m. Set it in the tens of millions, such as `50m` or `200m`; it also takes `k` and `b`. A session counts whole, including its work before the run started.
 - `--max-prs` counts the run's merged pull requests.
 
 Right before each subagent starts, author, fix or verifier, run `state.py check NAME --role ROLE`:
 
 - Exit 0: start it.
-- Exit 3, for an author only: the merged pull requests plus those open or being written already make max-prs. Start no author now. Go on with verifiers and fixes, and check again when a pull request closes without a merge.
+- Exit 3, for an author only: the merged pull requests plus those open or being written already make max-prs. Start no author now. Go on with verifiers and fixes, and check again when a pull request closes without a merge or an author ends without opening one.
 - Exit 1: a limit is reached. Start nothing new, and merge nothing more (`can-merge` refuses once max-prs is reached). Let each running subagent finish and record its report, or, when the user wants to stop at once, tell it with SendMessage to push its work and report. Then run `state.py stop NAME '<the line check printed>'`, so that the journal's last line names the limit, and tell the user what is left: the open pull requests, and the issues still queued.
 
 Without the long-run plugin, `usage.py` isn't there and the token limit can't be checked. `init` says so, and `check` adds a `can't check the token limit` line and goes on. Tell the user at the start that the run won't stop for tokens, and that the other limits still hold.
