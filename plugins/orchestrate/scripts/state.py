@@ -665,7 +665,7 @@ def cmd_start(state, args):
 
 
 def settle(state, agent_row):
-    """After an author stops: its issue goes back to the queue, or to review if it has a PR."""
+    """After an author stops: its issue is set from its PRs (see state_from_prs)."""
     if agent_row.get("Role") != "author":
         return ""
     issue = state.find(ISSUES, "Issue", agent_row.get("For"))
