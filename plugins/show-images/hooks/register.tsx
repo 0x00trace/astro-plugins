@@ -93,13 +93,13 @@ function fit(p: Picture, maxColumns: number, maxRows: number) {
   return { columns: Math.min(columns, 255), rows: Math.max(1, Math.min(rows, 255)) }
 }
 
-/** The newest pictures that fit in one state value, oldest first; a picture too large alone is left out. */
+/** The newest pictures that fit in one state value, oldest first; a picture too large to draw is left out. */
 function trim(list: Shelf): Shelf {
   const kept: Picture[] = []
   let total = 2
   for (const p of list.slice(-KEEP).reverse()) {
+    if (byteSize(p.png) > TREE_BYTES) continue
     const size = JSON.stringify(p).length + 1
-    if (size + 2 > STATE_CHARS) continue
     if (total + size > STATE_CHARS) break
     total += size
     kept.push(p)

@@ -235,12 +235,25 @@ test('large pictures push the oldest out instead of going past the state limit',
   await last.unmount()
 })
 
-test('a picture too large for the state is skipped quietly', async ($, on) => {
+test('a picture too large for the state is skipped quietly, with no error', async ($, on) => {
   const seen = engine(on, { result: { type: 'image', file: { base64: PNG.slice(0, 44) + 'A'.repeat(4_500_000), type: 'image/png' } } })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'Read', file_path: '/work/huge.png', tool_use_id: 'toolu_huge' })
 
   expect(seen.logs).toEqual([])
+})
+
+test('a picture too large to draw does not push the others out', async ($, on) => {
+  const huge = PNG.slice(0, 44) + 'A'.repeat(3_200_000)
+  const seen = engine(on, { result: (e: { file_path: string }) => ({ type: 'image', file: { base64: e.file_path.includes('huge') ? huge : PNG.slice(0, 44) + 'A'.repeat(1_000_000), type: 'image/png' } }) })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: 'Read', file_path: '/work/small.png', tool_use_id: 'toolu_small' })
+  await $.tool.call({ tool: 'Read', file_path: '/work/huge.png', tool_use_id: 'toolu_huge' })
+
+  expect(seen.logs).toEqual([])
+  const ui = await $.ui.mount(row('toolu_small'))
+  expect(await ui.find({ type: 'Image' })).toBeDefined()
+  await ui.unmount()
 })
 
 test('a row with no image is left as the engine draws it', async ($, on) => {
