@@ -18,6 +18,8 @@ const running: string[] = []
 // The newest REPL or Poll call: a script that runs on after its call returned loads its images under it.
 // Claude Code doesn't say which call started a script, so this is the best guess.
 let lastTop: string | undefined
+// Numbers each picture of the session, so no two share a key in a drawing.
+let nextSeq = 0
 
 type Found = { base64: string; mime: string }
 
@@ -66,20 +68,33 @@ const byteSize = (base64: string) => Math.floor((base64.length * 3) / 4)
 
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 
-// Turns any image ffmpeg reads into a PNG, base64 in and out, with no file on disk.
-// base64 -d and a plain base64 are the flags both GNU and macOS have.
-const CONVERT = "base64 -d | ffmpeg -loglevel error -i pipe:0 -frames:v 1 -f image2pipe -vcodec png pipe:1 | base64 | tr -d '\\n'"
+// The widest a big PNG is kept. A 1280×720 screenshot shrunk to it is about a quarter of its bytes,
+// so a row's 2 MiB draws seven or eight of them.
+const MAX_WIDTH = 640
+// A PNG is shrunk only past this many bytes, so a row draws four as they are; smaller ones stay sharp.
+const SHRINK_OVER = TREE_BYTES / 4
+// How long ffmpeg may take before the engine stops it: the image is then kept as it is, or skipped when it isn't a PNG.
+const CONVERT_MS = 10_000
 
-/** The image as PNG bytes with its size; undefined when it can't be read or converted. */
+// Turns any image ffmpeg reads into a PNG no wider than MAX_WIDTH, base64 in and out, with no file on disk.
+// base64 -d and a plain base64 are the flags both GNU and macOS have.
+const CONVERT = `base64 -d | ffmpeg -loglevel error -i pipe:0 -vf 'scale=min(${MAX_WIDTH}\\,iw):-1' -frames:v 1 -f image2pipe -vcodec png pipe:1 | base64 | tr -d '\\n'`
+
+/**
+ * The image as PNG bytes, with its size as loaded; undefined when it can't be read or converted.
+ * A big wide PNG is shrunk to MAX_WIDTH, and kept as it is when ffmpeg can't do that.
+ */
 async function toPng($: EngineInterface, found: Found): Promise<Pick<Picture, 'png' | 'width' | 'height'> | undefined> {
-  let png = found.base64
-  if (found.mime !== 'image/png') {
-    const ran = await $.process.run(['sh', '-c', CONVERT], { stdin: found.base64 }).catch(() => undefined)
-    if (ran === undefined || ran.exitCode !== 0 || ran.isStdoutTruncated) return undefined
-    png = ran.stdout.trim()
+  // A file named .png can hold a JPEG, so the bytes decide.
+  const original = pngSize(found.base64)
+  if (original !== undefined && (original.width <= MAX_WIDTH || byteSize(found.base64) <= SHRINK_OVER)) {
+    return { png: found.base64, ...original }
   }
-  const size = pngSize(png)
-  return size === undefined ? undefined : { png, ...size }
+  const ran = await $.process.run(['sh', '-c', CONVERT], { stdin: found.base64, timeoutMs: CONVERT_MS }).catch(() => undefined)
+  const png = ran !== undefined && ran.exitCode === 0 && !ran.isStdoutTruncated ? ran.stdout.trim() : undefined
+  const size = png === undefined ? undefined : pngSize(png)
+  if (png === undefined || size === undefined) return original === undefined ? undefined : { png: found.base64, ...original }
+  return { png, ...(original ?? size) }
 }
 
 /** Fits a picture into the width given, cells being about twice as tall as wide. */
@@ -179,9 +194,8 @@ export const register: Register = on => {
       const label = isRead ? baseName(typeof path === 'string' ? path : '') || 'image' : e.tool.replace(/^mcp__/, '')
       const anchor = running.at(-1) ?? lastTop ?? e.tool_use_id
       const pictures: Picture[] = []
-      for (const one of found) {
-        const png = await toPng($, one)
-        if (png) pictures.push({ ...png, label, call: e.tool_use_id, anchor, seq: Date.now() + pictures.length })
+      for (const png of await Promise.all(found.map(one => toPng($, one)))) {
+        if (png) pictures.push({ ...png, label, call: e.tool_use_id, anchor, seq: nextSeq++ })
       }
       if (pictures.length > 0) await update($, shelf, list => trim([...list, ...pictures]))
     } catch (err) {
