@@ -39,7 +39,7 @@ Path(__file__).with_name("called.json").write_text(
 )
 print("Run: long-run-orchestrate-run, with claude --bg.")
 if "--dry-run" not in sys.argv:
-    print("Session backgrounded · abc12345", flush=True)
+    print("Session backgrounded · abc12345")
 time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
 sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 """
@@ -197,6 +197,15 @@ class Background(unittest.TestCase):
             code, out, err = self.run_script("run")
             took = time.monotonic() - start
         self.assertLess(took, 5, f"waited {took:.1f} s for launch.py")
+        self.assertEqual(code, 3, err)
+        self.assertIn("claude agents", out)
+        self.assertTrue(self.journal()[-1].endswith("id abc12345"))
+
+    def test_says_a_session_started_when_launch_py_fails_after_it(self):
+        # launch.py can fail after claude --bg has started the session, such as when
+        # claude logs breaks. The id it printed means a session runs, so it isn't exit 1.
+        with mock.patch.dict("os.environ", {"FAKE_EXIT": "1"}):
+            code, out, err = self.run_script("run")
         self.assertEqual(code, 3, err)
         self.assertIn("claude agents", out)
         self.assertTrue(self.journal()[-1].endswith("id abc12345"))

@@ -11,8 +11,8 @@ session's id, the script adds it to the run's journal.
 Exit codes: launch.py's own, so 0 when the run started and its /goal took the condition, 3
 when it started without that check, and 1 or 2 when it didn't start. This script returns 2
 itself when the run doesn't exist, long-run isn't on or the plan's path is a symlink, and 3
-when launch.py doesn't finish in LAUNCH_TIMEOUT seconds. A dry run writes its plan in a
-temporary folder.
+when launch.py doesn't finish in LAUNCH_TIMEOUT seconds or fails after its output named the
+new session. A dry run writes its plan in a temporary folder.
 """
 
 from __future__ import annotations
@@ -40,10 +40,16 @@ NO_LONG_RUN = (
     "with /plugin, or run in this session instead: /orchestrate:orchestrate resume {name}"
 )
 # launch.py starts the session, then reads its log for up to about a minute.
-LAUNCH_TIMEOUT = 150
+# launch.py runs claude plugin list and claude --bg, then up to 20 rounds of claude logs and a
+# 2-second pause while it waits for the goal to take.
+LAUNCH_TIMEOUT = 300
 TIMED_OUT = (
     "launch.py didn't finish in {seconds} seconds. The session may have started anyway: "
     "check with claude agents."
+)
+FAILED_AFTER_START = (
+    "launch.py failed after the session started, so it runs anyway: check it with "
+    "claude agents."
 )
 
 
@@ -134,8 +140,8 @@ in {run_file}, which state.py keeps. This plan says how to run it here.
 ## Steps
 
 1. Before the first step and after each compaction, read the orchestrate skill at {SKILL}
-   with the Read tool, and follow it. It isn't loaded as a skill here, so where it says
-   ${{CLAUDE_PLUGIN_ROOT}}, use {ROOT}; where it says ${{CLAUDE_SESSION_ID}}, use
+   with the Read tool, and follow it. It is for users only, so the Skill tool can't load it,
+   and where it says ${{CLAUDE_PLUGIN_ROOT}}, use {ROOT}; where it says ${{CLAUDE_SESSION_ID}}, use
    "$CLAUDE_CODE_SESSION_ID"; and where it says tools.Agent, call the Agent tool.
 2. Pick the run up as the skill's Resume section says, but skip its step 2: the session that
    started this one handed the run over. Its step 3 here is
@@ -146,8 +152,11 @@ in {run_file}, which state.py keeps. This plan says how to run it here.
 4. When an issue needs the user, record the question with
    `{script} issue {name} N needs-user '<question>'` and go on with the others. Don't
    wait for an answer, and don't ask with a tool call that waits.
-5. If ListAgents or SendMessage is missing, use `claude agents` to see which sessions
-   run, and start a new subagent with what it needs in place of a message to one that ended.
+5. This session may have no SendMessage or ListAgents tool. Without them, use
+   `claude agents` to see which sessions run. Where the skill says to send a running
+   subagent news or findings, wait for it to report, and give them in the prompt of the next
+   subagent you start for that issue. Tell each author in its prompt to fetch and rebase onto
+   the default branch before it pushes.
 6. When every issue the run took is merged or needs the user, a limit is reached, or only the
    user can unblock the rest, run `{script} stop {name} '<reason>'`, then
    `{script} show {name} --journal 1`, and end your turn. Write nothing to the state
@@ -246,8 +255,10 @@ def main(argv=None):
         except OSError as e:
             print(f"background.py: {e}", file=sys.stderr)
             return 2
+        # -u: launch.py prints with print(), which a pipe buffers, and a timeout kills it.
         command = [
             sys.executable,
+            "-u",
             str(launch),
             str(plan),
             "--runtime",
@@ -278,6 +289,9 @@ def main(argv=None):
             print(f"background.py: the run started, but {error}", file=sys.stderr)
     if code is None:
         print(TIMED_OUT.format(seconds=LAUNCH_TIMEOUT))
+        return 3
+    if found and not args.dry_run and code not in (0, 3):
+        print(FAILED_AFTER_START)
         return 3
     return code
 
