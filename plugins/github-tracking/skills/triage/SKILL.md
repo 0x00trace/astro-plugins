@@ -58,11 +58,11 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 12 13
 `board.py` closes no issue. Close each duplicate or stale issue the user said yes to with `gh issue close`, which asks first, as the skill doesn't pre-approve it:
 
 ```
-gh issue close 14 --duplicate-of 12
+gh issue close 14 --reason 'not planned' --comment 'Duplicate of #12'
 gh issue close 15 --reason 'not planned'
 ```
 
-`--duplicate-of` closes a duplicate as a duplicate of the issue kept, and `--reason 'not planned'` closes a stale one. Then tell the user what changed, each issue by its number and title.
+Close a duplicate as not planned too, with a comment that names the issue kept, as the board's views leave out only issues closed as not planned. Then tell the user what changed, each issue by its number and title.
 
 ## A repo that isn't the user's
 

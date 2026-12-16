@@ -715,9 +715,16 @@ class TriageTest(unittest.TestCase):
             self.body,
         )
         self.assertNotIn("gh issue close", self.front["allowed-tools"])
-        # A duplicate closes as one, not as not planned (review of #283).
-        self.assertIn("gh issue close 14 --duplicate-of 12", self.body)
-        self.assertNotIn("Duplicate of #12", self.body)
+        # A duplicate closes as not planned, as the board's views leave out only those, so one
+        # closed as a duplicate would sit in Done for two weeks (the user's call on #283).
+        self.assertIn(
+            "gh issue close 14 --reason 'not planned' --comment 'Duplicate of #12'",
+            self.body,
+        )
+        self.assertIn(
+            "the board's views leave out only issues closed as not planned", self.body
+        )
+        self.assertNotIn("--duplicate-of", self.body)
         self.assertFalse(
             approve.approves(
                 "gh issue close 14 --reason 'not planned'", list(approve.READS)
