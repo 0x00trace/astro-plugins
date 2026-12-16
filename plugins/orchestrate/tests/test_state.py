@@ -674,6 +674,127 @@ class GuardsTest(Repo):
         )
 
 
+class LimitsTest(Repo):
+    def limited(self, *limits):
+        self.ok("init", "run", "1", "2", "--repo", "o/r", "--branch", "main", "--max", "2",
+                "--session", "s1", *limits)  # fmt: skip
+
+    def check(self, role="author", *extra, at=None):
+        with mock.patch.object(state, "now", return_value=at or "2026-12-15T10:00Z"):
+            code, out, err = self.run_script("check", "run", "--role", role, *extra)
+        self.assertIn(code, (0, 1, 3), err)
+        return code, out
+
+    def usage(self, body):
+        script = Path(self.tmp.name) / "usage.py"
+        script.write_text(body, encoding="utf-8")
+        return ["--usage", str(script)]
+
+    def test_init_stores_the_limits(self):
+        self.limited("--max-hours", "8", "--max-tokens", "2m", "--max-prs", "1")
+        run = self.read().run
+        self.assertEqual(
+            [run["max-hours"], run["max-tokens"], run["max-prs"]], ["8", "2000000", "1"]
+        )
+        self.assertIn(
+            "max-hours 8, max-tokens 2000000, max-prs 1", self.read().journal[0]
+        )
+
+    def test_set_changes_clears_and_checks_a_limit(self):
+        self.limited("--max-prs", "1")
+        self.ok("set", "run", "max-prs=2")
+        self.assertEqual(self.read().run["max-prs"], "2")
+        self.ok("set", "run", "max-prs=none")
+        self.assertEqual(self.read().run["max-prs"], "")
+        self.assertIn("whole number", self.refused("set", "run", "max-prs=0"))
+        self.refused("set", "run", "max-tokens=lots")
+        self.refused("set", "run", "max-hours=-1")
+        self.assertEqual(self.check(), (0, "yes: no limits set\n"))
+
+    def test_max_prs_holds_back_authors_then_stops_the_run(self):
+        self.with_pr()
+        self.ok("set", "run", "max-prs=1")
+        code, out = self.check()
+        self.assertEqual(code, 3)
+        self.assertTrue(out.startswith("not now: 0 merged and 1 open or being written"))
+        self.assertEqual(self.check("fix"), (0, "yes: 0 of 1 pull requests merged\n"))
+        self.passed()
+        self.ok("merged", "run", "10", "--commit", OTHER)
+        reached = "limit reached: 1 merged pull request, max-prs 1\n"
+        self.assertEqual(self.check("fix"), (1, reached))
+        self.ok("start", "run", "a2", "--role", "author", "--issue", "2", "--model", "opus",
+                "--effort", "xhigh", "--worktree", "/w/a2")  # fmt: skip
+        self.ok(
+            "pr", "run", "11", "--issue", "2", "--agent", "a2", "--branch", "feat/2-x"
+        )
+        code, out, _ = self.run_script("can-merge", "run", "11", "--head", HEAD)
+        self.assertEqual((code, out), (1, "no: " + reached))
+
+    def test_max_hours(self):
+        self.limited("--max-hours", "2")
+        self.assertEqual(self.check(), (0, "yes: 0.0 of 2 hours\n"))
+        self.assertEqual(
+            self.check(at="2026-12-15T12:30Z"),
+            (1, "limit reached: 2.5 hours, max-hours 2\n"),
+        )
+
+    def test_max_tokens_counts_every_session(self):
+        fake = self.usage("import sys\nprint('input 600')\nprint('output 500')\n")
+        self.limited("--max-tokens", "2k", *fake)
+        self.assertEqual(self.check("author", *fake), (0, "yes: 1100 of 2000 tokens\n"))
+        self.ok("stop", "run", "the", "session", "ended")
+        self.ok("resume", "run", "--session", "s2")
+        self.assertEqual(self.read().run["sessions"], "s1")
+        self.assertEqual(
+            self.check("author", *fake),
+            (1, "limit reached: 2200 tokens, max-tokens 2000\n"),
+        )
+
+    def test_tokens_that_cant_be_counted_dont_stop_the_run(self):
+        missing = ["--usage", str(Path(self.tmp.name) / "none.py")]
+        out = self.ok(
+            "init", "run", "1", "--max-tokens", "1k", "--session", "s1", *missing
+        )
+        self.assertIn(
+            "The token limit can't be checked: long-run's usage.py isn't installed.",
+            out,
+        )
+        self.assertEqual(
+            self.check("author", *missing),
+            (0, ("yes: no limits set\ncan't check the token limit: "
+                 "long-run's usage.py isn't installed\n")),
+        )  # fmt: skip
+        failing = self.usage("import sys\nsys.exit('No transcript found for s1.')\n")
+        self.assertEqual(
+            self.check("author", *failing)[1].splitlines()[1],
+            "can't check the token limit: usage.py failed for session s1: "
+            "No transcript found for s1.",
+        )
+
+    def test_limits_and_hours_hold_after_resume(self):
+        self.limited("--max-hours", "8", "--max-prs", "1")
+        with mock.patch.object(state, "now", return_value="2026-12-15T12:00Z"):
+            self.ok("stop", "run", "the", "session", "ended")
+        self.assertEqual(self.read().run["hours-used"], "2.00")
+        with mock.patch.object(state, "now", return_value="2026-12-15T15:00Z"):
+            self.ok("resume", "run", "--session", "s2")
+        run = self.read().run
+        self.assertEqual([run["max-hours"], run["max-prs"], run["active-since"]],
+                         ["8", "1", "2026-12-15T15:00Z"])  # fmt: skip
+        self.assertEqual(
+            self.check("fix", at="2026-12-15T16:00Z"),
+            (0, "yes: 3.0 of 8 hours, 0 of 1 pull requests merged\n"),
+        )
+
+    def test_a_session_that_ended_without_stop_counts_to_its_last_line(self):
+        self.limited("--max-hours", "8")
+        with mock.patch.object(state, "now", return_value="2026-12-15T11:00Z"):
+            self.ok("log", "run", "still", "going")
+        with mock.patch.object(state, "now", return_value="2026-12-15T15:00Z"):
+            self.ok("resume", "run", "--session", "s2")
+        self.assertEqual(self.read().run["hours-used"], "1.00")
+
+
 class CommandLineTest(Repo):
     def test_runs_as_a_script(self):
         run = subprocess.run(
