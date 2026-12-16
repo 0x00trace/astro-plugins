@@ -944,7 +944,7 @@ def cmd_stop(state, args):
 def cmd_resume(state, args):
     if args.session:
         checked(WORD, args.session, "--session")
-    resume_limits(state, args.session)
+    resume_limits(state)
     lost = state.running()
     lines = []
     for row in lost:
@@ -969,8 +969,8 @@ def cmd_resume(state, args):
 # Run limits. The Run section keeps them as max-hours, max-tokens and max-prs, empty for none,
 # with what the checks need: hours-used (the hours of earlier sessions), active-since (when the
 # session that runs it took over, empty once it stops) and sessions (the earlier sessions' ids).
-# A file from before run limits has none of these keys. It counts from started, with no earlier hours or sessions, until a
-# resume starts its hours at 0.
+# A file from before run limits has none of these keys. It counts from started, with no
+# earlier hours or sessions, until a resume starts its hours at 0.
 TIME = "%Y-%m-%dT%H:%MZ"
 TOKEN_SUFFIX = {"": 1, "k": 10**3, "m": 10**6, "b": 10**9}
 
@@ -1042,19 +1042,16 @@ def remember_session(state):
         )
 
 
-def resume_limits(state, session=None):
+def resume_limits(state):
     """Restarts the clock. A session that ended without stop counts until its last journal
-    line. The same session, or one not named, may still be running, so it counts until now.
-    A file from before run limits has no active-since, so its hours start here."""
+    line, even when claude --resume brings the same session back: the time it was closed
+    doesn't count. A file from before run limits has no active-since, so its hours start here."""
     run = state.run
     if "active-since" not in run:
         run["hours-used"] = run.get("hours-used") or "0.00"
     elif run["active-since"]:
-        live = not session or session == run.get("session")
         last = state.journal[-1].split()[0] if state.journal else None
-        stop_clock(
-            state, None if live else last if parse_time(last) else run["active-since"]
-        )
+        stop_clock(state, last if parse_time(last) else run["active-since"])
     run["active-since"] = now()
 
 

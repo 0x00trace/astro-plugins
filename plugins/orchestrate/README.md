@@ -35,7 +35,7 @@ A run can stop on its own at a limit:
 
 | Option | What it counts |
 | --- | --- |
-| `--max-hours H` | Hours that sessions ran the run, from start or `resume` to the end of each session. |
+| `--max-hours H` | Hours that sessions ran the run, from start or `resume` to `stop`, or to the last journal line of a session that ended without `stop`. |
 | `--max-tokens N` | Tokens of every session that ran the run, its subagents included. Each turn counts its whole context again, cache reads included, so a small run that merged one pull request counted about 1.4m: set it in the tens of millions, such as `50m`. Needs the [long-run](../long-run) plugin. |
 | `--max-prs N` | Pull requests the run merged. |
 

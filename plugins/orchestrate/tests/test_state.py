@@ -794,13 +794,15 @@ class LimitsTest(Repo):
             self.ok("resume", "run", "--session", "s2")
         self.assertEqual(self.read().run["hours-used"], "1.00")
 
-    def test_resume_in_the_same_session_keeps_the_clock_running(self):
+    def test_a_resume_in_the_same_session_skips_the_time_it_was_closed(self):
+        # claude --resume brings back the same session id after a night away.
         self.limited("--max-hours", "8")
         with mock.patch.object(state, "now", return_value="2026-12-15T11:00Z"):
             self.ok("log", "run", "an", "author", "is", "working")
-        with mock.patch.object(state, "now", return_value="2026-12-15T13:00Z"):
-            self.ok("resume", "run", "--session", "s1")
-        self.assertEqual(self.read().run["hours-used"], "3.00")
+        for session in (["--session", "s1"], []):
+            with mock.patch.object(state, "now", return_value="2026-12-16T09:00Z"):
+                self.ok("resume", "run", *session)
+            self.assertEqual(self.read().run["hours-used"], "1.00")
 
     def test_a_run_from_before_limits_starts_its_hours_at_resume(self):
         with mock.patch.object(state, "now", return_value="2026-12-08T10:00Z"):
