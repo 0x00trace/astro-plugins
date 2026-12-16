@@ -794,6 +794,31 @@ class LimitsTest(Repo):
             self.ok("resume", "run", "--session", "s2")
         self.assertEqual(self.read().run["hours-used"], "1.00")
 
+    def test_resume_in_the_same_session_keeps_the_clock_running(self):
+        self.limited("--max-hours", "8")
+        with mock.patch.object(state, "now", return_value="2026-12-15T11:00Z"):
+            self.ok("log", "run", "an", "author", "is", "working")
+        with mock.patch.object(state, "now", return_value="2026-12-15T13:00Z"):
+            self.ok("resume", "run", "--session", "s1")
+        self.assertEqual(self.read().run["hours-used"], "3.00")
+
+    def test_a_run_from_before_limits_starts_its_hours_at_resume(self):
+        with mock.patch.object(state, "now", return_value="2026-12-08T10:00Z"):
+            self.ok("init", "run", "1", "--session", "s1")
+        path = self.repo / ".orchestrate" / "run.md"
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        old = ("- active-since:", "- hours-used:", "- sessions:")
+        path.write_text(
+            "".join(x for x in lines if not x.startswith(old)), encoding="utf-8"
+        )
+        with mock.patch.object(state, "now", return_value="2026-12-15T11:00Z"):
+            self.ok("log", "run", "still", "going")
+            self.ok("resume", "run", "--session", "s2")
+        self.ok("set", "run", "max-hours=8")
+        self.assertEqual(
+            self.check("author", at="2026-12-15T12:00Z"), (0, "yes: 1.0 of 8 hours\n")
+        )
+
 
 class CommandLineTest(Repo):
     def test_runs_as_a_script(self):

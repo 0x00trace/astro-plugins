@@ -20,7 +20,8 @@ without an older one dropping them. A file with a newer format number is refused
 
 Each command prints one short line, or a few for show and resume, since the orchestrator's main
 thread reads it at every step. Each command that changes the file adds one journal line.
-can-merge exits 1 when the answer is no; any other problem exits 2.
+can-merge exits 1 when the answer is no. check exits 1 when a limit is reached and 3 when only
+a new author must wait. Any other problem exits 2.
 
 Runs on Python 3.11 with only the standard library.
 """
@@ -509,6 +510,8 @@ def new_state(args):
         "started": now(),
         "format": FORMAT,
     }
+    state.run["active-since"] = state.run["started"]
+    state.run["hours-used"] = "0.00"
     limits = init_limits(args)
     state.run.update(limits)
     issues = unique(args.issues)
@@ -941,7 +944,7 @@ def cmd_stop(state, args):
 def cmd_resume(state, args):
     if args.session:
         checked(WORD, args.session, "--session")
-    resume_limits(state)
+    resume_limits(state, args.session)
     lost = state.running()
     lines = []
     for row in lost:
@@ -966,7 +969,8 @@ def cmd_resume(state, args):
 # Run limits. The Run section keeps them as max-hours, max-tokens and max-prs, empty for none,
 # with what the checks need: hours-used (the hours of earlier sessions), active-since (when the
 # session that runs it took over, empty once it stops) and sessions (the earlier sessions' ids).
-# A file without these keys counts from started, with no earlier hours or sessions.
+# A file from before run limits has none of these keys. It counts from started, with no earlier hours or sessions, until a
+# resume starts its hours at 0.
 TIME = "%Y-%m-%dT%H:%MZ"
 TOKEN_SUFFIX = {"": 1, "k": 10**3, "m": 10**6, "b": 10**9}
 
@@ -981,7 +985,7 @@ def limit_value(key, value):
         if match and int(match[1]) > 0:
             return str(int(match[1]) * TOKEN_SUFFIX[match[2].lower()])
         raise Fail(
-            "max-tokens must be a whole number above 0, such as 500000 or 500k, or none"
+            "max-tokens must be a whole number above 0, such as 50000000 or 50m, or none"
         )
     if key == "max-hours":
         if re.fullmatch(r"\d+(\.\d+)?", value) and float(value) > 0:
@@ -1038,12 +1042,20 @@ def remember_session(state):
         )
 
 
-def resume_limits(state):
-    """A session that ended without stop counts until its last journal line."""
-    if state.run.get("active-since", "x"):
+def resume_limits(state, session=None):
+    """Restarts the clock. A session that ended without stop counts until its last journal
+    line. The same session, or one not named, may still be running, so it counts until now.
+    A file from before run limits has no active-since, so its hours start here."""
+    run = state.run
+    if "active-since" not in run:
+        run["hours-used"] = run.get("hours-used") or "0.00"
+    elif run["active-since"]:
+        live = not session or session == run.get("session")
         last = state.journal[-1].split()[0] if state.journal else None
-        stop_clock(state, last if parse_time(last) else state.run.get("active-since"))
-    state.run["active-since"] = now()
+        stop_clock(
+            state, None if live else last if parse_time(last) else run["active-since"]
+        )
+    run["active-since"] = now()
 
 
 def sessions(state):
@@ -1184,7 +1196,7 @@ READS = {"show": cmd_show, "can-merge": cmd_can_merge, "check": cmd_check}
 
 def add_limits(c):
     c.add_argument("--max-hours", help="stop after this many hours, over every session")
-    c.add_argument("--max-tokens", help="stop after this many tokens, such as 500M")
+    c.add_argument("--max-tokens", help="stop after this many tokens, such as 50m")
     c.add_argument("--max-prs", help="stop after this many merged pull requests")
     c.add_argument("--usage", help="long-run's usage.py, when it isn't found by itself")
 
