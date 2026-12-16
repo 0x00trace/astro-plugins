@@ -9,9 +9,13 @@ subagent ends, together with that subagent's notification, and the two take one 
 
 The run's state file names the running subagents (state.py start) and the session that runs
 them. Each subagent's transcript is <config>/projects/<project>/<session>/subagents/
-agent-<id>.jsonl, where <config> is $CLAUDE_CONFIG_DIR or ~/.claude. A subagent has ended
-when the .meta.json file beside its transcript says "finished": true, or when the transcript's
-last message is its final answer (stop reason end_turn), written after that file last changed.
+agent-<id>.jsonl, where <config> is $CLAUDE_CONFIG_DIR or ~/.claude. When the file's session
+doesn't hold it, such as when the session id given to state.py init was wrong, the script looks
+for it in every session, as agent ids are unique.
+
+A subagent has ended when the .meta.json file beside its transcript says "finished": true, or
+when the transcript's last message is its final answer (stop reason end_turn), written after
+that file last changed.
 Claude Code writes both within a few hundredths of a second of the notification, and rewrites
 the .meta.json file without "finished" when SendMessage wakes the subagent again.
 
@@ -64,18 +68,23 @@ def projects():
 
 
 def transcript(root, session, agent):
-    """The subagent's transcript, in whichever project folder holds the session, or None."""
-    if not ID.fullmatch(session) or not ID.fullmatch(agent):
+    """The subagent's transcript, or None: in the run's session when the file names the right
+    one, or else in whichever session holds it, as agent ids are unique."""
+    if not ID.fullmatch(agent):
         return None
-    try:
-        folders = sorted(root.iterdir())
-    except OSError:
-        return None
-    for project in folders:
-        path = project / session / "subagents" / f"agent-{agent}.jsonl"
-        if path.is_file():
-            return path
-    return None
+    name = f"agent-{agent}.jsonl"
+    if ID.fullmatch(session):
+        try:
+            folders = sorted(root.iterdir())
+        except OSError:
+            return None
+        for project in folders:
+            path = project / session / "subagents" / name
+            if path.is_file():
+                return path
+    return next(
+        (p for p in sorted(root.glob(f"*/*/subagents/{name}")) if p.is_file()), None
+    )
 
 
 def seconds(stamp):
@@ -169,9 +178,6 @@ def main(argv=None):
         print(f"wait.py: no subagent of run {args.name} is running")
         return 1
     session = run.run.get("session", "")
-    if not ID.fullmatch(session):
-        print(f"wait.py: run {args.name}'s file names no session", file=sys.stderr)
-        return 2
     root = projects()
     start = time.monotonic()
     found, looked = {}, None
@@ -190,8 +196,8 @@ def main(argv=None):
             return 0
         if not found and now - start >= FIND_TIMEOUT:
             print(
-                f"wait.py: can't find the transcript of {', '.join(agents)} in session "
-                f"{session}: wait for their reports instead",
+                f"wait.py: can't find the transcript of {', '.join(agents)}: wait for "
+                "their reports instead",
                 file=sys.stderr,
             )
             return 2

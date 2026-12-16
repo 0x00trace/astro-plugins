@@ -150,6 +150,13 @@ class Wait(unittest.TestCase):
         self.assertEqual(code, 3, out)
         self.assertNotIn("a1", out)
 
+    def test_a_wrong_session_in_the_file(self):
+        self.state("set", "run", "session=0f9c41")
+        self.author("a1")
+        self.transcript("a1", line("assistant", "tool_use"), meta={"finished": True})
+        code, out = self.run_wait()
+        self.assertEqual(code, 0, out)
+
     def test_nothing_running(self):
         code, out = self.run_wait()
         self.assertEqual(code, 1)

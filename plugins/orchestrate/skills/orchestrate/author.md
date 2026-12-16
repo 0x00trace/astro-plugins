@@ -24,4 +24,4 @@ Each of your turns reads your whole context again, and your report goes into the
 
    Name the file that holds a log or a diff instead of pasting it. If you can't open a pull request, leave out the PR line and say what is done, what is left and why.
 
-If the orchestrator sends you findings later with SendMessage, fix them on the same branch, check and review the fix as in steps 5 and 6, push, and report again in the same form.
+If the orchestrator sends you findings later with SendMessage, fix them on the same branch, check and review the fix as in steps 5 and 6, push, update the pull request's description so that its claims match the new commits, and report again in the same form.
