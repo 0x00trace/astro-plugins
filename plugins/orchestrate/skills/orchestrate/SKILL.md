@@ -102,6 +102,7 @@ With `--bg`, the run goes on in a background session, which /goal keeps going un
 4. If it exits with 0, tell the user the run's id, which it printed and wrote to the journal, and that:
    - `claude agents` lists the session as `long-run-orchestrate-NAME`, and `claude attach <id>` shows it and answers its permission prompts
    - it resumes the run from the state file, and ends by itself once every issue it took is merged or needs the user, at a limit, or at a question for the user
+   - the run's limits hold there too: it runs `state.py check` before each start, and its tokens count toward `--max-tokens`
    - the journal's last line says why it ended: `state.py show NAME --journal 1`
 5. End the turn without starting any issue here: two sessions would run the same issues.
 

@@ -314,6 +314,13 @@ class Background(unittest.TestCase):
         self.assertIn("resume run --session", plan)
         self.assertIn("stop run '<reason>'", plan)
 
+    def test_plan_checks_the_run_limits_before_each_start(self):
+        self.run_script("run")
+        plan = self.plan()
+        self.assertIn("check run --role", plan)
+        for limit in ("max-hours", "max-tokens", "max-prs"):
+            self.assertIn(limit, plan)
+
     def test_plan_stays_out_of_git(self):
         self.run_script("run")
         self.assertEqual(git(self.repo, "status", "--porcelain"), "")

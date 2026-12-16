@@ -73,6 +73,7 @@ The plugin's `scripts/background.py` writes the background session's plan to `.o
 The background session works like `resume <name>`: it records itself as the run's session and carries on from the state file. /goal keeps it going until the run ends: once every issue it took is merged or needs you, at a limit, or at a question only you can answer. It then stops the run with `state.py stop`, so the journal's last line says why, and ends.
 
 - `claude agents` lists it, and `claude attach <id>` shows it.
+- The run's limits hold there too. It runs `state.py check` before each subagent starts, and its tokens, its subagents' included, count toward `--max-tokens`.
 - It runs in the permission mode of the session that started it, so a permission prompt waits until you attach and answer it.
 - It doesn't wait for answers. A question goes into the state file, with the issue at needs-user. Answer it in a later `resume <name>`.
 

@@ -150,7 +150,10 @@ in {run_file}, which state.py keeps. This plan says how to run it here.
    `{script} resume {name} --session "$CLAUDE_CODE_SESSION_ID"`.
 3. Work the run as the skill says, with its subagents, model table, checks and merges, and not
    as long-run:worker steps. The state file is the run's journal: write to it only with
-   state.py.
+   state.py. Right before each subagent starts, author, fix or verifier, run
+   `{script} check {name} --role ROLE` and follow the skill's "Run limits" when it doesn't
+   exit 0. At exit 1 or 2, start nothing new, let the running subagents finish, and go to
+   step 6 with the line check printed as the reason.
 4. When an issue needs the user, record the question with
    `{script} issue {name} N needs-user '<question>'` and go on with the others. Don't
    wait for an answer, and don't ask with a tool call that waits.
@@ -166,7 +169,9 @@ in {run_file}, which state.py keeps. This plan says how to run it here.
 
 ## Limits
 
-The max in the state file's Run section, and the skill's other limits.
+The limits in the state file's Run section: max, and max-hours, max-tokens and max-prs when
+they are set. `{script} check {name} --role ROLE` checks them before each start, as step 3
+says. This session's tokens count toward max-tokens.
 
 ## Ask the user before
 
