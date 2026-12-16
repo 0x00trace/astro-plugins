@@ -565,7 +565,12 @@ class FakeGh:
             self.relabeled.append(
                 (int(onto.split("/")[4]), json.loads(input)["labels"])
             )
-            return "[]"
+            # GitHub answers with the issue's labels, without those it left off.
+            return json.dumps(
+                []
+                if self.cant_label
+                else [{"name": n} for n in json.loads(input)["labels"]]
+            )
         named = next(
             (a for a in args if re.fullmatch(r"repos/o/r/labels/[^/?]+", a)), None
         )
@@ -1051,13 +1056,48 @@ class FakeGh:
                 }
                 for alias, id in re.findall(r'(n\d+):node\(id:"([^"]+)"\)', query)
             }
+        elif "closingIssuesReferences(" in query and "node(id:$id)" in query:
+            # The issues an open PR closes past the first page, 100 at a time. gone: the PRs
+            # that can't be read any more, for which GitHub gives no node.
+            pr = next(p for page in self.prs for p in page if p["id"] == vars["id"])
+            key = "byHand" if "userLinkedOnly:true" in query else "closes"
+            after = int(vars["after"])
+            if pr["id"] in getattr(self, "gone", ()):
+                raise board.Fail(
+                    f"gh: Could not resolve to a node with the global id of '{pr['id']}'"
+                )
+            data = {
+                "node": {
+                    "closingIssuesReferences": {
+                        "nodes": pr[key]["nodes"][after : after + 100],
+                        "pageInfo": {
+                            "hasNextPage": after + 100 < len(pr[key]["nodes"]),
+                            "endCursor": str(after + 100),
+                        },
+                    }
+                }
+            }
         elif "pullRequests(states:OPEN" in query:
             index = 0 if "after" not in vars else int(vars["after"])
+            # A PR lists the first 50 issues it closes, as GitHub gives them.
             data = {
                 "repository": {
                     "defaultBranchRef": {"name": "main"},
                     "pullRequests": {
-                        "nodes": self.prs[index],
+                        "nodes": [
+                            pr
+                            | {
+                                key: {
+                                    "nodes": pr[key]["nodes"][:50],
+                                    "pageInfo": {
+                                        "hasNextPage": len(pr[key]["nodes"]) > 50,
+                                        "endCursor": "50",
+                                    },
+                                }
+                                for key in ("closes", "byHand")
+                            }
+                            for pr in self.prs[index]
+                        ],
                         "pageInfo": {
                             "hasNextPage": index + 1 < len(self.prs),
                             "endCursor": str(index + 1),
@@ -3814,6 +3854,40 @@ class Sync(BoardTest):
         )
         self.assertEqual(self.moved(), [("I7", "R"), ("I8", "R"), ("I13", "R")])
 
+    def test_moves_every_issue_an_open_pr_closes_past_the_first_50(self):
+        # A PR lists the first 50 issues it closes, so sync reads the rest page by page (#323).
+        numbers = range(1, 61)
+        self.use(
+            FakeGh(
+                pages=[[item("Todo", n) for n in numbers]],
+                issues=[[open_issue(n) for n in numbers]],
+                prs=[[open_pr(100, numbers)]],
+            )
+        )
+        self.assertEqual(
+            board.sync("o/r", None),
+            [f"#{n} is In Review on Printborn" for n in numbers],
+        )
+        self.assertEqual(self.moved(), [(f"I{n}", "R") for n in numbers])
+
+    def test_stops_when_the_rest_of_a_pr_s_issues_can_t_be_read(self):
+        # The PR goes, or can't be read, between sync's first read of it and the next page. Part
+        # of its list would make sync wrong, so it stops with gh's error and moves nothing.
+        numbers = range(1, 61)
+        fake = FakeGh(
+            pages=[[item("Todo", n) for n in numbers]],
+            issues=[[open_issue(n) for n in numbers]],
+            prs=[[open_pr(100, numbers)]],
+        )
+        fake.gone = {"PR100"}
+        self.use(fake)
+        with self.assertRaisesRegex(
+            board.Fail,
+            r"^gh: Could not resolve to a node with the global id of 'PR100'$",
+        ):
+            board.sync("o/r", None)
+        self.assertEqual(self.moved(), [])
+
     def test_moves_an_issue_an_open_pr_in_another_repo_closes(self):
         # sync reads the board repo's open PRs, and GitHub links an issue to those in other repos
         # that close it (#304). A draft one leaves it where it is, as here, and a closed one
@@ -5899,6 +5973,65 @@ class Labels(BoardTest):
         )
 
 
+class Label(BoardTest):
+    """label adds a label to issues and PRs, making it if the repo lacks it, as file does."""
+
+    def test_adds_it_to_each_and_makes_it_if_the_repo_lacks_it(self):
+        fake = self.use(FakeGh(labels=("bug",)))
+        code, out, err = self.run_main("label", "7", "#8", "fix")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "Made the label fix in o/r",
+                "#7 has the label fix",
+                "#8 has the label fix",
+            ],
+        )
+        self.assertEqual(fake.made_labels, ["fix"])
+        # A type label is made with its color and description, as file makes it.
+        self.assertEqual(
+            fake.labels[-1],
+            {"name": "fix", "color": "d73a4a"}
+            | {"description": board.TYPE_LABELS["fix"][1]},
+        )
+        self.assertEqual(fake.relabeled, [(7, ["fix"]), (8, ["fix"])])
+
+    def test_uses_the_repo_s_label_in_any_case_and_makes_none(self):
+        fake = self.use(FakeGh(labels=("Fix",)))
+        code, out, err = self.run_main("label", "9", "FIX")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "#9 has the label Fix\n")
+        self.assertEqual((fake.made_labels, fake.relabeled), ([], [(9, ["Fix"])]))
+
+    def test_a_bad_item_labels_none_and_makes_no_label(self):
+        for ref in ("12", "x/y#8", "nope"):
+            with self.subTest(ref):
+                fake = self.use(FakeGh(labels=("bug",)))
+                code, _, err = self.run_main("label", "7", ref, "fix")
+                self.assertEqual(code, 1)
+                self.assertTrue(err.startswith("board.py: "), err)
+                self.assertEqual((fake.made_labels, fake.relabeled), ([], []))
+
+    def test_says_when_github_leaves_the_label_off(self):
+        self.use(FakeGh(cant_label=True))
+        code, _, err = self.run_main("label", "7", "fix")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "GitHub left the label fix off #7, as you can't label issues in o/r", err
+        )
+
+    def test_a_repo_that_isn_t_yours_needs_not_mine(self):
+        fake = self.use(FakeGh(permission="WRITE", labels=("bug",)))
+        code, _, err = self.run_main("label", "7", "fix")
+        self.assertEqual(code, 1)
+        self.assertIn("add --not-mine", err)
+        self.assertEqual((fake.made_labels, fake.relabeled), ([], []))
+        code, _, err = self.run_main("label", "7", "fix", "--not-mine")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((fake.made_labels, fake.relabeled), (["fix"], [(7, ["fix"])]))
+
+
 class AreaLabels(BoardTest):
     def test_area_of_a_title_is_its_scope(self):
         for title, area in (
@@ -6088,6 +6221,7 @@ class NotYours(BoardTest):
         ["tick", "7", "1"],
         ["block", "7", "--by", "8"],
         ["unblock", "7", "--by", "8"],
+        ["label", "7", "fix"],
     )
 
     def test_file_refuses_it_even_with_not_mine(self):
