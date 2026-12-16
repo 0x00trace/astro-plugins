@@ -78,6 +78,8 @@ The background session works like `resume <name>`: it records itself as the run'
 
 Background runs need the long-run plugin. Without it, `background.py` says so and starts nothing, and the skill offers to run in the session you typed the command in instead: `/orchestrate:orchestrate resume <name>`. The state file is ready by then, so nothing is lost.
 
+Claude Code starts background sessions only in a folder it trusts. If you have never run `claude` in the repository and accepted its trust prompt, the first `--bg` start fails with "Workspace not trusted", and the skill shows that and offers `resume <name>`. Run `claude` there once, accept the prompt, and start it again.
+
 ## Board
 
 When the [github-tracking](../github-tracking) plugin is installed and the repository has a GitHub Projects board linked, the session tracks its issues there with github-tracking's `board.py`, so the board shows what the run is doing:
@@ -125,6 +127,8 @@ The unit tests run `scripts/state.py` in temporary git repositories: the file it
 `tests/test_background.py` runs `scripts/background.py` with a stand-in for long-run's `launch.py`: the options it passes, the run id in the journal, the main checkout as the folder it runs in, that it says so and starts nothing without long-run, and that the plan's goal is one `launch.py` accepts.
 
 Resume was checked on 2026-12-15 in a live `claude -p` session on a private sandbox repository, with the plugin loaded from this folder. The state file of run `demo` recorded pull request 3 as opened by the run's author and verified at its head, and issue 2 as waiting for the user. It didn't record pull request 4, which closes issue 2. `/orchestrate:orchestrate resume demo` checked that the earlier session no longer ran, ran `state.py resume` with its own session id, merged pull request 3 once `can-merge` said yes, recorded the merge, and stopped the run with the reason as the journal's last line. It left pull request 4 open, because the file doesn't record it as the run's. It took 8 turns.
+
+Background runs were checked on 2026-12-16 on a private sandbox repository with two small issues, with the plugin loaded from this folder. The first `--bg` start failed, because Claude Code didn't trust the folder yet: the skill showed the error and offered `resume <name>`. After the folder was trusted, `/orchestrate:orchestrate resume bg --bg` printed the id of the background session, and `claude agents` listed it as `long-run-orchestrate-bg`. About three minutes later the background session had merged both pull requests, closed both issues and ended by itself, with the journal's last line `stop: every issue merged: #1 via PR #4 (8ed642e), #2 via PR #3 (8c5d583)`.
 
 The skill was checked in a live session: `/orchestrate:orchestrate` appears in the command menu with its description, and running it loads the skill from the plugin and starts its first step.
 
