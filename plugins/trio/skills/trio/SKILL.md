@@ -41,7 +41,7 @@ The user's `~/.config/trio/peers.json` can change the roster, so read it instead
 - Pass `cwd`: the directory the peer should work in.
 - Use `ask` for questions, second opinions and research: the peer is read-only. Use `assign` only to
   have the peer change files, and then stay out of that checkout until its job ends. For two
-  writers at once, make each a git worktree by the repository's rules and pass each its own `cwd`.
+  writers at once, give each its own checkout and pass each its own `cwd`.
 - Use `thread` to continue a conversation with a peer, such as sending it what you found when
   you checked its answer.
 - To ask both peers at once, give each ask `wait_seconds: 0`, then `wait` for each job.
