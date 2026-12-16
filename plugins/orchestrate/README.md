@@ -12,9 +12,11 @@
 /orchestrate:orchestrate            # propose open issues to start with
 /orchestrate:orchestrate 12 15      # work on issues 12 and 15
 /orchestrate:orchestrate 12 15 18 --max 2   # at most 2 subagents at a time
+/orchestrate:orchestrate 12 15 --name v04   # call the run v04
+/orchestrate:orchestrate resume v04         # continue run v04 in a new session
 ```
 
-Claude runs the skill only when you type the command. Typing it gives the session the go-ahead to merge the pull requests of the subagents it starts, after it has verified them, and to fast-forward the default branch in the main checkout. The go-ahead does not cover pull requests of other sessions or a push to the default branch, and it ends with the session.
+Claude runs the skill only when you type the command. Typing it gives the run the go-ahead to merge the pull requests that its subagents open, after it has verified them, and to fast-forward the default branch in the main checkout. The go-ahead lasts as long as the run: a session that resumes the run has it too, but only for the pull requests that the run's state file records as its own. It does not cover pull requests of other sessions or a push to the default branch.
 
 | Step | What Claude does |
 | --- | --- |
@@ -22,8 +24,23 @@ Claude runs the skill only when you type the command. Typing it gives the sessio
 | Choose | Picks a model and effort for each task. The repository's own rules come first. Where it has none, the skill's table chooses by how hard the task is and what a wrong result costs. A task that fails is retried one level higher. |
 | Hand off | Starts each subagent in its own worktree with a self-contained prompt: reset to the default branch, claim the issue, run the repository's checks and tests, open a pull request without merging it, and end with a short report. Two issues run at the same time only when they change different files. |
 | Verify | Starts a new subagent for each pull request. It reads the diff without the author's reasoning, runs the repository's checks and the runs the pull request reports, and reports each claim as confirmed or not. It does not edit or push. |
-| Merge | Waits until GitHub reports the pull request as mergeable, posts a review comment with what was checked, merges, fast-forwards the default branch and removes the worktree. |
+| Merge | Waits until GitHub reports the pull request as mergeable, posts a review comment with what was checked, checks in the state file that the pull request is the run's own and was verified at its head, merges, fast-forwards the default branch and removes the worktree. |
 | Report | Lists each issue with its pull requests, model and effort, what the verifier checked, the commit the default branch is at, and what remains open. |
+| Resume | With `resume <name>`, continues the run from its state file in a new session. |
+
+## State file and resume
+
+A run keeps its state in `.orchestrate/<name>.md` at the top of the main checkout, written by the plugin's `scripts/state.py`. Git ignores it: the `.orchestrate` folder holds a `.gitignore` that ignores everything in it, so no tracked file changes, and `git check-ignore .orchestrate/<name>.md` prints the path. The file has five sections:
+
+- Run: whether the run is running or stopped, the repository, the default branch, the limit, the session that runs it and when it started.
+- Issues: each issue the run took, in queue order, with its state (queued, running, review, merged, needs-user or dropped) and its pull requests.
+- Agents: each subagent it started, with its role (author, fix or verifier), its issue or pull request, model, effort, state and worktree.
+- Pull requests: each pull request that its authors opened, with its branch and author, whether it's open, merged or closed, the commit a verifier checked and the result, whether the merge go-ahead covers it, and its merge commit.
+- Journal: one line per step, starting with the time in UTC. When the run stops, the last line says why.
+
+The session changes the file only through the script, which checks each step against the file, adds the journal line and prints one short line for the session to read. The file is Markdown, so you can read it. Edit it by hand only to repair it: the script refuses a file it can't read.
+
+`/orchestrate:orchestrate resume <name>` continues a run in a new session, such as after a reboot or once the session that ran it has ended. The new session checks that the old one no longer runs, records the subagents that were running as lost, since they ended with their session, and looks in their worktrees for pull requests they opened. Then it verifies and merges the run's pull requests and starts the queued issues. It merges only pull requests that the file records as opened by the run's own subagents and that one of the run's verifiers passed at their current head commit: `state.py can-merge` refuses any other, even one that closes an issue of the run, and refuses every pull request while the run is stopped.
 
 ## Tokens
 
@@ -31,7 +48,7 @@ The session runs at most 3 subagents and Codex runs at a time, or the number aft
 
 A 15-hour run of an earlier version on 2026-12-02 read 1.47 billion tokens with up to 11 subagents at a time. Most of it came from contexts that grew past 200k tokens and were read again each turn: the main thread took 656 turns, many of them checking on subagents and Codex runs. So the skill also keeps each turn small:
 
-- The main thread waits for each subagent's report instead of checking on it, waits for a pull request to become mergeable in one loop, keeps diffs and logs in files, and keeps the state of the work in a file that it reads after a compaction.
+- The main thread waits for each subagent's report instead of checking on it, waits for a pull request to become mergeable in one loop, keeps diffs and logs in files, and keeps the run's state in its state file, which it reads back in a few lines with `state.py show` after a compaction.
 - Each author reviews its commits with Claude Code's `/code-review`, at a level chosen by the user's rules or the change's risk, before it opens the pull request, so the review runs in the author's context. Without that skill, it uses the review that the user's or the repository's rules name.
 - Subagents run as `long-run:worker` when the [long-run](../long-run) plugin is installed. It compacts before 100k tokens and keeps long output in files. Otherwise they run as `general-purpose` with the same rules in their prompt.
 - Verifiers run at Opus, high for code and Sonnet, medium for documentation, and at the author's level only for a task that the skill's table puts at Fable.
@@ -43,14 +60,20 @@ The repository's instructions (`AGENTS.md`, `CLAUDE.md` and the documents they l
 ## Requirements
 
 - `git` and `gh`, logged in to an account that can push to the repository and merge its pull requests.
+- Python 3.11 or later, for the state script.
 - The Codex CLI, only for tasks handed to Codex.
 
 ## Tests
 
 ```
-claude plugin validate plugins/orchestrate
+python3 -m unittest discover -s plugins/orchestrate/tests
+claude plugin validate --strict plugins/orchestrate
 ```
 
-The plugin has no scripts, so it has no unit tests. The skill was checked in a live session: `/orchestrate:orchestrate` appears in the command menu with its description, and running it loads the skill from the plugin and starts its first step.
+The unit tests run `scripts/state.py` in temporary git repositories: the file it writes and that git ignores it, the checks on each step, the pull requests `can-merge` refuses, `resume`, commands run at the same time, and that it keeps sections and columns it doesn't know.
+
+Resume was checked on 2026-12-15 in a live `claude -p` session on a private sandbox repository, with the plugin loaded from this folder. The state file of run `demo` recorded pull request 3 as opened by the run's author and verified at its head, and issue 2 as waiting for the user. It didn't record pull request 4, which closes issue 2. `/orchestrate:orchestrate resume demo` checked that the earlier session no longer ran, ran `state.py resume` with its own session id, merged pull request 3 once `can-merge` said yes, recorded the merge, and stopped the run with the reason as the journal's last line. It left pull request 4 open, because the file doesn't record it as the run's. It took 8 turns.
+
+The skill was checked in a live session: `/orchestrate:orchestrate` appears in the command menu with its description, and running it loads the skill from the plugin and starts its first step.
 
 The limit was checked on 2026-12-03 in a live session on a sandbox repository with a local stand-in for `gh`: `/orchestrate:orchestrate 1 2 3 --max 2`. It started the authors of issues 1 and 2, then the verifiers of both pull requests before the author of issue 3, never ran more than 2 subagents at a time, and merged all three. Its subagents ran as `long-run:worker`, and its main thread took 19 turns and peaked at 73k tokens of context. A second run, `/orchestrate:orchestrate 1 3 --max 1`, ran one subagent at a time, and each author reviewed its commits with the `codex-review` skill before opening its pull request (with a stand-in for the Codex CLI). Both runs predate 0.3.0, which has authors review with `/code-review` instead. That step was checked on 2026-12-05 outside a full run: a `general-purpose` subagent with `isolation: "worktree"` committed a change and called `/code-review low`, which ran in the background in that worktree, reviewed the commit, and sent its findings back as a task notification about 7 seconds later.

@@ -1,13 +1,14 @@
 ---
 name: orchestrate
-description: "Runs this session as an orchestrator: hands issues to subagents with a model and effort chosen per task, at most 3 at a time unless the user sets another limit, verifies each pull request, merges it and fast-forwards the default branch. Use when the user types /orchestrate:orchestrate, optionally with issue numbers and --max N."
+description: "Runs this session as an orchestrator: hands issues to subagents with a model and effort chosen per task, at most 3 at a time unless the user sets another limit, verifies each pull request, merges it and fast-forwards the default branch. Keeps the run's state in .orchestrate/<name>.md, which a later session resumes from. Use when the user types /orchestrate:orchestrate, optionally with issue numbers, --max N and --name NAME, or resume NAME."
 disable-model-invocation: true
-argument-hint: "[issue numbers] [--max N]"
+argument-hint: "[issue numbers] [--max N] [--name NAME] | resume NAME"
+allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/state.py' *)
 ---
 
 # Orchestrate subagents
 
-The user started this skill. For this session it is their go-ahead to merge the pull requests of the subagents that this session starts, after this session has verified them, and to fast-forward the default branch in the main checkout. It does not cover pull requests of other sessions, or a push to the default branch. The go-ahead ends with the session.
+The user started this skill. It is their go-ahead to merge the pull requests that this run's subagents open, after the run has verified them, and to fast-forward the default branch in the main checkout. The run's state file records those pull requests (see "State file"), and the go-ahead lasts as long as the run: a session that resumes it with `/orchestrate:orchestrate resume <name>` has it for the pull requests that the file records as the run's own. It does not cover a pull request that the file doesn't record, such as one of another session, or a push to the default branch.
 
 Do the work through subagents. Write code yourself only for a small fix to a pull request under review, or when the user asks.
 
@@ -15,23 +16,61 @@ The repository's instructions (`AGENTS.md`, `CLAUDE.md` and the documents they l
 
 ## Limit and tokens
 
-Run at most N sessions at a time: the limit in $ARGUMENTS (such as `--max 2`) or one the user gives later, and 3 otherwise. Count each subagent and Codex run that this session started and that has not reported yet, authors woken with SendMessage included. A review that an author runs is part of the author's place. Queue the rest. When a place frees, give it first to work that finishes an open pull request (a verifier or a fix), then to a new issue. Each running session adds reports that wake this thread and changes that the others must rebase onto: a run with up to 11 subagents at a time read 1.47 billion tokens in 15 hours.
+Run at most N sessions at a time: the limit in $ARGUMENTS (such as `--max 2`) or one the user gives later (record it with `state.py set NAME max=N`), and 3 otherwise. Count each subagent and Codex run that this session started and that has not reported yet, authors woken with SendMessage included. A review that an author runs is part of the author's place. Queue the rest. When a place frees, give it first to work that finishes an open pull request (a verifier or a fix), then to a new issue. Each running session adds reports that wake this thread and changes that the others must rebase onto: a run with up to 11 subagents at a time read 1.47 billion tokens in 15 hours.
 
 Each turn of this thread reads its whole context again, so it costs the context's size times the number of turns. Keep both small:
 
 - Wait for a subagent's report: don't read its output or check its status while it runs. Wait for a condition, such as `CLEAN` or a finished check, with one command or script that loops until it holds or times out, not with a check in each turn.
 - Keep diffs, logs and long output out of this thread. Send them to a file and read only the lines you need.
-- Keep the state of the work in a file in the scratchpad: the queue, each running session with its task, model and effort, and each pull request with its verification. Update it when something changes, and read it after a compaction.
+- Keep the state of the run in its state file, and record each step there when it happens (see "State file"). After a compaction, read it back with `state.py show NAME`.
 - Put the steps that a rule asks of every change, such as the `/code-review` before the pull request, in the author's prompt, so that they run in the author's context and not here.
 
 A subagent's turns cost the same way. Use `subagent_type: "long-run:worker"` when the agent list has it: it compacts before 100k tokens, keeps long output in files, and ends with a short report. Otherwise use `general-purpose` and put those rules in the prompt. Give each subagent one issue, and split an issue that needs more than one context.
 
+## State file
+
+The run keeps its state in `.orchestrate/<name>.md` at the top of the main checkout: the issues it took, in queue order, each subagent with its role, model and effort, each pull request with its verification and whether the go-ahead covers it, and a journal with one line per step. The folder's own `.gitignore` makes git ignore it. Change the file only with the script: it checks each step against the file, adds the journal line, and prints one short line.
+
+```
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py init NAME 12 15 --repo OWNER/REPO --branch main --max 3 --session ${CLAUDE_SESSION_ID}
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py show NAME      # the run in a few lines; `list` names the runs
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py take NAME 18   # add issues to the end of the queue
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py start NAME AGENT --role author --issue 12 --model opus --effort xhigh --worktree PATH
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py start NAME AGENT --role verifier --pr 40 --model opus --effort high   # an author sent a fix: --role fix --pr 40
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py pr NAME 40 --issue 12 --agent AGENT --branch BRANCH                    # also records the author as done
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py verify NAME 40 --commit SHA --result pass --agent AGENT                # SHA: the whole commit id; or --result fail --note 'what failed'
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py end NAME AGENT 'unresolved: no cause found'                           # a report with no pull request or verification
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py can-merge NAME 40 --head SHA   # exits 0 only for the run's own pull request, verified at SHA
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py merged NAME 40 --commit SHA
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py closed NAME 40 'replaced by PR 41'                                    # closed without a merge
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py go-ahead NAME 40 no 'the user tests it first'                         # or yes
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py issue NAME 15 needs-user 'which API to keep?'                          # or queued, dropped
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py set NAME max=2
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py log NAME 'rebased PR 41 onto main'
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/state.py stop NAME 'every issue is merged'
+```
+
+AGENT is the subagent's id or name, as SendMessage takes it. `start` refuses a subagent past the limit, and an author for an issue that isn't queued (`issue NAME N queued` puts one back). `pr` refuses a pull request whose author isn't in the file, and `verify` refuses a pass from an agent that isn't a running verifier of that pull request: each verifier gives one verdict, and an author or fix can't be one.
+
 ## Start
+
+With `resume` in $ARGUMENTS, follow "Resume" instead.
 
 1. Read the repository's instructions and the documents they list.
 2. Run `git fetch origin`, `gh issue list --state open`, `gh pr list --state open` and `git worktree list`, and check with ListAgents for other sessions in the repository.
 3. If $ARGUMENTS names issues, take those. Otherwise propose the open issues that no session claims (no `in progress` label, no open pull request and no unreleased claim comment), and ask the user which to start with. Ask before taking over an issue that another session has claimed. Say which limit you use.
 4. Run two issues at the same time only when they change different files, or tell each subagent which shared files to avoid.
+5. Create the run's state file with `state.py init`, named by `--name` in $ARGUMENTS or else by you, short, such as after the milestone. Tell the user the name: `/orchestrate:orchestrate resume <name>` continues the run in a later session.
+
+## Resume
+
+`/orchestrate:orchestrate resume NAME` continues a run from its state file in a new session, such as after the session that ran it ended. Without a name, run `state.py list` and ask which run to resume. A `--max N` with it sets the limit: `state.py set NAME max=N`.
+
+1. Read the repository's instructions, and run `git fetch origin`, `gh pr list --state open` and `git worktree list`.
+2. Run `state.py show NAME`. If the session it names still runs (ListAgents or `claude agents` lists it), stop and tell the user: two sessions would run the same issues.
+3. Run `state.py resume NAME --session ${CLAUDE_SESSION_ID}`. It records the subagents that were running as lost, since they ended with their session, and sets a lost author's issue from its pull requests: in review while one is open, merged once one merged, and back in the queue when none is open or merged.
+4. Look in the worktree of each lost author or fix that still has one. If an open pull request from this repository, not a fork, has that worktree's branch as its head and the worktree's HEAD as its head commit (`gh pr list --head <branch> --json number,headRefOid,isCrossRepository` against `git -C <worktree> rev-parse HEAD`), record it with `state.py pr` for that author: the file records it as the run's own. If the branch has commits and no pull request, tell the issue's next author to continue from it.
+5. Carry on with the run: verify each open pull request in the file that has no passing verification at its head, merge those that pass, then start the queued issues. Leave every other pull request alone, even one that closes an issue of the run.
 
 ## Choose a model and effort
 
@@ -54,6 +93,7 @@ Raise the level when a task fails. When a subagent reports a task as unresolved,
 
 - Run `git fetch origin` right before each start.
 - Use `tools.Agent` with `isolation: "worktree"`, the subagent type from "Limit and tokens", and the model and effort from the table.
+- Record each subagent, author, fix or verifier, with `state.py start` as soon as `tools.Agent` returns, and its report when it comes: `state.py pr` for an author's pull request, `state.py verify` for a verifier's result, and `state.py end` for any other report.
 - The prompt is self-contained. It tells the subagent to:
   - read the repository's instructions and the documents of the topic
   - run `git fetch origin`, reset to `origin/<default branch>` before the first edit if HEAD is elsewhere, and rename the branch by the repository's rule
@@ -79,7 +119,7 @@ A new subagent verifies each pull request: one that did not write the change and
    - run the repository's checks, build and tests, and each run whose result the pull request reports, under `timeout -k 5`, and compare the results with the claims. Repeat a run whose result can vary (timing, threads, pictures) as often as the repository says, and at least 3 times
    - not edit, commit or push, and not comment on the pull request
    - end with a short report: each check with its command and result, each claim as confirmed or not confirmed, and each finding with the file and line
-3. If a check fails or a claim is not confirmed, send the finding to the author with SendMessage, or fix it yourself if it is small, and start a new verifier for the new commit. Do not merge a pull request that fails a check.
+3. Record the result with `state.py verify NAME N --commit <the whole id of the commit it checked> --result pass --agent <verifier>` (or `fail`). If a check fails or a claim is not confirmed, send the finding to the author with SendMessage, or fix it yourself if it is small, and start a new verifier for the new commit. Do not merge a pull request that fails a check.
 4. Remove the verifier's worktree after its report: it has no changes of its own.
 
 ## Merge
@@ -89,9 +129,9 @@ Run this in a separate script that uses only the main checkout: `git -C <main ch
 1. `git fetch origin`. If the default branch moved since the verification, read the new commits. For a change that can conflict, rebase and verify again.
 2. Wait until `gh pr view N --json mergeStateStatus` shows `CLEAN`, in one loop with a timeout.
 3. Post a review comment with what you checked and the results: `gh pr review N --comment`. GitHub does not let the author approve their own pull request, and all sessions use one account.
-4. `gh pr merge N` with the merge method the repo's CLAUDE.md or AGENTS.md names. Where they name none, read `gh repo view --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed` and pass `--squash` if it is allowed, else `--merge`, else `--rebase`: GitHub refuses a method the repo turned off. Add `--delete-branch` only for the last part of a stack.
-5. `git fetch origin` and `git -C <main checkout> merge --ff-only origin/<default branch>`, when the main checkout is on the default branch and has no changes.
-6. For a stack, after each part: rebase the next part in the worktree onto the default branch, check that its tree equals the tree that you verified, push with `--force-with-lease`, set its base to the default branch, and wait for `CLEAN`.
+4. Run `state.py can-merge NAME N --head <headRefOid>`, with the head from `gh pr view N --json headRefOid`, and merge only when it prints `yes`. It refuses a pull request that the file doesn't record as the run's own, one taken out of the go-ahead, one whose head isn't the commit that passed verification, and every pull request while the run is stopped. Then `gh pr merge N` with the merge method the repo's CLAUDE.md or AGENTS.md names. Where they name none, read `gh repo view --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed` and pass `--squash` if it is allowed, else `--merge`, else `--rebase`: GitHub refuses a method the repo turned off. Add `--delete-branch` only for the last part of a stack.
+5. `git fetch origin` and `git -C <main checkout> merge --ff-only origin/<default branch>`, when the main checkout is on the default branch and has no changes. Record the merge: `state.py merged NAME N --commit <merge commit>`.
+6. For a stack, after each part: rebase the next part in the worktree onto the default branch, check that its tree equals the tree that you verified, record the new commit with `state.py verify NAME N --commit <new commit> --result pass --same-tree`, which checks that the trees match, push with `--force-with-lease`, set its base to the default branch, and wait for `CLEAN`.
 7. Remove the worktree and the local branch of the merged pull request. Delete the remote branch if it remains, and remove the claim label of a closed issue.
 8. Tell other sessions and running subagents which shared files the merge changed.
 
@@ -103,5 +143,7 @@ After each merge, and at the end, report:
 - what the verifier checked, with its model and effort, and what it did not run
 - the commit that the default branch is at
 - what remains open, and the problems on the way
+
+When the run ends, record why with `state.py stop NAME '<reason>'`, such as every issue merged or a question that waits for the user, so the journal's last line says it.
 
 Ask at the end of a turn, not with a tool call that waits, when the user may be away.
