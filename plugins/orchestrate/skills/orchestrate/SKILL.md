@@ -22,13 +22,13 @@ Run at most N sessions at a time: the limit in $ARGUMENTS (such as `--max 2`) or
 
 Each turn of this thread reads its whole context again, so it costs the context's size times the number of turns. Keep both small:
 
-- Take one turn per report. Claude Code wakes this thread when a subagent ends, with its report, and again when a script that this thread started ends. So handle every report that came in one script: record it, merge what passed, start what the freed places allow, and end the script with `wait.py`, which returns as soon as one of the run's running subagents ends. The script's result then comes in the same turn as that subagent's report:
+- Take one turn per report. Claude Code wakes this thread when a subagent ends, with its report, and again when a script that this thread started ends. So handle every report that came in one script: record it, merge what passed, start what the freed places allow, and end the script with `wait.py`, which returns as soon as one of the run's running subagents ends:
 
   ```js
   await $`python3 ${CLAUDE_PLUGIN_ROOT}/scripts/wait.py NAME`.timeout(3600000).nothrow()
   ```
 
-  In a Bash call, add `--timeout 540` and give the call 600000 ms. Exit 0 names the subagents that ended, and their reports come with it: when one hasn't come, wait for it without a new script. Exit 1: none of the run's subagents runs. Exit 3: none ended in time: run it again. Exit 2: it can't watch them: wait for their reports.
+  The script's result then comes in the same turn as that subagent's report, but only when the reply that sent the script waits for it: so while subagents run, every reply sends a script that ends with `wait.py`, also a reply to the user or to another session's message, and none waits with Poll alone. Leave an earlier `wait.py` that still runs: it ends with the same report, and stopping it wakes this thread. In a Bash call, add `--timeout 540` and give the call 600000 ms. Exit 0 names the subagents that ended, and their reports come with it: when one hasn't come, wait for it with Poll. Exit 1: none of the run's subagents runs. Exit 3: none ended in time: run it again. Exit 2: it can't watch them: wait for their reports.
 - Don't read a subagent's output or check its status while it runs. Wait for any other condition, such as `CLEAN` or a finished check, with one command or script that loops until it holds or times out.
 - Keep diffs, logs and long output out of this thread. Send them to a file and read only the lines you need, and have scripts print a short line per step.
 - Keep the state of the run in its state file, and record each step there when it happens (see "State file"). After a compaction, read it back with `state.py show NAME`.
