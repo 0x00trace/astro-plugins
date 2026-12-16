@@ -157,6 +157,25 @@ class Wait(unittest.TestCase):
         code, out = self.run_wait()
         self.assertEqual(code, 0, out)
 
+    def test_a_subagent_that_had_ended_waits_for_the_next(self):
+        # Its report is on the way already, and a result now would come on its own.
+        self.author("a1")
+        self.author("a2", issue="2")
+        self.transcript("a1", line("assistant", "end_turn"), meta={"finished": True})
+        self.transcript("a2", line("assistant", "tool_use"), meta={})
+        timer = threading.Timer(
+            0.5,
+            lambda: self.transcript(
+                "a2", line("assistant", "end_turn"), meta={"finished": True}
+            ),
+        )
+        timer.start()
+        self.addCleanup(timer.cancel)
+        code, out = self.run_wait()
+        self.assertEqual(code, 0, out)
+        self.assertIn("ended: a2", out)
+        self.assertNotIn("a1", out)
+
     def test_nothing_running(self):
         code, out = self.run_wait()
         self.assertEqual(code, 1)

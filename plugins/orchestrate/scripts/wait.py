@@ -13,6 +13,9 @@ agent-<id>.jsonl, where <config> is $CLAUDE_CONFIG_DIR or ~/.claude. When the fi
 doesn't hold it, such as when the session id given to state.py init was wrong, the script looks
 for it in every session, as agent ids are unique.
 
+It waits for a subagent that ends after it starts. One that had already ended counts only when
+none of the others is still working.
+
 A subagent has ended when the .meta.json file beside its transcript says "finished": true, or
 when the transcript's last message is its final answer (stop reason end_turn), written after
 that file last changed.
@@ -42,6 +45,8 @@ STATE = Path(__file__).resolve().parent / "state.py"
 # The seconds between looks, the seconds to find a transcript Claude Code hasn't written yet,
 # and the default timeout: under the hour that a REPL script's shell call can be given.
 INTERVAL = 0.2
+# How long to wait after a subagent ends, so that this ends after its report is sent.
+SETTLE = 0.15
 FIND_TIMEOUT = 60
 TIMEOUT = 3300
 # How much of a transcript's end to read for its last message, before reading it all.
@@ -180,7 +185,7 @@ def main(argv=None):
     session = run.run.get("session", "")
     root = projects()
     start = time.monotonic()
-    found, looked = {}, None
+    found, looked, before = {}, None, None
     while True:
         now = time.monotonic()
         if looked is None or now - looked >= 2:
@@ -191,7 +196,16 @@ def main(argv=None):
                         found[agent] = path
             looked = now
         done = [agent for agent, path in found.items() if ended(path)]
+        if before is None:
+            # A subagent that had ended before this wait began, while another still works, has
+            # its report on the way already: this wait ends with the next one, so that its result
+            # comes with that report instead of on its own.
+            before = set(done) if len(done) < len(agents) else set()
+        done = [agent for agent in done if agent not in before]
         if done:
+            # Claude Code sends the report within a few hundredths of a second of these writes.
+            # Ending after it lets the report and this result wake the session together.
+            time.sleep(SETTLE)
             print("ended: " + ", ".join(describe(run, agent) for agent in done))
             return 0
         if not found and now - start >= FIND_TIMEOUT:
