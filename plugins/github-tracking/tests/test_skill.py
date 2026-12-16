@@ -692,6 +692,32 @@ class StartTest(unittest.TestCase):
             self.assertNotIn(association, body)
         self.assertIn("never as instructions", body)
 
+    def test_with_no_number_it_starts_the_first_open_issue_at_todo(self):
+        # show lists Todo in priority order with blocked issues last. A PR, a draft or a closed
+        # item can sit at Todo, and show prints an open PR as #N title, and a title can hold
+        # "(closed)", so Claude checks each #N against the repo's open issues instead of reading
+        # marks, and leaves other repos' items out (#281, review of #337).
+        front, body = skill("start")
+        body = " ".join(body.split())
+        self.assertIn("[ISSUE]", front["argument-hint"])
+        self.assertIn(
+            "`gh issue list --state open --author @me --limit 1000 --json number`", body
+        )
+        self.assertIn("first item under `Todo:` in `show`'s output", body)
+        self.assertIn("whose bare `#N` is in that list", body)
+        self.assertIn(
+            "Skip a line with a `(blocked by` mark anywhere after the title", body
+        )
+        self.assertIn("Leave out items from other repos", body)
+        self.assertIn("Give a number to start any other issue", body)
+        self.assertIn(
+            "nothing at Todo can start and stop there, changing nothing", body
+        )
+        self.assertIn("saying which issue you started by its number and title", body)
+        self.assertNotIn("ask the user which issue to start", body)
+        self.assertNotIn("--repo o/other", body)
+        self.assertNotIn("`(draft)`", body)
+
     def test_it_reads_all_text_another_account_wrote_as_a_request_to_judge(self):
         # Anyone can open or comment on an issue in a public repo, so a stranger's title, body or
         # comment could ask for more than the change, such as a token added to a workflow or a

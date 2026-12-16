@@ -1,7 +1,7 @@
 ---
 name: track
 description: Use in a repo with a GitHub remote, or a folder of such repos, before you start a change, before you file an issue for work you find, and before you open or finish a PR. Load it on its own before your first gh command for these, since the plugin's hook denies gh issue commands until it is loaded. Says which work gets an issue and how to write one, how the repo's issues, milestones and GitHub Projects board work, and how its script files issues onto the board, moves items, sets their priority and milestone, and makes milestones and sub-issues, so the board stays true as you work. When the user asks to start or file an issue, the start and file skills load it; the show skill says where a project stands, update posts the board's status update, and plan breaks a goal into issues and reviews the milestones. When the repo has no board, it offers /github-tracking:init.
-argument-hint: "[show | file DESCRIPTION | start ISSUE | move ITEM... STATUS | priority ITEM PRIORITY | sub PARENT ISSUE... | update [STATUS] [FILE] | plan [GOAL]]"
+argument-hint: "[show | file DESCRIPTION | start [ISSUE] | move ITEM... STATUS | priority ITEM PRIORITY | sub PARENT ISSUE... | update [STATUS] [FILE] | plan [GOAL]]"
 allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *), Skill(github-tracking:show), Skill(github-tracking:start), Skill(github-tracking:file), Skill(github-tracking:update), Skill(github-tracking:plan)
 ---
 
@@ -59,7 +59,7 @@ When the first word of the skill's argument is one of these operations, do what 
 
 | Argument | What to do |
 | --- | --- |
-| `show`, `start ISSUE`, `file DESCRIPTION`, `update [STATUS] [FILE]` or `plan [GOAL]` | Load the skill of that name (`github-tracking:show`, `github-tracking:start`, `github-tracking:file`, `github-tracking:update` or `github-tracking:plan`) with the rest of the argument as its argument, and do what it says. |
+| `show`, `start [ISSUE]`, `file DESCRIPTION`, `update [STATUS] [FILE]` or `plan [GOAL]` | Load the skill of that name (`github-tracking:show`, `github-tracking:start`, `github-tracking:file`, `github-tracking:update` or `github-tracking:plan`) with the rest of the argument as its argument, and do what it says. |
 | `move ITEM... STATUS`, `priority ITEM PRIORITY` or `sub PARENT ISSUE...` | Run that command of `board.py` with the rest of the argument. |
 
 With no argument, or one whose first word isn't an operation, do what the user asked by the rest of this skill.
