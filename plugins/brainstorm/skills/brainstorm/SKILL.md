@@ -41,8 +41,16 @@ Ask with the AskUserQuestion tool. In each round:
 - Give each question 2 to 4 options. Put the option you recommend first, and add " (Recommended)" to its label.
 - In each option's description, say what picking it means for the plan.
 - When options don't fit, such as "What's the name of the tool you use now?", ask in plain text instead.
+- Put questions in the same round only when none of them depends on another's answer. If a question matters only for one answer to another question, hold it until that answer is in. Ask first the questions that other decisions depend on.
 
-Before each round, say in one line what you learned from the last one. Ask about what decides the plan, most important first:
+In the first round, also ask what the user needs to be able to decide when the brainstorm ends, such as "build it or not" or "which of two designs". That decision tells you when to stop.
+
+Before each round:
+
+1. Check whether the last answers raised anything the code, docs or issues could answer. Look it up instead of asking.
+2. Show the decision list: one line per decision so far, marked **decided** when the user chose it, or **proposed** when it's your suggestion they haven't confirmed. Add to it after every round and keep it short. Showing it each round keeps it in front of the user, and keeps it safe if the conversation gets compacted.
+
+Ask about what decides the plan, most important first:
 
 - **The real problem**: what's going wrong now, and for whom. A request for a tool is often a guess at the fix.
 - **Who it's for**: the user alone, a team or the public.
@@ -63,14 +71,21 @@ Your job is to find out what the user actually wants, not to agree with them.
 
 ## 5. Stop asking
 
-Stop when another answer wouldn't change your recommendation, or after about 5 rounds, whichever comes first. Then say:
+Stop at the first of these:
+
+- The decision the user named in the first round is settled.
+- The user says to stop.
+- Another answer wouldn't change your recommendation.
+- About 5 rounds have passed.
+
+Then say:
 
 - what you're still unsure of
 - what you assumed instead, for each one
 
 ## 6. Recommend and plan
 
-Write the result in this order:
+Build the result from the decision list. Write it in this order:
 
 1. **What you want**: a short summary of the problem and the goal.
 2. **Recommendation**: one recommendation, not a list of options, and why it fits the answers. If the best answer is an existing tool or doing nothing, say that.
