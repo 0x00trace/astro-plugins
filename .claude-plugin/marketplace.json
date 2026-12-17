@@ -66,6 +66,11 @@
       "name": "drive-terminal",
       "source": "./plugins/drive-terminal",
       "description": "Runs a program in its own kitty window on your screen and drives it like a person would - types, presses keys, waits for text, reads the screen and takes screenshots - so you can watch. For TUIs, interactive CLIs and test sessions of Claude Code."
+    },
+    {
+      "name": "brainstorm",
+      "source": "./plugins/brainstorm",
+      "description": "/brainstorm:brainstorm questions you about an idea in rounds, pushes back on vague answers and scope creep, and ends with one recommendation and a step-by-step plan saved to docs/plans/."
     }
   ]
 }
