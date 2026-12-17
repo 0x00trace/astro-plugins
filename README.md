@@ -3,7 +3,7 @@
 [![CI](https://github.com/0x00trace/astro-plugins/actions/workflows/ci.yml/badge.svg)](https://github.com/0x00trace/astro-plugins/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A [Claude Code plugin marketplace](https://code.claude.com/docs/en/plugins/overview) with twelve plugins for solo software projects. They keep a project's memory and GitHub board up to date, find and reproduce bugs, review changes with Codex, keep long sessions within a token budget, and let Claude Code, Codex and Antigravity hand each other work.
+A [Claude Code plugin marketplace](https://code.claude.com/docs/en/plugins/overview) with thirteen plugins for solo software projects. They keep a project's memory and GitHub board up to date, find and reproduce bugs, review changes with Codex, keep long sessions within a token budget, and let Claude Code, Codex and Antigravity hand each other work.
 
 ## Install
 
@@ -33,6 +33,7 @@ Some plugins need more setup. For example, trio registers its MCP server with a 
 
 | Plugin | What it does |
 | --- | --- |
+| [brainstorm](plugins/brainstorm/README.md) | `/brainstorm:brainstorm` questions you about an idea in rounds, pushes back on scope creep, and ends with one recommendation and a plan. |
 | [bug-hunt](plugins/bug-hunt/README.md) | `/bug-hunt:hunt` finds bugs and reproduces each one before it reports it: in a whole codebase one component at a time, in a path or area, or in a change that Claude Code's `/code-review` reviews first. |
 | [codex-review](plugins/codex-review/README.md) | `/codex-review:codex-review` is Claude Code's `/code-review` with Codex as the reviewer, with the same levels, targets and flags. |
 | [drive-terminal](plugins/drive-terminal/README.md) | Runs a program in its own kitty window on your screen and drives it like a person would, with screenshots, so you can watch: for TUIs, interactive CLIs and test sessions of Claude Code. |

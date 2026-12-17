@@ -1,0 +1,9 @@
+{
+  "name": "brainstorm",
+  "version": "0.1.0",
+  "description": "/brainstorm:brainstorm questions you about an idea in rounds, pushes back on vague answers and scope creep, and ends with one recommendation and a step-by-step plan saved to docs/plans/. It changes no code and files nothing.",
+  "author": {
+    "name": "0x00trace"
+  },
+  "license": "MIT"
+}
