@@ -24,7 +24,7 @@ Write everything in plain, everyday English: short sentences, simple words, no j
 Before the first question, read what could answer it, so you never ask what you could look up:
 
 - In a repo: CLAUDE.md, PROJECT.md, the README, files in `docs/` and `docs/plans/`, and the code the idea touches.
-- Open issues, with `gh issue list --json number,title,labels` when the repo has a GitHub remote. Look for issues the idea repeats or would close.
+- Open issues, when the repo has a GitHub remote: get its name with `gh repo view --json nameWithOwner`, then run `gh search issues --repo OWNER/NAME --state open --json number,title,labels`. Look for issues the idea repeats or would close. Use `gh search issues`, not `gh issue list`: the github-tracking plugin's hook blocks `gh issue` commands until its track skill is loaded, and that skill's rules about filing issues don't belong in a brainstorm.
 - Tools that might already do the job: the session's skills and slash commands, installed plugins, and Claude Code built-ins such as plan mode, hooks and settings.
 
 Keep it short: a few minutes of reading, not a full audit.
@@ -81,7 +81,7 @@ Write the result in this order:
 
 Save it as Markdown:
 
-- In a repo: `docs/plans/<topic>.md` at the repo root, with a short kebab-case topic such as `docs/plans/offline-sync.md`. If that file exists, add `-2` to the name. Don't commit it.
+- In a repo: `docs/plans/<topic>.md` at the repo root, with a short kebab-case topic such as `docs/plans/offline-sync.md`. Never write over a file that exists: if the name is taken, add the next free number, such as `-2`, then `-3`. Don't commit it.
 - Outside a repo: in the session's scratchpad directory if it has one, or else show the plan in your reply only.
 
 Show the user the summary and recommendation, and the path to the file.
