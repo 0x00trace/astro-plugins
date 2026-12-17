@@ -47,7 +47,7 @@ In the first round, also ask what the user needs to be able to decide when the b
 
 Before each round:
 
-1. Check whether the last answers raised anything the code, docs or issues could answer. Look it up instead of asking.
+1. Check whether the last answers raised anything the code, docs or issues could answer. Look it up instead of asking, and keep it quick, as in Step 1.
 2. Show the decision list: one line per decision so far, marked **decided** when the user chose it, or **proposed** when it's your suggestion they haven't confirmed. Add to it after every round and keep it short. Showing it each round keeps it in front of the user, and keeps it safe if the conversation gets compacted.
 
 Ask about what decides the plan, most important first:
@@ -73,7 +73,7 @@ Your job is to find out what the user actually wants, not to agree with them.
 
 Stop at the first of these:
 
-- The decision the user named in the first round is settled.
+- The decision the user named in the first round is settled, and you know what "done" looks like.
 - The user says to stop.
 - Another answer wouldn't change your recommendation.
 - About 5 rounds have passed.
@@ -92,7 +92,7 @@ Build the result from the decision list. Write it in this order:
 3. **Left out**: what you're leaving out, and why.
 4. **Risks**: what could go wrong, and how you'd know.
 5. **Plan**: numbered steps. Each step is small enough to finish and check on its own, and says how to check it.
-6. **Assumptions**: what you assumed in Step 5.
+6. **Assumptions**: what you assumed in Step 5, and every item still marked **proposed** on the decision list. Never state a proposed item as decided.
 
 Save it as Markdown:
 
