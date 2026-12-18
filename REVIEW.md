@@ -14,7 +14,7 @@ Each folder in `plugins/` is a Claude Code plugin: skills, hooks, and the Python
 - Two parts of a plugin contradict each other: a skill and its README, a skill and a hook, or two skills that claim the same trigger.
 
 ## Always check
-<!-- Bug classes this repo has shipped before. -->
+- For PR reminder hooks, check the command boundary with a quoted multiline body followed by `--dry-run`, an apostrophe in a heredoc, and `&&` followed by a newline and another command. Single-line examples miss both skipped reminders and false positives.
 
 ## Skip
 - `plugins/*/evals/fixtures/`: their bugs and failing tests are planted on purpose.

@@ -85,12 +85,17 @@ class TrackingHooks(unittest.TestCase):
         for command in (
             "gh pr create --title Fix --body-file - <<'EOF'\nIt's ready.\nEOF",
             "gh pr create --fill\ngh pr view --web",
+            "gh pr create --fill # PR\ngh pr view --web",
+            "gh pr create --fill;\ngh pr view --web",
+            "gh pr create --fill &&\ngh pr view --web",
             "gh pr create --body-file - <<EOF\n--help\nEOF",
         ):
             with self.subTest(command=command):
                 self.assertIsNotNone(self.invoke(command, "PostToolUse"))
         preview = "gh pr create --body-file - <<EOF --dry-run\nIt's ready.\nEOF"
         self.assertIsNone(self.invoke(preview, "PostToolUse"))
+        multiline = "gh pr create --body '\nsummary' --dry-run"
+        self.assertIsNone(self.invoke(multiline, "PostToolUse"))
 
     def test_reminder_only_for_real_pr_actions(self):
         for action in ("create", "merge --auto"):

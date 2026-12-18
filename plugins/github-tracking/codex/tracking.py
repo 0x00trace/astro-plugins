@@ -42,8 +42,12 @@ def pr_action(command, head):
         )
         args.whitespace = " \t\r"
         args.whitespace_split = True
+        args.commenters = ""  # shlex would skip the newline after a comment.
         for arg in args:
-            if arg.startswith("\n") or arg in (";", "&&", "||", "|", "&", ")"):
+            if arg in ("-t", "--title", "-b", "--body", "-s", "--subject"):
+                next(args, None)  # A quoted value can look like a flag or separator.
+                continue
+            if arg.startswith("#") or re.fullmatch(r"[;&|)\n]+", arg):
                 return True
             if arg.removesuffix("=true") in (
                 "-h",
