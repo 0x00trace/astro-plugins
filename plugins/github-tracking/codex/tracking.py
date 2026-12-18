@@ -35,10 +35,15 @@ def subagent(transcript):
 def pr_action(command, head):
     """Exclude help, previews, browser launches and cancellation of auto-merge."""
     for match in PR.finditer(head):
-        args = shlex.shlex(command[match.end() :], posix=True, punctuation_chars=True)
+        # Stop at an unquoted newline, before a heredoc body or a later command.
+        # Keep scanning the first line for flags after a heredoc delimiter.
+        args = shlex.shlex(
+            command[match.end() :], posix=True, punctuation_chars="();<>|&\n"
+        )
+        args.whitespace = " \t\r"
         args.whitespace_split = True
         for arg in args:
-            if arg in (";", "&&", "||", "|", "&", ")"):
+            if arg.startswith("\n") or arg in (";", "&&", "||", "|", "&", ")"):
                 return True
             if arg.removesuffix("=true") in (
                 "-h",

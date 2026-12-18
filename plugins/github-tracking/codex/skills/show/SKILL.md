@@ -13,7 +13,8 @@ Report discrepancies with a proposed fix. A report makes no changes. Apply a fix
 
 | Board mark | Interpretation and action |
 | --- | --- |
-| `(closed)`, `(merged)` or `Not on the board` | `board.py sync` reconciles the entire board, adds missing open issues and adds reviewable PRs that GitHub links to no open issue. A single requested move can use `board.py move N Done` instead. |
+| `(closed)` or `(merged)` | For a single requested move use `board.py move N Done`. Use `board.py sync` only to reconcile the entire board. |
+| `Not on the board` | For a single missing open issue use `board.py move N Todo` unless a reviewable PR closes it. For that issue or a reviewable PR without an open issue, use `board.py move N 'In Review'` (In Progress if the board lacks In Review). Use `board.py sync` for the entire board. |
 | `(open)` at Done | Check whether work remains. Propose moving it to Todo or closing it. |
 | `(PR #41 merged)` on an open issue | Check `gh pr view 41 --json baseRefName,state`. It may have merged into another branch. Verify the work reached the default branch before closing the issue with `gh issue close N` when authorized. If needed move it to Done. Use the PR's repo for the PR and the issue's repo for the issue. For `o/other#7` add `--repo o/other` to its `gh` command. |
 | `(2 of 5 ticked)` or criteria outside a heading | Verify remaining criteria before using `board.py tick N 3 4`. Ask before repairing an unrecognized heading to `### Acceptance criteria`. |
