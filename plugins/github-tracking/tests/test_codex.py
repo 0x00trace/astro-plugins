@@ -86,6 +86,10 @@ class TrackingHooks(unittest.TestCase):
             "gh pr create --title Fix --body-file - <<'EOF'\nIt's ready.\nEOF",
             "gh pr create --fill\ngh pr view --web",
             "gh pr create --fill # PR\ngh pr view --web",
+            "gh pr create --fill #don't forget",
+            "gh pr create --fill\n(gh pr view --web)",
+            "gh pr create --fill\n>log gh pr view --web",
+            "gh pr merge 42 -s && gh pr view --web",
             "gh pr create --fill;\ngh pr view --web",
             "gh pr create --fill &&\ngh pr view --web",
             "gh pr create --body-file - <<EOF\n--help\nEOF",
@@ -94,6 +98,8 @@ class TrackingHooks(unittest.TestCase):
                 self.assertIsNotNone(self.invoke(command, "PostToolUse"))
         preview = "gh pr create --body-file - <<EOF --dry-run\nIt's ready.\nEOF"
         self.assertIsNone(self.invoke(preview, "PostToolUse"))
+        label = "gh pr create --fill --label '#bug' --dry-run"
+        self.assertIsNone(self.invoke(label, "PostToolUse"))
         multiline = "gh pr create --body '\nsummary' --dry-run"
         self.assertIsNone(self.invoke(multiline, "PostToolUse"))
 
@@ -102,7 +108,13 @@ class TrackingHooks(unittest.TestCase):
             result = self.invoke(f"gh pr {action}", "PostToolUse")
             self.assertIn(str(TRACK), result["additionalContext"])
             self.assertNotIn("permissionDecision", result)
-        for action in ("create --dry-run", "merge --disable-auto", "view", "merge -h"):
+        for action in (
+            "create --dry-run",
+            "merge --disable-auto",
+            "merge -s --help",
+            "view",
+            "merge -h",
+        ):
             self.assertIsNone(self.invoke(f"gh pr {action}", "PostToolUse"))
         self.assertIsNone(
             self.invoke("gh pr create", "PostToolUse", tool_response={"exit_code": 1})

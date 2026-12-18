@@ -32,31 +32,25 @@ def subagent(transcript):
     )
 
 
+# Match complete words before dropping quotes. A leading # starts a comment
+# only at a word boundary. Stop before the next command or heredoc body.
+PR_WORD = re.compile(
+    r"""(?P<end>[;&|)\n#])|(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[<>]&|[^\\'"\s;&|)])+"""
+)
+PREVIEW = {"-h", "--help", "--dry-run", "-w", "--web", "--disable-auto"}
+
+
 def pr_action(command, head):
-    """Exclude help, previews, browser launches and cancellation of auto-merge."""
+    """Remind after create or merge, excluding previews and cancellations."""
     for match in PR.finditer(head):
-        # Stop at an unquoted newline, before a heredoc body or a later command.
-        # Keep scanning the first line for flags after a heredoc delimiter.
-        args = shlex.shlex(
-            command[match.end() :], posix=True, punctuation_chars="();<>|&\n"
-        )
-        args.whitespace = " \t\r"
-        args.whitespace_split = True
-        args.commenters = ""  # shlex would skip the newline after a comment.
-        for arg in args:
-            if arg in ("-t", "--title", "-b", "--body", "-s", "--subject"):
-                next(args, None)  # A quoted value can look like a flag or separator.
-                continue
-            if arg.startswith("#") or re.fullmatch(r"[;&|)\n]+", arg):
+        words = PR_WORD.finditer(command, match.end())
+        for word in words:
+            if word["end"]:
                 return True
-            if arg.removesuffix("=true") in (
-                "-h",
-                "--help",
-                "--dry-run",
-                "-w",
-                "--web",
-                "--disable-auto",
-            ):
+            arg = word[0]
+            if arg in ("-t", "--title", "--subject", "-b", "--body"):
+                next(words, None)
+            elif arg.strip("'\"").removesuffix("=true") in PREVIEW:
                 break
         else:
             return True
