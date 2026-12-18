@@ -32,25 +32,79 @@ def subagent(transcript):
     )
 
 
-# Match complete words before dropping quotes. A leading # starts a comment
-# only at a word boundary. Stop before the next command or heredoc body.
-PR_WORD = re.compile(
-    r"""(?P<end>[;&|)\n#])|(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[<>]&|[^\\'"\s;&|)])+"""
-)
+HEREDOC = re.compile(r"""<<-?[ \t]*(['"]?)([\w.-]+)\1[ \t]*\n""")
+
+
+def pr_arguments(text):
+    """Read literal arguments up to the next command. Never evaluate shell input."""
+    word = []
+    quote = ""
+    outer_quotes = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        i += 1
+        if ch == "\\" and quote != "'":
+            word.append(text[i : i + 1])
+            i += 1
+        elif ch == quote:
+            quote = ""
+        elif ch == "$" and quote != "'" and text.startswith("(", i):
+            # A substitution has its own quoting, even inside a quoted body.
+            outer_quotes.append(quote)
+            quote = ""
+            word.append("$()")
+            i += 1
+        elif quote:
+            word.append(ch)
+        elif ch in "'\"":
+            quote = ch
+            word.append("")  # Preserve an empty quoted argument.
+        elif outer_quotes:
+            # Common PR body: "$(cat <<'EOF' ... EOF ... )". Quotes and
+            # parentheses in the document are prose, not shell syntax.
+            doc = HEREDOC.match(text, i - 1) if ch == "<" else None
+            if doc:
+                end = re.compile(r"(?m)^\t*" + re.escape(doc[2]) + "$")
+                marker = end.search(text, doc.end())
+                if marker:
+                    i = marker.end()
+            elif ch == "(":
+                outer_quotes.append("")
+            elif ch == ")":
+                quote = outer_quotes.pop()
+        elif ch == "#" and not word:
+            break
+        elif ch in "<>" or (ch == "&" and text.startswith(">", i)):
+            # Redirects can touch flags on either side. >& and &> aren't separators.
+            if word:
+                yield "".join(word)
+                word.clear()
+            if ch != "&" and text.startswith("&", i):
+                i += 1
+        elif ch in ";&|)\n":
+            break
+        elif ch in " \t\r":
+            if word:
+                yield "".join(word)
+                word.clear()
+        else:
+            word.append(ch)
+    if word:
+        yield "".join(word)
+
+
 PREVIEW = {"-h", "--help", "--dry-run", "-w", "--web", "--disable-auto"}
 
 
 def pr_action(command, head):
     """Remind after create or merge, excluding previews and cancellations."""
     for match in PR.finditer(head):
-        words = PR_WORD.finditer(command, match.end())
-        for word in words:
-            if word["end"]:
-                return True
-            arg = word[0]
+        args = pr_arguments(command[match.end() :])
+        for arg in args:
             if arg in ("-t", "--title", "--subject", "-b", "--body"):
-                next(words, None)
-            elif arg.strip("'\"").removesuffix("=true") in PREVIEW:
+                next(args, None)
+            elif arg.removesuffix("=true") in PREVIEW:
                 break
         else:
             return True

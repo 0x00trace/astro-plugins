@@ -103,6 +103,20 @@ class TrackingHooks(unittest.TestCase):
         multiline = "gh pr create --body '\nsummary' --dry-run"
         self.assertIsNone(self.invoke(multiline, "PostToolUse"))
 
+    def test_preview_flags_with_redirection_quotes_and_substitutions(self):
+        for command in (
+            "gh pr create --body \"$(cat <<'END'\nIt's ready.\nEND\n)\" --dry-run",
+            "gh pr create --fill --dry-run>/dev/null",
+            "gh pr merge 42 --disable-auto>>log",
+            "gh pr create --fill &>/tmp/preview --dry-run",
+            'gh pr create --fill --dry-run="true"',
+            "gh pr merge 42 --disable-auto='true'",
+            'gh pr create --body "$(printf "first\nsecond")" --dry-run',
+            'gh pr create --body "$(cat <<\'EOF\'\n"first\nsecond"\nEOF\n)" --dry-run',
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(self.invoke(command, "PostToolUse"))
+
     def test_reminder_only_for_real_pr_actions(self):
         for action in ("create", "merge --auto"):
             result = self.invoke(f"gh pr {action}", "PostToolUse")
