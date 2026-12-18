@@ -52,7 +52,7 @@ IN_REVIEW = ("In Review", "BLUE", "Its pull request is open and waiting for revi
 WAITING = (
     "Waiting on you",
     "ORANGE",
-    "Claude asked you a question on it and waits for your answer",
+    "Work is waiting for your answer to a question",
 )
 # The statuses views gives a board, in the order show says they're missing.
 STATUSES = (WAITING, IN_REVIEW)
