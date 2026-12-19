@@ -86,7 +86,7 @@ class CodexMarketplace(unittest.TestCase):
             )
         # The same release instructions cover all supported client manifests.
         links = re.findall(r"\]\(([^)]+)\)", overview)
-        self.assertIn("CLAUDE.md#releasing", links)
+        self.assertIn("AGENTS.md#releasing", links)
 
 
 if __name__ == "__main__":
