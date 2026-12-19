@@ -3,7 +3,7 @@
 [![CI](https://github.com/0x00trace/astro-plugins/actions/workflows/ci.yml/badge.svg)](https://github.com/0x00trace/astro-plugins/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Four plugins for [Codex](https://developers.openai.com/plugins/build/plugins) and thirteen for [Claude Code](https://code.claude.com/docs/en/plugins/overview) share this repository. They keep a project's memory and GitHub board up to date, find and reproduce bugs, review changes with Codex, keep long sessions within a token budget, and let Claude Code, Codex and Antigravity hand each other work.
+Five plugins for [Codex](https://developers.openai.com/plugins/build/plugins) and fourteen for [Claude Code](https://code.claude.com/docs/en/plugins/overview) share this repository. They help make games, keep a project's memory and GitHub board up to date, find and reproduce bugs, review changes with Codex, keep long sessions within a token budget, and let Claude Code, Codex and Antigravity hand each other work.
 
 ## Install for Codex
 
@@ -15,6 +15,7 @@ Install the plugins you want, then open a new session.
 codex plugin add brainstorm@astro-plugins
 codex plugin add bug-hunt@astro-plugins
 codex plugin add drive-terminal@astro-plugins
+codex plugin add gamecraft@astro-plugins
 codex plugin add github-tracking@astro-plugins
 codex plugin list
 ```
@@ -24,6 +25,7 @@ codex plugin list
 | `$brainstorm:brainstorm Should we support offline editing?` | Ask questions in rounds and save a plan to `docs/plans/`. Invoke this skill explicitly. |
 | `$bug-hunt:hunt diff` | Review the changes, try focused reproductions and separate confirmed bugs from suspicions. Omit the target for the whole project. |
 | `$drive-terminal:drive Show me a Python REPL in kitty and print 6 * 7` | Open a dedicated terminal, type, wait for output and close the window. Requires a graphical desktop. |
+| `$gamecraft:gamecraft Check the first minute of our Unity game on Linux.` | Choose the player build, test real controls and report what the evidence shows. |
 | `$github-tracking:doctor` or `$github-tracking:show` | Check the setup or summarize the board without changing it. Also includes `track`, `start`, `file`, `update`, `plan`, `triage`, `init` and `migrate`. |
 
 GitHub Tracking needs a signed-in GitHub CLI with the `project` scope. Review its pre-issue hook with `/hooks` in the Codex CLI. With a readable session transcript, the trusted hook can pause `gh issue` until Codex reads the tracking rules. It never approves commands or contacts GitHub. The `track` skill covers PR follow-up without an automatic post-PR reminder. If you already have a local port, enable only one copy to avoid duplicate skills and hooks.
@@ -60,6 +62,7 @@ Some plugins need more setup. For example, trio registers its MCP server with a 
 | [bug-hunt](plugins/bug-hunt/README.md) | `/bug-hunt:hunt` finds bugs and reproduces each one before it reports it: in a whole codebase one component at a time, in a path or area, or in a change that Claude Code's `/code-review` reviews first. |
 | [codex-review](plugins/codex-review/README.md) | `/codex-review:codex-review` is Claude Code's `/code-review` with Codex as the reviewer, with the same levels, targets and flags. |
 | [drive-terminal](plugins/drive-terminal/README.md) | Runs a program in its own kitty window on your screen and drives it like a person would, with screenshots, so you can watch: for TUIs, interactive CLIs and test sessions of Claude Code. |
+| [gamecraft](plugins/gamecraft/README.md) | `/gamecraft:gamecraft` builds, tunes and tests games in Godot, Unity, Unreal Engine and browsers, from a first playable to gameplay footage and distribution. |
 | [github-tracking](plugins/github-tracking/README.md) | Keeps a repository's GitHub issues, milestones and Projects board up to date while Claude works. Sets up the board and its views, and moves a repository's corkboard items onto it. |
 | [global-memory](plugins/global-memory/README.md) | Memories that apply in every project, kept in `~/.claude/memory` and loaded into each session, with a `/global-memory` menu to browse, read and delete them. |
 | [long-run](plugins/long-run/README.md) | Keeps token use down in a session that works toward one goal for hours or days: compaction at 100k tokens, a worker subagent for each step, and a report of where the tokens went. Also runs in Antigravity. |
@@ -72,8 +75,8 @@ Some plugins need more setup. For example, trio registers its MCP server with a 
 
 ## Requirements
 
-- Codex or Claude Code for the four shared plugins. The other nine use Claude Code, and long-run also supports Antigravity.
-- Python 3.11 or later for the plugins that run Python scripts: bug-hunt, drive-terminal, github-tracking, long-run, memory and trio. The scripts use only the standard library, so there is nothing to install.
+- Codex or Claude Code for the five shared plugins. The other nine use Claude Code, and long-run also supports Antigravity.
+- Python 3.11 or later for the plugins that run Python scripts: bug-hunt, drive-terminal, gamecraft, github-tracking, long-run, memory and trio. The scripts use only the standard library, so there is nothing to install.
 
 Some plugins also need these:
 
@@ -149,4 +152,4 @@ CI runs on every pull request and every push to `main`. It runs the Python tests
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) except [Gamecraft](plugins/gamecraft/LICENSE), which uses Apache-2.0.
