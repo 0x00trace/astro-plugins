@@ -8,12 +8,12 @@ Read `project.godot` for the main scene, features, input map, autoloads, window 
 
 ## Run a focused check
 
-Follow project commands first. With a matching `gdh` install, substitute a real test, replay file or scene. Use fresh output outside the import tree. Check the recorded outputs in an existing scenario before replaying it.
+Follow project commands first. With a matching `gdh` install, substitute a real test, replay file or scene. Set `PROJECT` to the selected game and `OUT` to a new, empty directory outside the project for each run. Use absolute paths. Inspect a scenario's steps and output paths before replaying it. Confirm its project matches the selected one because `--project` overrides the recorded root. Even a failed scenario can replace earlier reports in the default directory.
 
 ```sh
-gdh test --project "$PROJECT" res://test/test_player.gd
-gdh scenario run "$SCENARIO"
-gdh capture --project "$PROJECT" --scene res://levels/arena.tscn --out "$OUT"
+gdh test --project "$PROJECT" res://test/test_player.gd --out "$OUT/tests"
+gdh scenario run "$SCENARIO" --project "$PROJECT" --out "$OUT/scenario"
+gdh capture --project "$PROJECT" --scene res://levels/arena.tscn --out "$OUT/capture"
 ```
 
 Otherwise use the existing GUT, gdUnit or project runner. A project with a SceneTree test script can use `godot --headless --path "$PROJECT" --script res://tests/check.gd`. Verify failures propagate to the exit code. For C# build with the project's matching SDK before running. A headless pass covers logic. Shaders, GPU readback, HUD and frame pacing require a rendered run. Launch `godot --path "$PROJECT"` to follow the actual menu. Confirm the same route in the exported game for delivery.
