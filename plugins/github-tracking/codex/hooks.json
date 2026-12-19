@@ -1,19 +1,7 @@
 {
-  "description": "Read tracking rules before gh issue and check the board after PR commands. These hooks never approve commands or contact GitHub.",
+  "description": "Read the tracking rules before gh issue. This hook never approves commands or contacts GitHub.",
   "hooks": {
     "PreToolUse": [
-      {
-        "matcher": "^Bash$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 -I -B \"$PLUGIN_ROOT/codex/tracking.py\" 2>/dev/null || true",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "PostToolUse": [
       {
         "matcher": "^Bash$",
         "hooks": [

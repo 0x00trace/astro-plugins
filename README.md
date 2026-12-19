@@ -26,7 +26,7 @@ codex plugin list
 | `$drive-terminal:drive Show me a Python REPL in kitty and print 6 * 7` | Open a dedicated terminal, type, wait for output and close the window. Requires a graphical desktop. |
 | `$github-tracking:doctor` or `$github-tracking:show` | Check the setup or summarize the board without changing it. Also includes `track`, `start`, `file`, `update`, `plan`, `triage`, `init` and `migrate`. |
 
-GitHub Tracking needs a signed-in GitHub CLI with the `project` scope. Review its two hooks with `/hooks` in the Codex CLI. If trusted, they can remind Codex to read the tracking rules before `gh issue` and to verify the result after PR creation or merging. The first check depends on a readable session transcript. Neither hook approves commands or contacts GitHub. If you already have a local port, enable only one copy to avoid duplicate skills and hooks.
+GitHub Tracking needs a signed-in GitHub CLI with the `project` scope. Review its pre-issue hook with `/hooks` in the Codex CLI. With a readable session transcript, the trusted hook can pause `gh issue` until Codex reads the tracking rules. It never approves commands or contacts GitHub. The `track` skill covers PR follow-up without an automatic post-PR reminder. If you already have a local port, enable only one copy to avoid duplicate skills and hooks.
 
 ## Install for Claude Code
 

@@ -1,4 +1,4 @@
-"""Run Codex's installed hook commands against synthetic session logs, without gh."""
+"""Run Codex's installed hook command against synthetic session logs, without gh."""
 
 import json
 import os
@@ -40,15 +40,15 @@ class TrackingHooks(unittest.TestCase):
         with self.log.open("a") as out:
             print(json.dumps({"type": "response_item", "payload": item}), file=out)
 
-    def invoke(self, command, event="PreToolUse", **fields):
+    def invoke(self, command, **fields):
         payload = {
             "tool_name": "Bash",
-            "hook_event_name": event,
+            "hook_event_name": "PreToolUse",
             "tool_input": {"command": command},
             "transcript_path": str(self.log),
             **fields,
         }
-        hook = HOOKS[event][0]["hooks"][0]
+        hook = HOOKS["PreToolUse"][0]["hooks"][0]
         result = subprocess.run(
             ["sh", "-c", hook["command"]],
             cwd=self.log.parent,
@@ -60,6 +60,11 @@ class TrackingHooks(unittest.TestCase):
             timeout=hook["timeout"],
         )
         return json.loads(result.stdout or "{}").get("hookSpecificOutput")
+
+    def test_registers_only_the_issue_guard(self):
+        self.assertEqual(list(HOOKS), ["PreToolUse"])
+        self.assertIsNone(self.invoke("gh pr create --fill"))
+        self.assertIsNone(self.invoke("gh pr merge 42 -s"))
 
     def test_waits_for_full_track_read(self):
         self.record(type="function_call_output", output="# Track work on GitHub")
@@ -80,59 +85,6 @@ class TrackingHooks(unittest.TestCase):
         self.assertIsNone(self.invoke("gh issue list", agent_id="child"))
         self.assertIsNone(self.invoke("echo 'gh issue list'"))
         self.assertIsNone(self.invoke("gh issue list", transcript_path=""))
-
-    def test_only_parse_arguments_on_the_pr_command(self):
-        for command in (
-            "gh pr create --title Fix --body-file - <<'EOF'\nIt's ready.\nEOF",
-            "gh pr create --fill\ngh pr view --web",
-            "gh pr create --fill # PR\ngh pr view --web",
-            "gh pr create --fill #don't forget",
-            "gh pr create --fill\n(gh pr view --web)",
-            "gh pr create --fill\n>log gh pr view --web",
-            "gh pr merge 42 -s && gh pr view --web",
-            "gh pr create --fill;\ngh pr view --web",
-            "gh pr create --fill &&\ngh pr view --web",
-            "gh pr create --body-file - <<EOF\n--help\nEOF",
-        ):
-            with self.subTest(command=command):
-                self.assertIsNotNone(self.invoke(command, "PostToolUse"))
-        preview = "gh pr create --body-file - <<EOF --dry-run\nIt's ready.\nEOF"
-        self.assertIsNone(self.invoke(preview, "PostToolUse"))
-        label = "gh pr create --fill --label '#bug' --dry-run"
-        self.assertIsNone(self.invoke(label, "PostToolUse"))
-        multiline = "gh pr create --body '\nsummary' --dry-run"
-        self.assertIsNone(self.invoke(multiline, "PostToolUse"))
-
-    def test_preview_flags_with_redirection_quotes_and_substitutions(self):
-        for command in (
-            "gh pr create --body \"$(cat <<'END'\nIt's ready.\nEND\n)\" --dry-run",
-            "gh pr create --fill --dry-run>/dev/null",
-            "gh pr merge 42 --disable-auto>>log",
-            "gh pr create --fill &>/tmp/preview --dry-run",
-            'gh pr create --fill --dry-run="true"',
-            "gh pr merge 42 --disable-auto='true'",
-            'gh pr create --body "$(printf "first\nsecond")" --dry-run',
-            'gh pr create --body "$(cat <<\'EOF\'\n"first\nsecond"\nEOF\n)" --dry-run',
-        ):
-            with self.subTest(command=command):
-                self.assertIsNone(self.invoke(command, "PostToolUse"))
-
-    def test_reminder_only_for_real_pr_actions(self):
-        for action in ("create", "merge --auto"):
-            result = self.invoke(f"gh pr {action}", "PostToolUse")
-            self.assertIn(str(TRACK), result["additionalContext"])
-            self.assertNotIn("permissionDecision", result)
-        for action in (
-            "create --dry-run",
-            "merge --disable-auto",
-            "merge -s --help",
-            "view",
-            "merge -h",
-        ):
-            self.assertIsNone(self.invoke(f"gh pr {action}", "PostToolUse"))
-        self.assertIsNone(
-            self.invoke("gh pr create", "PostToolUse", tool_response={"exit_code": 1})
-        )
 
 
 if __name__ == "__main__":
