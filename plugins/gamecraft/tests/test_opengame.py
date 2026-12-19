@@ -25,6 +25,22 @@ class OpenGamePreflight(unittest.TestCase):
         self.assertIn("`submit`", rule)
         self.assertIn("stop", rule)
 
+    def test_external_data_changes_require_new_approval(self):
+        # A Unity data file may be delivered outside the unchanged boot ZIP.
+        fields = set(re.findall(r"`(data\.[\w.]+)`", self.preflight))
+        checked = {
+            "data.packaging.treeSha256": "same-boot",
+            "data.delivery": "unity-assets-v1",
+            "data.inputDigest": "approved",
+        }
+        for key in ("data.inputDigest", "data.delivery"):
+            with self.subTest(changed=key):
+                updated = {**checked, key: "different"}
+                self.assertTrue(
+                    any(checked.get(k) != updated.get(k) for k in fields),
+                    f"approved fields {fields} miss a change to {key}",
+                )
+
     def test_digest_approval_does_not_allow_an_implicit_rebuild(self):
         # A default deploy may rerun a nondeterministic manifest build.
         rules = [s for s in self.preflight.splitlines() if "--no-build" in s]
