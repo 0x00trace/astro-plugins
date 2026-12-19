@@ -119,7 +119,7 @@ plugins/<name>/
   evals/                          cases for claude plugin eval
 .claude/skills/try-plugin/        a skill to try a plugin in a second Claude Code session
 .github/                          CI and its scripts
-CLAUDE.md                         how to check and release a change
+AGENTS.md                         how to check and release a change
 REVIEW.md                         what a code review of a change looks for
 ```
 
@@ -168,8 +168,8 @@ CI runs on every pull request and every push to `main`. It runs the Python tests
 ## Making a change
 
 1. Start from a GitHub issue, on a branch named `<type>/<issue>-<topic>`, such as `fix/48-editor-integers`.
-2. Check the change with the commands above. [`CLAUDE.md`](CLAUDE.md) has the full rules, and [`REVIEW.md`](REVIEW.md) says what a review looks for.
-3. Keep existing versions unchanged in the feature PR. For a requested release, follow the [release PR instructions](CLAUDE.md#releasing) and match versions across all supported client manifests. Neither marketplace catalog contains versions.
+2. Check the change with the commands above. [`AGENTS.md`](AGENTS.md) has the full rules, and [`REVIEW.md`](REVIEW.md) says what a review looks for.
+3. Keep existing versions unchanged in the feature PR. For a requested release, follow the [release PR instructions](AGENTS.md#releasing) and match versions across all supported client manifests. Neither marketplace catalog contains versions.
 
 ## License
 

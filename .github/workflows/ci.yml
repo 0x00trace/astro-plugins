@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.11 is the oldest Python the skills' scripts must run on (see CLAUDE.md).
+        # 3.11 is the oldest Python the skills' scripts must run on (see AGENTS.md).
         python: ["3.11", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,7 +56,7 @@ jobs:
       - name: Test the CI scripts
         run: python -m unittest discover -s .github/scripts
 
-      # One plugin at a time, as CLAUDE.md says: a discover over all of plugins/ would also
+      # One plugin at a time, as AGENTS.md says: a discover over all of plugins/ would also
       # find the eval fixtures' tests, some of which fail on purpose.
       - name: Run each plugin's tests
         run: |
