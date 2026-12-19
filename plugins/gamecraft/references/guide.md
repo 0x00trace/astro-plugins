@@ -27,5 +27,9 @@ Keep the source engine for exports. A Unity browser game still uses the Unity gu
 | Lag, jitter, hit feedback, camera or replay | [Game feel](craft/feel.md) |
 | Boot, loading stalls, frame time, memory or crashes | [Performance and stability](craft/performance.md) |
 | Reproduce a claim, capture evidence or judge a build | [Verification and capture](craft/verification.md) |
+| Lighting, exposure, composition, surfaces or floating props | [Look and scene audit](craft/look.md) |
+| Painted, low-poly, retro 3D, lo-fi, retro PC or cel-shaded art | [Style recipes and shader placement](craft/styles.md) |
+| Source, generate, import or validate models, materials and sprites | [Asset pipeline and GameForge](craft/assets.md) |
+| Character design, rigs, retargeting, foot sliding, hands or clipping | [Characters](craft/characters.md) |
 
 For a full game, alternate play, fixes and captures. Prioritize a working loop, readable world, satisfying response, reachable content and usable menus. Compare the actual output against the agreed bar. For a focused change, check its nearest regression risk. Report the build, test route, observations, limitations and next thing to try. Keep unverified, failed and passed cases separate.
