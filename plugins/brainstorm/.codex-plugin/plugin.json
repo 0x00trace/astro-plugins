@@ -1,0 +1,25 @@
+{
+  "name": "brainstorm",
+  "version": "0.1.0",
+  "description": "Explore an idea in short rounds of questions. Test assumptions, agree on scope and save one recommendation with a step-by-step plan.",
+  "author": {
+    "name": "0x00trace"
+  },
+  "license": "MIT",
+  "skills": "./codex/skills/",
+  "interface": {
+    "displayName": "Brainstorm",
+    "shortDescription": "Turn an idea into a plan",
+    "longDescription": "Explore an idea in short rounds of questions. Test assumptions, agree on scope and save one recommendation with a step-by-step plan.",
+    "developerName": "0x00trace",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "$brainstorm:brainstorm Help me decide whether to build an offline mode.",
+      "$brainstorm:brainstorm Compare two designs for this feature."
+    ]
+  }
+}

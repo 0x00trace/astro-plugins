@@ -1,0 +1,26 @@
+{
+  "name": "bug-hunt",
+  "version": "0.1.2",
+  "description": "Find and reproduce bugs in a codebase, component or diff. Check existing review findings with focused tests and report coverage.",
+  "author": {
+    "name": "0x00trace"
+  },
+  "license": "MIT",
+  "skills": "./codex/skills/",
+  "interface": {
+    "displayName": "Bug Hunt",
+    "shortDescription": "Reproduce bugs and verify review findings",
+    "longDescription": "Find and reproduce bugs in a codebase, component or diff. Check existing review findings with focused tests and report coverage.",
+    "developerName": "0x00trace",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Hunt for bugs in my changes.",
+      "Check this component for bugs.",
+      "Reproduce the findings from this review."
+    ]
+  }
+}

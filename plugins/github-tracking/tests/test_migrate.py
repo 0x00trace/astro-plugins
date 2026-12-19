@@ -279,6 +279,41 @@ class CorkboardRepo(RepoTest):
         )
 
 
+class MigrationLinkTest(CorkboardRepo):
+    def test_reject_linked_issue_input_before_any_write(self):
+        outside = self.root.parent / "private.md"
+        outside.write_text(item("EX-6", body="Private notes."))
+        (self.root / ".project/items/EX-6.md").symlink_to(outside)
+        code, _, err = self.run_migrate("scan")
+        self.assertNotEqual(code, 0)
+        self.assertIn("symlink", err)
+        self.assertEqual(self.gh.calls, [])
+
+    def test_leave_linked_text_and_ignore_files_alone(self):
+        for name, text in (
+            ("notes.md", "EX-1"),
+            ("mkdocs.yml", "docs_dir: .project/docs"),
+            (".customignore", ".project/\n"),
+        ):
+            outside = self.root.parent / name
+            outside.write_text(text)
+            (self.root / name).symlink_to(outside)
+        self.write({})
+        code, _, err = self.run_migrate("run")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.read("notes.md"), "EX-1")
+        self.assertEqual(self.read("mkdocs.yml"), "docs_dir: .project/docs")
+        self.assertEqual(self.read(".customignore"), ".project/\n")
+
+    def test_stop_before_planning_a_move_to_a_linked_docs_folder(self):
+        outside = self.root.parent / "elsewhere"
+        outside.mkdir()
+        (self.root / "docs").symlink_to(outside, target_is_directory=True)
+        code, _, err = self.run_migrate("scan")
+        self.assertNotEqual(code, 0)
+        self.assertIn("symlink", err)
+
+
 class ScanTest(CorkboardRepo):
     def test_scan_says_what_run_would_do_and_changes_nothing(self):
         before = {p: self.read(p) for p in self.tree()}

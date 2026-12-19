@@ -6608,8 +6608,7 @@ class Views(BoardTest):
                         {
                             "name": "Waiting on you",
                             "color": "ORANGE",
-                            "description": "Claude asked you a question on it and waits "
-                            "for your answer",
+                            "description": "Work is waiting for your answer to a question",
                         },
                         todo,
                         progress,

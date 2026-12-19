@@ -153,8 +153,27 @@ class Corkboard:
         return item.release or (parent.release if parent else "")
 
 
+def reject_link(path: Path) -> None:
+    """Corkboard inputs can become public issue text or move with the docs."""
+    if path.is_symlink():
+        raise Fail(f"can't migrate a symlink at {path}. Check its target first")
+
+
+def local_file(root: Path, path: Path) -> bool:
+    """Git can list a symlink, or a path whose parent was replaced by one."""
+    return (
+        not path.is_symlink()
+        and path.is_file()
+        and path.resolve() == path
+        and path.is_relative_to(root)
+    )
+
+
 def load_corkboard(root: Path) -> Corkboard | None:
     base = root / ".project"
+    reject_link(base)
+    for name in ("config.yml", "items", "releases", "docs"):
+        reject_link(base / name)
     if not (base / "config.yml").is_file() and not (base / "items").is_dir():
         return None
     config = {}
@@ -165,6 +184,7 @@ def load_corkboard(root: Path) -> Corkboard | None:
                 config[key.strip()] = unquote(value)
     items = {}
     for path in sorted((base / "items").glob("*.md")):
+        reject_link(path)
         fields, body = header(path.read_text(), path)
         parts = sections(body)
         known = {k: v for k, v in fields.items() if k in Item.__dataclass_fields__}
@@ -178,16 +198,17 @@ def load_corkboard(root: Path) -> Corkboard | None:
         items[item.id] = item
     releases = {}
     for path in sorted((base / "releases").glob("*.md")):
+        reject_link(path)
         fields, body = header(path.read_text(), path)
         releases[fields.get("name", path.stem)] = (
             body.strip(),
             path.relative_to(root).as_posix(),
         )
-    docs = (
-        sorted(p for p in (base / "docs").rglob("*") if p.is_file())
-        if (base / "docs").is_dir()
-        else []
-    )
+    docs = []
+    for path in sorted((base / "docs").rglob("*")):
+        reject_link(path)
+        if path.is_file():
+            docs.append(path)
     prefix = config.get("prefix") or (next(iter(items)).split("-")[0] if items else "")
     return Corkboard(prefix, config.get("name", root.name), items, releases, docs)
 
@@ -726,7 +747,7 @@ def tracked(root: Path, *suffixes: str) -> list[PurePosixPath]:
     return [
         PurePosixPath(p)
         for p in git(root, "ls-files", "-z").split("\0")
-        if p and (not suffixes or p.endswith(suffixes)) and (root / p).is_file()
+        if p and (not suffixes or p.endswith(suffixes)) and local_file(root, root / p)
     ]
 
 
@@ -1105,7 +1126,7 @@ def file_edits(p: Plan, links: dict, missing: set | None = None) -> dict:
     if p.docs_move:
         for name in ("mkdocs.yml", "mkdocs.yaml", "zensical.toml"):
             f = p.root / name
-            if f.is_file() and ".project/docs" in f.read_text():
+            if local_file(p.root, f) and ".project/docs" in f.read_text():
                 edits[PurePosixPath(name)] = (
                     f.read_text().replace(".project/docs", "docs"),
                     0,
@@ -1145,11 +1166,12 @@ def plan_files(p: Plan) -> None:
             # Worked out from the files as they are before the move, with every issue made.
             edits = file_edits(p, p.links)
             if p.docs_move:
+                reject_link(root / "docs")
                 if (root / "docs").is_dir():
                     (root / "docs").rmdir()
                 git(root, "mv", str(OLD_DOCS), str(NEW_DOCS))
             for path, (text, _) in edits.items():
-                (root / path).write_text(text)
+                write_local(root, root / path, text)
 
         p.do("; ".join(said), apply)
     if cork:
@@ -1165,8 +1187,15 @@ def plan_files(p: Plan) -> None:
             )
 
 
-def write_file(path: Path, text: str):
-    return lambda: path.write_text(text)
+def write_local(root: Path, path: Path, text: str) -> None:
+    # Recheck after the GitHub calls and any docs move.
+    if not local_file(root, path):
+        raise Fail(f"expected a regular file in this checkout at {path}")
+    path.write_text(text)
+
+
+def write_file(root: Path, path: Path, text: str):
+    return lambda: write_local(root, path, text)
 
 
 def plan_ignores(p: Plan) -> None:
@@ -1189,7 +1218,7 @@ def plan_ignores(p: Plan) -> None:
         if dropped:
             p.do(
                 f"remove the .project/ lines from {path}",
-                write_file(p.root / path, "".join(keep)),
+                write_file(p.root, p.root / path, "".join(keep)),
             )
 
 
@@ -1215,6 +1244,7 @@ def make_plan(root: Path, gh: GitHub, prefix: str | None = None) -> Plan:
             f"{len(p.cork.releases)} releases, {len(p.cork.docs)} docs, IDs {p.cork.prefix}-N"
         )
         if p.cork.docs:
+            reject_link(root / "docs")
             if (root / "docs").exists() and any((root / "docs").iterdir()):
                 p.notes.append(
                     "docs/ already has files, so .project/docs/ stays where it is: move its pages by hand"
@@ -1299,7 +1329,7 @@ def main(argv: list[str] | None = None, github=None) -> int:
             print("\n".join(f"  - {x}" for x in p.notes))
     except gb.Rerun as problem:
         # What the run did comes before the error when stdout, buffered in a pipe, and stderr
-        # go to one place, as when Claude runs it.
+        # go to one place.
         sys.stdout.flush()
         # A run finds what an earlier one made, such as an issue by its marker, and skips it.
         print(

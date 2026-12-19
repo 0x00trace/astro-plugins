@@ -1,0 +1,56 @@
+{
+  "name": "astro-plugins",
+  "interface": {
+    "displayName": "Astro Plugins"
+  },
+  "plugins": [
+    {
+      "name": "brainstorm",
+      "source": {
+        "source": "local",
+        "path": "./plugins/brainstorm"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    },
+    {
+      "name": "bug-hunt",
+      "source": {
+        "source": "local",
+        "path": "./plugins/bug-hunt"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    },
+    {
+      "name": "drive-terminal",
+      "source": {
+        "source": "local",
+        "path": "./plugins/drive-terminal"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    },
+    {
+      "name": "github-tracking",
+      "source": {
+        "source": "local",
+        "path": "./plugins/github-tracking"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

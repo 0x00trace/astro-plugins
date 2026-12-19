@@ -3,9 +3,32 @@
 [![CI](https://github.com/0x00trace/astro-plugins/actions/workflows/ci.yml/badge.svg)](https://github.com/0x00trace/astro-plugins/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A [Claude Code plugin marketplace](https://code.claude.com/docs/en/plugins/overview) with thirteen plugins for solo software projects. They keep a project's memory and GitHub board up to date, find and reproduce bugs, review changes with Codex, keep long sessions within a token budget, and let Claude Code, Codex and Antigravity hand each other work.
+Four plugins for [Codex](https://developers.openai.com/plugins/build/plugins) and thirteen for [Claude Code](https://code.claude.com/docs/en/plugins/overview) share this repository. They keep a project's memory and GitHub board up to date, find and reproduce bugs, review changes with Codex, keep long sessions within a token budget, and let Claude Code, Codex and Antigravity hand each other work.
 
-## Install
+## Install for Codex
+
+From a checkout of this repository, register the local marketplace with `codex plugin marketplace add "$PWD"`. To use the published repository instead, run `codex plugin marketplace add 0x00trace/astro-plugins` once the Codex catalog is on its default branch.
+
+Install the plugins you want, then open a new session.
+
+```sh
+codex plugin add brainstorm@astro-plugins
+codex plugin add bug-hunt@astro-plugins
+codex plugin add drive-terminal@astro-plugins
+codex plugin add github-tracking@astro-plugins
+codex plugin list
+```
+
+| Try in Codex chat | What to expect |
+| --- | --- |
+| `$brainstorm:brainstorm Should we support offline editing?` | Ask questions in rounds and save a plan to `docs/plans/`. Invoke this skill explicitly. |
+| `$bug-hunt:hunt diff` | Review the changes, try focused reproductions and separate confirmed bugs from suspicions. Omit the target for the whole project. |
+| `$drive-terminal:drive Show me a Python REPL in kitty and print 6 * 7` | Open a dedicated terminal, type, wait for output and close the window. Requires a graphical desktop. |
+| `$github-tracking:doctor` or `$github-tracking:show` | Check the setup or summarize the board without changing it. Also includes `track`, `start`, `file`, `update`, `plan`, `triage`, `init` and `migrate`. |
+
+GitHub Tracking needs a signed-in GitHub CLI with the `project` scope. Review its pre-issue hook with `/hooks` in the Codex CLI. With a readable session transcript, the trusted hook can pause `gh issue` until Codex reads the tracking rules. It never approves commands or contacts GitHub. The `track` skill covers PR follow-up without an automatic post-PR reminder. If you already have a local port, enable only one copy to avoid duplicate skills and hooks.
+
+## Install for Claude Code
 
 Add the marketplace in Claude Code, then install the plugins you want:
 
@@ -29,7 +52,7 @@ claude plugin update bug-hunt@astro-plugins
 
 Some plugins need more setup. For example, trio registers its MCP server with a command of its own. Each plugin's README gives its steps.
 
-## Plugins
+## Claude Code plugins
 
 | Plugin | What it does |
 | --- | --- |
@@ -49,7 +72,7 @@ Some plugins need more setup. For example, trio registers its MCP server with a 
 
 ## Requirements
 
-- Claude Code.
+- Codex or Claude Code for the four shared plugins. The other nine use Claude Code, and long-run also supports Antigravity.
 - Python 3.11 or later for the plugins that run Python scripts: bug-hunt, drive-terminal, github-tracking, long-run, memory and trio. The scripts use only the standard library, so there is nothing to install.
 
 Some plugins also need these:
@@ -68,9 +91,12 @@ Some plugins also need these:
 ## Repository layout
 
 ```
-.claude-plugin/marketplace.json   the marketplace: one entry for each plugin
+.agents/plugins/marketplace.json  Codex marketplace
+.claude-plugin/marketplace.json   Claude Code marketplace
 plugins/<name>/
-  .claude-plugin/plugin.json      the plugin's manifest and version
+  .claude-plugin/plugin.json      Claude Code manifest and version
+  .codex-plugin/plugin.json       Codex manifest with the same version, where supported
+  codex/                          Codex skills and optional hooks
   README.md                       what the plugin does and how to use it
   skills/ agents/ hooks/          what Claude Code loads, with the scripts that skills run
   tests/                          unit tests for the scripts and hooks
@@ -98,9 +124,12 @@ claude plugin validate --strict plugins/<name>
 
 # Check that the manifests agree
 python3 .github/scripts/check_manifests.py
+python3 .github/scripts/test_codex_marketplace.py
 ```
 
 Run the Python tests one plugin at a time. A `unittest discover` over all of `plugins/` also finds the tests in `plugins/*/evals/fixtures/`, which fail on purpose.
+
+Codex installs each plugin directory as a unit. Keep its skills in `codex/skills/` and link to shared helpers inside the same plugin. The manifest points Codex to its own skills and hooks so Claude Code can keep its defaults.
 
 To try a change in a real session, start Claude Code with the plugin loaded from your checkout:
 
