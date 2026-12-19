@@ -31,5 +31,11 @@ Keep the source engine for exports. A Unity browser game still uses the Unity gu
 | Painted, low-poly, retro 3D, lo-fi, retro PC or cel-shaded art | [Style recipes and shader placement](craft/styles.md) |
 | Source, generate, import or validate models, materials and sprites | [Asset pipeline and GameForge](craft/assets.md) |
 | Character design, rigs, retargeting, foot sliding, hands or clipping | [Characters](craft/characters.md) |
+| Game loop, balance, difficulty, pacing, rewards and endings | [Progression](craft/progression.md) |
+| Maps, spawns, collision, movement, physics or navigation | [World and traversal](craft/world.md) |
+| Enemy AI, bosses, bots, weapons or held items | [Actors and combat](craft/combat.md) |
+| Multiplayer, lobbies, authority and rejoining | [Multiplayer](craft/multiplayer.md) |
+| Sound design, music, latency, mix or rhythm games | [Audio and rhythm](craft/audio.md) |
+| Menus, HUD, controller, settings, readability or accessibility | [Front end and accessibility](craft/interface.md) |
 
 For a full game, alternate play, fixes and captures. Prioritize a working loop, readable world, satisfying response, reachable content and usable menus. Compare the actual output against the agreed bar. For a focused change, check its nearest regression risk. Report the build, test route, observations, limitations and next thing to try. Keep unverified, failed and passed cases separate.
