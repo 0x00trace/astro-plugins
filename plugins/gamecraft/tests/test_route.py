@@ -50,6 +50,39 @@ class RouteTests(unittest.TestCase):
             r = self.route("--target", target)
             self.assertEqual((r["engine"], r["target"]), ("unity", target))
 
+            self.assertEqual(
+                r["guides"], ["engines/unity.md", f"platforms/{target}.md"]
+            )
+            self.assertIsNone(r["destination"])
+
+    def test_open_game_is_explicit_and_keeps_the_source_engine(self):
+        self.project("project.godot")
+        result = self.route("--destination", "opengame")
+        self.assertEqual(
+            result["guides"],
+            ["engines/godot.md", "platforms/browser.md", "publishing/opengame.md"],
+        )
+        self.assertEqual(result["target"], "browser")
+
+    def test_no_native_publish_route(self):
+        for target in ["desktop", "mobile"]:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    ROUTE,
+                    self.root,
+                    "--target",
+                    target,
+                    "--destination",
+                    "opengame",
+                ],
+                check=False,
+                capture_output=True,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(b"browser export", result.stderr)
+            self.assertFalse(result.stdout)
+
     def test_multiple_and_unknown(self):
         self.project("package.json", "nested/project.godot")
         self.assertIsNone(self.route()["engine"])

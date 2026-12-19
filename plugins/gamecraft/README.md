@@ -20,8 +20,11 @@ Both entry points load [one guide](references/guide.md). It points to specific c
 
 ```sh
 python3 scripts/route.py "/path/to/game" --target desktop
+python3 scripts/route.py "/path/to/game" --target browser --destination opengame
 python3 scripts/frames.py --budget-ms 16.67 < intervals-ms.txt
 ```
+
+The route helper reports marker candidates, the chosen engine, target, optional destination and paths relative to `references/`. It never launches an editor, starts a server or deploys. Leave off the destination for ordinary web work. For a mixed root use the specific project directory or set `--engine` to `godot`, `unity`, `unreal` or `web`. Supply frame durations in milliseconds, one per line. The summary includes nearest-rank percentiles and a count above budget.
 
 ## Maintaining the fork
 

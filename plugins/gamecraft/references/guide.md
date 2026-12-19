@@ -19,6 +19,15 @@ Optional shortcut — `python3 "/absolute/path/to/route.py" "/path/to/game" --ta
 
 Keep the source engine for exports. A Unity browser game still uses the Unity guide. Set the target from the request and project, separately for each build. An `opengame.json` file never selects a host or authorizes an upload. In a new project respect the requested stack. When a choice would strand existing work, confirm the choice first.
 
+## Match the output
+
+Use one route per requested output. For cross-builds name the host and the actual device separately. A successful compile or editor run cannot settle a player-build claim.
+
+- [Desktop](platforms/desktop.md) covers native builds, packaging, cold launch and handoff. Use `--target desktop`.
+- [Mobile](platforms/mobile.md) covers Android and iOS device checks. Use `--target mobile` for a native package.
+- [Browser](platforms/browser.md) covers web exports from all supported engines. Use `--target browser`. For a phone browser include the touch and lifecycle checks from Mobile.
+- Add [OpenGame](publishing/opengame.md) only for an explicit OpenGame task. `--destination opengame` selects its browser guidance. The helper only prints routes. Publication needs separate approval.
+
 ## Choose the smallest useful reading
 
 | Need | Guide |
@@ -37,5 +46,6 @@ Keep the source engine for exports. A Unity browser game still uses the Unity gu
 | Multiplayer, lobbies, authority and rejoining | [Multiplayer](craft/multiplayer.md) |
 | Sound design, music, latency, mix or rhythm games | [Audio and rhythm](craft/audio.md) |
 | Menus, HUD, controller, settings, readability or accessibility | [Front end and accessibility](craft/interface.md) |
+| Trailer or gameplay montage | [Plan](filmmaking/plan.md), [record and edit](filmmaking/make.md), [review](filmmaking/review.md) |
 
 For a full game, alternate play, fixes and captures. Prioritize a working loop, readable world, satisfying response, reachable content and usable menus. Compare the actual output against the agreed bar. For a focused change, check its nearest regression risk. Report the build, test route, observations, limitations and next thing to try. Keep unverified, failed and passed cases separate.

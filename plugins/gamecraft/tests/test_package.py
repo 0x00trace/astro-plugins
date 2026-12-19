@@ -8,6 +8,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Package(unittest.TestCase):
+    def test_every_pinned_topic_has_an_installed_adaptation(self):
+        source = (ROOT / "UPSTREAM.md").read_text(encoding="utf-8")
+        rows = [row for row in source.splitlines() if row.startswith("| [")]
+        topics = set()
+        for row in rows:
+            upstream, local = re.findall(r"\]\(([^)]+)\)", row)
+            topics.add(upstream.rsplit("/", 1)[1])
+            path = (ROOT / local).resolve()
+            self.assertTrue(path.is_relative_to(ROOT / "references") and path.is_file())
+        self.assertEqual(len(topics), 42)
+        self.assertEqual(len(rows), len(topics))
+
     def test_each_host_reaches_all_guides_and_runtime_helpers(self):
         for host in (ROOT, ROOT / "codex"):
             with self.subTest(host=host):

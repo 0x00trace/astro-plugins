@@ -23,17 +23,26 @@ def detect(root):
     return engines
 
 
-def route(root, engine=None, target=None):
+def route(root, engine=None, target=None, destination=None):
     candidates = detect(root)
     if not engine and len(candidates) == 1:
         engine = candidates[0]
-    if engine == "web" and target is None:
+    if destination == "opengame" and target not in (None, "browser"):
+        raise ValueError(
+            "OpenGame needs a browser export, route native builds separately"
+        )
+    if target is None and (engine == "web" or destination == "opengame"):
         target = "browser"
     guides = [f"engines/{engine}.md"] if engine else []
+    if target:
+        guides.append(f"platforms/{target}.md")
+    if destination:
+        guides.append(f"publishing/{destination}.md")
     return {
         "candidates": candidates,
         "engine": engine,
         "target": target,
+        "destination": destination,
         "guides": guides,
     }
 
@@ -43,6 +52,9 @@ def main():
     parser.add_argument("root", type=Path, help="selected game directory")
     parser.add_argument("--engine", choices=ENGINES, help="explicit workflow override")
     parser.add_argument("--target", choices=("desktop", "mobile", "browser"))
+    parser.add_argument(
+        "--destination", choices=("opengame",), help="optional hosting guide only"
+    )
     args = parser.parse_args()
     try:
         result = route(**vars(args))
