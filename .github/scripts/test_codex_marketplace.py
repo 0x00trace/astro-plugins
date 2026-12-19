@@ -60,6 +60,20 @@ class CodexMarketplace(unittest.TestCase):
             [p.parent.name for p in (root / "skills").glob("*/SKILL.md")],
         )
 
+    def test_shared_plugin_readmes_show_the_installed_commands(self):
+        for entry in CATALOG["plugins"]:
+            name = entry["name"]
+            root = ROOT / entry["source"]["path"]
+            readme = (root / "README.md").read_text(encoding="utf-8")
+            for prefix, folder in (("$", "codex/skills"), ("/", "skills")):
+                with self.subTest(plugin=name, folder=folder):
+                    installed = {
+                        p.parent.name for p in (root / folder).glob("*/SKILL.md")
+                    }
+                    command = re.escape(f"{prefix}{name}:")
+                    documented = set(re.findall(rf"{command}([\w-]+)", readme))
+                    self.assertEqual(documented, installed)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,19 +2,14 @@
 
 Gamecraft helps you build and test a game in Godot, Unity, Unreal Engine or a browser. It brings OpenGame's playtesting and art direction to native projects. Choose the engine once and check each output separately. The guides work offline. No account, engine installation or always-running service comes with this plugin.
 
-## Try it
+## Install and try it
 
-Register the marketplace using the [repository instructions](../../README.md), then install the plugin for your host.
+Register the marketplace for [Codex](../../README.md#install-for-codex) or [Claude Code](../../README.md#install-for-claude-code) once. Use the row for your client.
 
-```sh
-codex plugin add gamecraft@astro-plugins
-claude plugin install gamecraft --marketplace 0x00trace/astro-plugins
-```
-
-In a new session, try one of these.
-
-- Codex — `$gamecraft:gamecraft My Godot character shakes against a moving platform. Find the layer that jumps and verify the fix in motion.`
-- Claude Code — `/gamecraft:gamecraft Review our Unity game's first minute on Linux and WebGL. Keep the results separate. Don't change the project.`
+| Client | Install in a terminal | Try in a new chat |
+| --- | --- | --- |
+| Codex | `codex plugin add gamecraft@astro-plugins` | `$gamecraft:gamecraft My Godot character shakes on a moving platform. Diagnose it in motion.` |
+| Claude Code | `claude plugin install gamecraft@astro-plugins` | `/gamecraft:gamecraft Check our Unity game's first minute on Linux and WebGL separately.` |
 
 Both entry points load [one guide](references/guide.md). It points to specific checks and examples. A missing editor limits what the agent can verify. It can still inspect the project and propose a test. Python 3.11+ is optional for two standard library helpers. Run these from the plugin directory, substituting real paths.
 

@@ -1,12 +1,19 @@
 # drive-terminal
 
-Lets Claude run a program in its own kitty window on your screen and drive it the way a person would. Claude types, presses keys, waits for text, reads the screen and takes screenshots. You watch it happen live.
+Run a program in a dedicated kitty window and watch Codex or Claude Code type, press keys and wait for the result. This works well for terminal menus, interactive CLIs, REPLs and a second session for testing a plugin.
 
-Use it for anything that needs a real terminal: TUIs, interactive CLIs, menus and prompts, REPLs, and a second Claude Code session to test a plugin, skill or hook.
+## Install and try it
+
+Register the marketplace for [Codex](../../README.md#install-for-codex) or [Claude Code](../../README.md#install-for-claude-code) once. Use the row for your client.
+
+| Client | Install in a terminal | Try in a new chat |
+| --- | --- | --- |
+| Codex | `codex plugin add drive-terminal@astro-plugins` | `$drive-terminal:drive Open a Python REPL in kitty, print 6 * 7 and close it.` |
+| Claude Code | `claude plugin install drive-terminal@astro-plugins` | `/drive-terminal:drive Open a Python REPL in kitty, print 6 * 7 and close it.` |
 
 ## How it works
 
-The `drive` skill gives Claude `term.py`, a small Python script. `term.py start` opens a kitty window that listens on a socket of its own, in `$XDG_RUNTIME_DIR`, or in `~/.cache/drive-terminal/` (private to you) where that isn't set. The other commands reach only windows the script started, through kitty's remote control (`kitten @`):
+Both clients use the same [term.py](skills/drive/scripts/term.py). The `start` command opens a kitty window with a private socket in `$XDG_RUNTIME_DIR` or `~/.cache/drive-terminal/`. The other commands use `kitten @` to reach windows the script started.
 
 | Command | What it does |
 | --- | --- |
@@ -18,20 +25,15 @@ The `drive` skill gives Claude `term.py`, a small Python script. `term.py start`
 | `shot NAME` | Brings the window to the front, checks it got the focus, and takes a screenshot of it as a new file in a private folder. Prints the path. |
 | `close NAME` / `list` | Closes a window, or lists the open ones |
 
-Claude reads screenshots with its Read tool, so it sees colors, layout and images, not just text.
+## Permissions and screenshots
 
-The skill lets Claude read the screen, wait, take screenshots and close windows without asking. `start`, `type` and `key` ask first, since they run or type anything.
+- **Codex** follows the session's sandbox and approval settings. It checks for a free window name and controls only windows it started for the task. If a graphical session or kitty is unavailable, it can offer a text-only terminal.
+- **Claude Code** allows the skill to list windows, read, wait, take screenshots and close them. Starting a program, typing and sending keys follow the session's usual permission rules.
 
-On KDE, when focus stealing prevention keeps the window in the back, `shot` asks KWin to bring it forward (needs `qdbus6`).
+A screenshot brings the target window forward. The script checks focus before capturing it. On KDE, it can use `qdbus6` to ask KWin for focus. Claude Code opens the PNG with Read and Codex uses the available image viewer. Keep secrets out of visible input and screenshots.
 
 ## What it needs
 
-- [kitty](https://sw.kovidgoyal.net/kitty/). Your own terminal can be any terminal.
-- KDE's `spectacle` for screenshots.
+- A graphical desktop and [kitty](https://sw.kovidgoyal.net/kitty/) with `kitten`. You can start your chat from any terminal.
+- KDE Spectacle for screenshots.
 - Python 3.11 or later. The script uses only the standard library.
-
-## Install
-
-```
-/plugin install drive-terminal --marketplace 0x00trace/astro-plugins
-```
