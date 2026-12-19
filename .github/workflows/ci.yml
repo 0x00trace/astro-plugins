@@ -21,8 +21,7 @@ defaults:
 
 env:
   # Raise these on purpose, in a pull request of their own: a newer Claude Code can add
-  # validator warnings, and a newer ruff can add lint rules. The PostToolUse hook in
-  # .claude/settings.json runs the same ruff version, so change it there too.
+  # validator warnings, and a newer ruff can add lint rules.
   CLAUDE_CODE_VERSION: 2.1.341
   RUFF_VERSION: 0.17.6
 
@@ -166,8 +165,7 @@ jobs:
 
   ruff:
     name: Ruff
-    # Every Python file but the eval fixtures, which ruff.toml leaves out. The PostToolUse hook in
-    # .claude/settings.json runs the same checks on each Python file Claude edits.
+    # Every Python file but the eval fixtures, which ruff.toml leaves out.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

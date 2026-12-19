@@ -10,12 +10,12 @@
 - Run Python tests per plugin with `python3 -m unittest discover -s plugins/<name>/tests`. Discovery across all plugins picks up intentionally failing fixtures. For one file use `python3 plugins/<name>/tests/<file>.py` because test directories aren't packages.
 - Run `claude plugin test plugins/<name>` for TypeScript tests in global-memory, long-run, plain-english and project-md.
 - Validate the marketplace with `claude plugin validate --strict .` and each plugin with `claude plugin validate --strict plugins/<name>`. For plugins with `.antigravity-plugin/plugin.json`, also run `agy plugin validate --strict plugins/<name>` locally. CI lacks Antigravity.
-- Run `python3 .github/scripts/check_manifests.py` and `ruff check .`. Keep the fixture exclusions in `ruff.toml`.
-- Unit tests cover scripts and documented commands. Live checks with try-plugin or evals are optional. Run `claude plugin eval` only on explicit request. The plain-english suite costs about $10–20 per run. See each plugin's README for commands.
+- Run `python3 .github/scripts/check_manifests.py`. Set `RUFF_VERSION` to the pin in `.github/workflows/ci.yml` and run `uvx "ruff@$RUFF_VERSION" format --check .` and `uvx "ruff@$RUFF_VERSION" check .`. Keep the fixture exclusions in `ruff.toml`.
+- Unit tests cover scripts and documented commands. For optional live checks, load the local plugin in a separate test session with a scratch directory and permission prompts enabled. Verify the result and check for unintended file changes before closing the test session. Run `claude plugin eval` only on explicit request. The plain-english suite costs about $10–20 per run. See each plugin's README for commands.
 
 ## CI maintenance
 
-Update Claude Code and ruff pins in dedicated PRs. Match the ruff pin in the PostToolUse hook in `.claude/settings.json`. Add every new workflow job to the required `CI passed` job's `needs` list in `.github/workflows/ci.yml`. The gate runs `.github/scripts/check_ci_gate.py` to detect omissions.
+Update Claude Code and ruff pins in dedicated PRs. Add every new workflow job to the required `CI passed` job's `needs` list in `.github/workflows/ci.yml`. The gate runs `.github/scripts/check_ci_gate.py` to detect omissions.
 
 ## Releasing
 
