@@ -117,7 +117,6 @@ plugins/<name>/
   scripts/                        shared helpers, where present
   tests/                          unit tests for the scripts and hooks
   evals/                          cases for claude plugin eval
-.claude/skills/try-plugin/        a skill to try a plugin in a second Claude Code session
 .github/                          CI and its scripts
 AGENTS.md                         how to check and release a change
 REVIEW.md                         what a code review of a change looks for
