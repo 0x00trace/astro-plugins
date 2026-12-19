@@ -1,21 +1,25 @@
 # brainstorm
 
-`/brainstorm:brainstorm <idea>` questions you about an idea until it understands what you want, then gives one recommendation and a plan.
+Ask for a brainstorm when you need to make a decision. You get one recommendation and a plan you can verify step by step. Start the skill explicitly in either client. Include your idea or describe it when prompted.
 
-## What it does
+## Install and try it
 
-1. Reads what already exists first: CLAUDE.md, PROJECT.md, the README, open issues and related code, so it doesn't ask what it can look up.
-2. Restates your idea and lists what's still unknown.
-3. Asks questions in rounds with AskUserQuestion, up to 4 a round, each with the recommended option first. In the first round it also asks what you need to decide by the end. It asks about the real problem, who it's for, what "done" looks like, limits, what's out of scope and what already exists. Questions that depend on another answer wait for it. Between rounds it looks up what the code or docs can answer, and shows a running list of what's decided and what's only proposed.
-4. Pushes back on vague answers, contradictions and scope creep, and names existing tools that already do the job.
-5. Stops when your decision is settled, when you say stop, when more answers wouldn't change its recommendation, or after about 5 rounds.
-6. Writes a summary, one recommendation, what it left out, risks and a step-by-step plan to `docs/plans/<topic>.md`, or to the session's scratchpad outside a repo.
-7. Offers `/github-tracking:plan` to turn the plan into issues, or to start building.
+Register the marketplace for [Codex](../../README.md#install-for-codex) or [Claude Code](../../README.md#install-for-claude-code) once. Use the row for your client.
 
-It changes no code and files nothing during the brainstorm. It runs only when you type it.
+| Client | Install in a terminal | Try in a new chat |
+| --- | --- | --- |
+| Codex | `codex plugin add brainstorm@astro-plugins` | `$brainstorm:brainstorm Should the editor work offline?` |
+| Claude Code | `claude plugin install brainstorm@astro-plugins` | `/brainstorm:brainstorm Should the editor work offline?` |
 
-## Install
+## What happens
 
-```sh
-claude plugin install brainstorm --marketplace 0x00trace/astro-plugins
-```
+1. The skill reads the project instructions, README, existing plans and related code. It looks for tools or open issues that already address the problem.
+2. It restates the goal and asks what you want to decide. Each round covers up to four independent questions. Follow-ups wait for the answers they depend on. Claude Code uses `AskUserQuestion`. Codex uses its available question tool or asks in chat.
+3. It keeps your decisions separate from proposals, checks assumptions and calls out contradictions or extra scope. It stops when the decision is clear, you ask to wrap up, further answers would make no difference or you've had about five rounds.
+4. The plan covers the goal, recommendation, exclusions, risks, steps with checks and remaining assumptions. The brainstorm changes no code, opens no issues and makes no commits.
+
+## Where the plan goes
+
+In a writable checkout, look in `docs/plans/` for a new file such as `offline-sync.md`. An existing name gets a numeric suffix. Outside a repository the skill uses a session scratchpad when available or returns the plan in chat. Codex also keeps the plan in its reply in Plan mode or a read-only session.
+
+You can then ask to build the first step. To turn the plan into proposed issues with [GitHub Tracking](../github-tracking/README.md), use `$github-tracking:plan` in Codex or `/github-tracking:plan` in Claude Code and include the goal.

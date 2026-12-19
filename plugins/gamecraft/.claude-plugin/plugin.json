@@ -1,0 +1,9 @@
+{
+  "name": "gamecraft",
+  "version": "0.1.0",
+  "description": "Build, polish and test Godot, Unity, Unreal Engine and web games. Choose checks for the actual player build and prepare gameplay footage.",
+  "author": {
+    "name": "0x00trace"
+  },
+  "license": "Apache-2.0"
+}

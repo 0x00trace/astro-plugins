@@ -1,5 +1,7 @@
 # orchestrate
 
+Start the orchestrator in **Claude Code**. It can hand an implementation task to the Codex CLI through `codex exec`. That handoff needs a signed-in Codex CLI on the same machine.
+
 `/orchestrate:orchestrate` runs a Claude Code session as an orchestrator for a repository's GitHub issues. The session hands each issue to a subagent in its own git worktree, with a model and effort chosen for the task. A second subagent, which did not write the change, verifies each pull request. The session then merges the pull request and fast-forwards the default branch in the main checkout.
 
 ```

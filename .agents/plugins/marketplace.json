@@ -41,6 +41,18 @@
       "category": "Developer Tools"
     },
     {
+      "name": "gamecraft",
+      "source": {
+        "source": "local",
+        "path": "./plugins/gamecraft"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    },
+    {
       "name": "github-tracking",
       "source": {
         "source": "local",
