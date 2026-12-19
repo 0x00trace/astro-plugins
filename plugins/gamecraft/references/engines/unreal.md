@@ -12,8 +12,8 @@ Choose an existing test from Session Frontend or source. With the appropriate ed
 
 ```sh
 "$EDITOR_CMD" "$UPROJECT" -unattended -nop4 \
-  -ExecCmds="Automation RunTests $TEST" -TestExit="Automation Test Queue Empty" \
+  -ExecCmds="Automation RunTests $TEST; Quit" \
   -ReportExportPath="$OUT"
 ```
 
-Confirm the requested test actually executed and passed in the report and log. Reserve NullRHI for compatible logic tests. Run rendered functional checks for materials, input, camera and UI. Test a packaged build before claiming shipping behavior. See Epic's [automation test guide](https://dev.epicgames.com/documentation/en-us/unreal-engine/run-automation-tests-in-unreal-engine).
+Queue Quit inside Automation so the test runner provides the exit status. On Linux UE 5.9 a forced exit on the queue-empty log line can return 1 after a passing test. Check both process status and the named result in a fresh report. Check that a writable derived data cache is available before startup. Crash reporting may upload logs independently of analytics. Use an isolated environment with external networking disabled when testing private projects offline. Reserve NullRHI for compatible logic tests. Run rendered functional checks for materials, input, camera and UI. Test a packaged build before claiming shipping behavior. See Epic's [automation test guide](https://dev.epicgames.com/documentation/en-us/unreal-engine/run-automation-tests-in-unreal-engine).
