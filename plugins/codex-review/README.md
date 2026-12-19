@@ -1,5 +1,7 @@
 # codex-review
 
+Install this plugin in **Claude Code**. It starts the Codex CLI as a reviewer. For a review directly in Codex, use the CLI's own `codex review` command.
+
 `/codex-review:codex-review` is Claude Code's `/code-review` with Codex as the reviewer. It takes the same levels, targets and flags, follows the repository's `REVIEW.md` as `/code-review` does, and gives Codex the same review recipe that `/code-review` gives its forked reviewer, rendered from Claude Code's own source (2.1.336) by `render.js`. Claude then reports, posts and fixes the findings as `/code-review` does.
 
 ```

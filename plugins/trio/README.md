@@ -16,6 +16,8 @@ tools. You drive from whichever one you have open.
 
 ## Install
 
+For **Codex**, use the MCP server. Run the commands below from a checkout of this repository, then restart Codex and ask it to list its Trio peers. The `/trio:trio` skill belongs to Claude Code. The MCP server exposes the seven tools above to each registered client.
+
 ```
 plugins/trio/scripts/trio install     # links ~/.local/bin/trio and registers the MCP server
 trio doctor                           # checks all three
