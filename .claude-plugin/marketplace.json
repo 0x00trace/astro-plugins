@@ -76,6 +76,11 @@
       "name": "brainstorm",
       "source": "./plugins/brainstorm",
       "description": "/brainstorm:brainstorm questions you about an idea in rounds, pushes back on vague answers and scope creep, and ends with one recommendation and a step-by-step plan saved to docs/plans/."
+    },
+    {
+      "name": "project-pm",
+      "source": "./plugins/project-pm",
+      "description": "Check project status, reconcile assignments across worktrees and identify the next action for QA or delivery."
     }
   ]
 }

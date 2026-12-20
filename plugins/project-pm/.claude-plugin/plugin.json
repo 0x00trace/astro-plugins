@@ -1,0 +1,9 @@
+{
+  "name": "project-pm",
+  "version": "0.1.0",
+  "description": "Check project status, reconcile assignments across worktrees and identify the next action for QA or delivery.",
+  "author": {
+    "name": "0x00trace"
+  },
+  "license": "MIT"
+}

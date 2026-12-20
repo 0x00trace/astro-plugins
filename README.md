@@ -3,7 +3,7 @@
 [![CI](https://github.com/0x00trace/astro-plugins/actions/workflows/ci.yml/badge.svg)](https://github.com/0x00trace/astro-plugins/actions/workflows/ci.yml)
 [![Licenses](https://img.shields.io/badge/licenses-MIT%20%7C%20Apache--2.0-blue.svg)](#license)
 
-Five plugins run directly in both [Codex](#install-for-codex) and [Claude Code](#install-for-claude-code). The [Claude Code catalog](#claude-code-plugins) includes nine more. Long Run also runs in Antigravity, and Trio connects all three clients over MCP.
+Six plugins run directly in both [Codex](#install-for-codex) and [Claude Code](#install-for-claude-code). The [Claude Code catalog](#claude-code-plugins) includes nine more. Long Run also runs in Antigravity, and Trio connects all three clients over MCP.
 
 ## Plugins for Codex and Claude Code
 
@@ -16,12 +16,14 @@ Install the plugin for your client, then type the example in a new chat. Each pl
 | [drive-terminal](plugins/drive-terminal/README.md) | `$drive-terminal:drive Show me a Python REPL in kitty.` | `/drive-terminal:drive Show me a Python REPL in kitty.` |
 | [gamecraft](plugins/gamecraft/README.md) | `$gamecraft:gamecraft Check the first minute of our Unity game.` | `/gamecraft:gamecraft Check the first minute of our Unity game.` |
 | [github-tracking](plugins/github-tracking/README.md) | `$github-tracking:doctor` | `/github-tracking:doctor` |
+| [project-pm](plugins/project-pm/README.md) | `$project-pm:project-pm What needs my QA?` | `/project-pm:project-pm What needs my QA?` |
 
 - **Brainstorm** asks questions in rounds and recommends a plan. Start it explicitly. In a writable repo it saves a plan under `docs/plans/`.
 - **Bug Hunt** reproduces findings. For a change, Codex inspects the diff directly and Claude Code starts `/code-review`. Omit `diff` for a whole-project hunt.
 - **Drive Terminal** controls a dedicated kitty window on your desktop. You can watch it type, read output and test interactive programs.
 - **Gamecraft** helps build, polish and test Godot, Unity, Unreal Engine and web games. Choose the player build separately from the engine. OpenGame publishing is optional.
 - **GitHub Tracking** has [ten skills](plugins/github-tracking/README.md#choose-a-skill) for issues, PRs, milestones and boards. Start with `doctor` or `show` for a read-only check. See [permissions and hooks](plugins/github-tracking/README.md#permissions-and-hooks) before enabling the plugin.
+- **Project PM** compares assignments with current work and test evidence, then identifies the next action. An optional `PROJECT_PM.md` describes local checks.
 
 ## Install for Codex
 
@@ -40,6 +42,7 @@ codex plugin add bug-hunt@astro-plugins
 codex plugin add drive-terminal@astro-plugins
 codex plugin add gamecraft@astro-plugins
 codex plugin add github-tracking@astro-plugins
+codex plugin add project-pm@astro-plugins
 ```
 
 For GitHub Tracking, inspect the hook with `/hooks` in the Codex CLI. The trusted hook can pause `gh issue` while the skill loads its rules. It never grants permission or contacts GitHub. If you have a local port, enable only one copy.
@@ -69,7 +72,7 @@ claude plugin update bug-hunt@astro-plugins
 
 ## Claude Code plugins
 
-All five [shared plugins](#plugins-for-codex-and-claude-code) also appear in the Claude Code marketplace. These nine additional plugins use Claude Code. The table identifies which ones can also work with another client.
+All six [shared plugins](#plugins-for-codex-and-claude-code) also appear in the Claude Code marketplace. These nine additional plugins use Claude Code. The table identifies which ones can also work with another client.
 
 | Plugin | What it does |
 | --- | --- |
