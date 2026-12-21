@@ -341,10 +341,8 @@ class Hook(unittest.TestCase):
                 self.assertEqual(
                     run(self.event(command, permission_mode="plan")), (0, "", "")
                 )
-                # Not before the skill is loaded: then a gh issue command is held back, and a
-                # gh pr read is left to Claude Code's own check.
-                if command.startswith("gh pr"):
-                    self.assertEqual(run(self.event(command, entries=[])), (0, "", ""))
+                # Before the skill is loaded, a read is left to Claude Code's own check.
+                self.assertEqual(run(self.event(command, entries=[])), (0, "", ""))
 
     def test_it_says_nothing_to_a_gh_read_that_leaves_github_com_or_reads_the_environment(
         self,
@@ -392,8 +390,8 @@ class Hook(unittest.TestCase):
 
 
 class HoldsBackIssueCommands(unittest.TestCase):
-    # Given "start #N", Claude ran gh issue view before loading the track skill in 5 of 6
-    # sessions (#261), so the skill's rules came after the commands they're for.
+    # The track skill's rules say how to write and move issues, so a command that changes one waits
+    # for them (#261). Reading one doesn't (#380).
     def event(self, command, entries, **more):
         path = transcript(*entries)
         self.addCleanup(os.unlink, path)
@@ -405,26 +403,25 @@ class HoldsBackIssueCommands(unittest.TestCase):
             **more,
         }
 
-    def test_it_denies_a_gh_issue_command_until_the_skill_is_loaded(self):
+    def test_it_denies_a_command_that_changes_issues_until_the_skill_is_loaded(self):
         for command in (
-            "gh issue view 94",
-            "gh issue view 94 -R 0x00trace/gdh --comments",
-            "gh issue list --state open",
             "gh issue create --title t --body b",
+            "gh issue edit 3 --remove-label x",
             "gh issue",
-            "gh  issue\tview 3",
-            "cd /x && gh issue list",
-            "git fetch; gh issue view 3",
-            "GH_REPO=o/r gh issue list",
-            "gh issue view 3 --json title -q '.title'",
+            "gh  issue\tclose 3",
+            "gh issue -R o/r view 3",
+            "cd /x && gh issue close 3",
+            "git fetch; gh issue close 3",
+            "GH_REPO=o/r gh issue close 3",
             "gh issue create --title 'scope: t' --body \"b\"",
-            "(gh issue list)",
-            "git fetch && gh issue view 3\ngit status",
-            "git status\ngh issue view 3",
-            "echo $(gh issue view 3)",
-            "x=$(gh issue view 3 --json body)",
-            "echo `gh issue view 3`",
-            "cd repo && \\\ngh issue view 3",
+            "(gh issue close 3)",
+            "git status\ngh issue close 3",
+            "echo $(gh issue close 3)",
+            "echo `gh issue close 3`",
+            "cd repo && \\\ngh issue close 3",
+            # A read beside a change doesn't let the change through.
+            "gh issue view 3; gh issue close 3",
+            "gh issue list && gh issue create --title t --body b",
         ):
             for mode in ("default", "plan", "bypassPermissions"):
                 with self.subTest(command=command, mode=mode):
@@ -456,23 +453,23 @@ class HoldsBackIssueCommands(unittest.TestCase):
             "gh api repos/o/r/issues/1",
             "gh issues",
             "gh issue-x",
-            "ghx issue list",
-            "echo gh issue list",
+            "ghx issue close",
+            "echo gh issue close",
             'rg -n "gh issue" plugins',
-            "git commit -m 'docs: say when to run gh issue list; gh issue view 3'",
+            "git commit -m 'docs: say when to run gh issue close; gh issue close 3'",
             "git status",
             # Text in double quotes or a heredoc, such as a commit message or a PR's body, that
             # has a line or a ; before gh issue.
-            'git commit -m "fix: x\ngh issue list now works"',
-            'git commit -m "fix: x; gh issue list now works"',
-            "git commit -m \"$(cat <<'EOF'\nfix: x\n\ngh issue list now works\nEOF\n)\"",
-            "gh pr create --title t --body \"$(cat <<'EOF'\n## Testing\ngh issue view 3 printed the body\nEOF\n)\"",
-            "cat <<EOF > notes.md\ngh issue list\nEOF",
-            "cat <<-EOF\n\tgh issue list\n\tEOF",
-            "cat <<\\EOF\ngh issue list\nEOF",
-            "cat <<'EOF-1'\ngh issue list\nEOF-1",
-            "cat <<A <<B\na\nA\ngh issue list\nB",
-            "cat <<EOF\nx\n  EOF\ngh issue list\nEOF",
+            'git commit -m "fix: x\ngh issue close now works"',
+            'git commit -m "fix: x; gh issue close now works"',
+            "git commit -m \"$(cat <<'EOF'\nfix: x\n\ngh issue close now works\nEOF\n)\"",
+            "gh pr create --title t --body \"$(cat <<'EOF'\n## Testing\ngh issue close 3 printed the body\nEOF\n)\"",
+            "cat <<EOF > notes.md\ngh issue close\nEOF",
+            "cat <<-EOF\n\tgh issue close\n\tEOF",
+            "cat <<\\EOF\ngh issue close\nEOF",
+            "cat <<'EOF-1'\ngh issue close\nEOF-1",
+            "cat <<A <<B\na\nA\ngh issue close\nB",
+            "cat <<EOF\nx\n  EOF\ngh issue close\nEOF",
         ):
             with self.subTest(command=command):
                 self.assertEqual(run(self.event(command, [])), (0, "", ""))
@@ -481,62 +478,38 @@ class HoldsBackIssueCommands(unittest.TestCase):
         # Which text after those runs takes a shell to work out, and the hold is a nudge: a
         # command it misses runs as it would without the hook.
         for command in (
-            'echo "$(gh issue view 3)"',
-            'git commit -m "x" && gh issue list',
-            "x=1 # it's\ngh issue list",
-            "cat <<'EOF'\nx\nEOF\ngh issue list",
+            'echo "$(gh issue close 3)"',
+            'git commit -m "x" && gh issue close 3',
+            "x=1 # it's\ngh issue close 3",
+            "cat <<'EOF'\nx\nEOF\ngh issue close 3",
         ):
             with self.subTest(command=command):
                 self.assertEqual(run(self.event(command, [])), (0, "", ""))
 
-    def test_it_lets_a_session_running_orchestrate_read_issues(self):
-        # Its authors, which are subagents, start the work, and it loads track on a board.
-        for root in (
-            "/home/u/Projects/astro-plugins/plugins/orchestrate",
-            "/home/u/.claude/plugins/cache/astro-plugins/orchestrate/0.4.0",
+    def test_it_leaves_reads_alone_before_the_skill_is_loaded(self):
+        for command in (
+            "gh issue view 94",
+            "gh issue view 94 -R 0x00trace/gdh --comments",
+            "gh issue list --state open",
+            "gh issue view 3 --json title -q '.title'",
+            "cd /x && gh issue list",
+            "GH_REPO=o/r gh issue list",
+            "x=$(gh issue view 3 --json body)",
+            "gh issue list --state open; gh issue view 3",
         ):
-            orchestrate = skill_loaded(root, "orchestrate")
-            for command in (
-                "gh issue view 3",
-                "gh issue list --state open",
-                "gh issue view 3 --json title,body -q '.title'",
-                "gh issue list --state open; gh issue view 3",
-            ):
-                with self.subTest(root=root, command=command):
+            for mode in ("default", "plan", "bypassPermissions"):
+                with self.subTest(command=command, mode=mode):
                     self.assertEqual(
-                        run(self.event(command, [orchestrate])), (0, "", "")
+                        run(self.event(command, [], permission_mode=mode)), (0, "", "")
                     )
-            for command in (
-                "gh issue create --title t --body b",
-                "gh issue edit 3 --remove-label x",
-                "gh issue view 3; gh issue close 3",
-                "gh issue -R o/r view 3",
-                "gh issue",
-            ):
-                with self.subTest(root=root, command=command):
-                    _, out, _ = run(self.event(command, [orchestrate]))
-                    self.assertEqual(
-                        json.loads(out)["hookSpecificOutput"]["permissionDecision"],
-                        "deny",
-                    )
-        # Another skill named in a path, or one whose folder only starts with orchestrate.
-        for other in (
-            skill_loaded("/x/orchestrate/skills", "show"),
-            skill_loaded("/x/plugins/orchestrate", "orchestrate-old"),
-        ):
-            with self.subTest(other=other):
-                _, out, _ = run(self.event("gh issue view 3", [other]))
-                self.assertEqual(
-                    json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny"
-                )
 
     def test_it_leaves_a_subagent_alone(self):
         # A subagent, such as a code reviewer reading a linked issue, isn't starting work.
-        event = self.event("gh issue view 3", [], agent_id="a1", agent_type="Explore")
+        event = self.event("gh issue close 3", [], agent_id="a1", agent_type="Explore")
         self.assertEqual(run(event), (0, "", ""))
 
     def test_it_lets_the_command_run_when_it_can_t_read_the_transcript(self):
-        event = self.event("gh issue view 3", [])
+        event = self.event("gh issue close 3", [])
         for broken in (
             {**event, "transcript_path": "/nonexistent.jsonl"},
             {k: v for k, v in event.items() if k != "transcript_path"},
@@ -547,7 +520,7 @@ class HoldsBackIssueCommands(unittest.TestCase):
 
 class CommandSkills(unittest.TestCase):
     # show, start, file, update, plan, triage and doctor share track's allowed-tools, so once one of them is loaded,
-    # the hook approves those commands in later turns. gh issue commands still wait for track.
+    # the hook approves those commands in later turns. A command that changes an issue still waits for track.
     def event(self, command, name):
         path = transcript(skill_loaded(PLUGIN, name))
         self.addCleanup(os.unlink, path)
@@ -558,7 +531,7 @@ class CommandSkills(unittest.TestCase):
             "tool_input": {"command": command},
         }
 
-    def test_each_approves_board_py_and_gh_pr_reads_but_holds_back_gh_issue(self):
+    def test_each_approves_board_py_and_gh_pr_reads_but_holds_back_issue_changes(self):
         for name in ("show", "start", "file", "update"):
             with self.subTest(name):
                 self.assertIn(name, approve.LOADS)
@@ -569,7 +542,7 @@ class CommandSkills(unittest.TestCase):
                     _, out, _ = run(self.event(command, name))
                     decision = json.loads(out)["hookSpecificOutput"]
                     self.assertEqual(decision["permissionDecision"], "allow", command)
-                _, out, _ = run(self.event("gh issue view 3", name))
+                _, out, _ = run(self.event("gh issue close 3", name))
                 decision = json.loads(out)["hookSpecificOutput"]
                 self.assertEqual(decision["permissionDecision"], "deny")
                 self.assertIn(

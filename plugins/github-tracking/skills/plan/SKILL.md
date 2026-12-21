@@ -9,7 +9,7 @@ allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(pyth
 
 This skill was invoked with: `$ARGUMENTS`
 
-1. Unless this session has loaded the track skill (`github-tracking:track`), load it first, on its own: its sections on writing issues and on milestones are the rules this plan follows, and the plugin's hook holds back `gh issue` commands until it's loaded.
+1. Unless this session has loaded the track skill (`github-tracking:track`), load it first, on its own: its sections on writing issues and on milestones are the rules this plan follows, and the plugin's hook holds back `gh issue` commands that change an issue until it's loaded.
 2. Run `board.py show` and `board.py milestones`, and list the open issues with their milestones and parents. The first line of `show` says whether the repo is the user's. `show` lists the board's priorities and its open items, and `milestones` lists the repo's milestones, open and closed, with their descriptions in the user's own repos. Neither says which milestone or parent an issue has, so the `gh issue list` read does. If gh stops with `Unknown JSON field: "parent"`, it's too old to say an issue's parent: stop, and ask the user to update gh, as a plan made without parents could link an issue that already has one.
 
 ```

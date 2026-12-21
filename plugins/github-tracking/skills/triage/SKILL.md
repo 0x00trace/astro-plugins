@@ -11,7 +11,7 @@ This skill was invoked with: `$ARGUMENTS`
 
 Words in the argument narrow what to triage, such as an area or a label. With none, triage every open issue.
 
-1. Unless this session has loaded the track skill (`github-tracking:track`), load it first, on its own: its rules for issues, labels and milestones are the ones the suggestions follow, and the plugin's hook holds back `gh issue` commands until it's loaded.
+1. Unless this session has loaded the track skill (`github-tracking:track`), load it first, on its own: its rules for issues, labels and milestones are the ones the suggestions follow, and the plugin's hook holds back `gh issue` commands that change an issue until it's loaded.
 2. Run `board.py show` and `board.py milestones`, and list the open issues with their labels, milestones, parents and when each last changed. The first line of `show` says whether the repo is the user's. `show` lists the board's priorities and its open items with each one's priority, marks an issue with none of the type labels `(no type label)`, and lists the open issues that aren't on the board under `Not on the board:`. `milestones` lists the repo's milestones. Neither says which milestone or parent an issue has, or when it last changed, so the `gh issue list` read does. If gh stops with `Unknown JSON field: "parent"`, it's too old to say an issue's parent: stop, and ask the user to update gh, as a suggestion made without parents could link an issue that already has one.
 
 ```

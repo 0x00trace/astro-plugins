@@ -9,7 +9,7 @@ allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(pyth
 
 This skill was invoked with: `$ARGUMENTS`
 
-Unless this session has loaded the track skill (`github-tracking:track`), load it first, on its own: it has the rules for issues and the board that the fixes below follow, and the plugin's hook holds back `gh issue` commands until it's loaded.
+Unless this session has loaded the track skill (`github-tracking:track`), load it first, on its own: it has the rules for issues and the board that the fixes below follow, and the plugin's hook holds back `gh issue` commands that change an issue until it's loaded.
 
 Run `board.py show`, and say where the project stands: what's in progress, what's next, and anything `show` marks as out of step, with the command that fixes each. Words in the argument say what to report on, such as a milestone or an issue. `board.py` finds the board linked to the repo you're in: pass `--repo OWNER/NAME` to show another repo's board, and `--project NUMBER` when a repo has more than one.
 

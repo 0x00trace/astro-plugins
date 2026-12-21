@@ -11,7 +11,7 @@ This skill was invoked with: `$ARGUMENTS`
 
 The argument is the user's request, so don't ask before you file it. Ask first only when the description doesn't say what's wrong or what to change.
 
-1. Unless this session has loaded the track skill (`github-tracking:track`), load it first, on its own: its section "Which work gets an issue, and how to write one" says how to write the issue, and the plugin's hook holds back `gh issue` commands until it's loaded.
+1. Unless this session has loaded the track skill (`github-tracking:track`), load it first, on its own: its section "Which work gets an issue, and how to write one" says how to write the issue, and the plugin's hook holds back `gh issue` commands that change an issue until it's loaded.
 2. Run `board.py show`: its first line says whether the repo is the user's, and it lists the board's priorities and open milestones.
 3. Write an issue from the description by the track skill's rules, and file it with `board.py file`, which makes the labels the repo lacks and puts it on the board at Todo, with `--priority` and `--milestone` by those rules. Pass the body as text in single quotes, as the track skill says:
 
