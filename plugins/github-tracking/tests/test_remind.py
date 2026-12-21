@@ -120,6 +120,24 @@ class Reminds(unittest.TestCase):
                     )
                 )
 
+    def test_after_reading_an_issue_it_says_to_load_track_before_working_on_it(self):
+        # approve.py lets a session read an issue before it loads track, so "start #12" could go
+        # on without the rules (#380).
+        for command in (
+            "gh issue view 12",
+            "git fetch && gh issue view 12 --comments",
+        ):
+            with self.subTest(command):
+                self.assertEqual(
+                    line(command, loaded=False),
+                    "github-tracking: If you're about to work on this issue yourself, load the "
+                    "github-tracking:track skill first: it has the rules for its board and PR.",
+                )
+                self.assertIsNone(line(command))
+                self.assertIsNone(line(command, loaded=False, agent_id="a1"))
+        self.assertIsNone(line("gh issue list", loaded=False))
+        self.assertIsNone(line("gh issue view 12", transcript_path="/nonexistent"))
+
     def test_it_finds_the_command_after_another_as_code_mode_writes_it(self):
         # Code Mode's $ quotes each value it splices in, in single quotes.
         said = line(
