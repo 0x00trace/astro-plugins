@@ -25,4 +25,4 @@ In Claude Code, only an explicit yes after the plan, such as "build it", starts 
 
 When Codex selects the skill automatically, the plan stays in chat unless you ask to save it. In a writable checkout for an explicit run or save request, look in `docs/plans/` for a new file such as `offline-sync.md`. An existing name gets a numeric suffix. Outside a repository the skill uses a session scratchpad when available or returns the plan in chat. Codex also keeps the plan in its reply in Plan mode or a read-only session.
 
-To start the work, ask to build the first step. To turn the plan into proposed issues with [GitHub Tracking](../github-tracking/README.md), use `$github-tracking:plan` in Codex or `/github-tracking:plan` in Claude Code and include the goal.
+To start the work, say "build it" for the whole plan or ask for the first step only. To turn the plan into proposed issues with [GitHub Tracking](../github-tracking/README.md), use `$github-tracking:plan` in Codex or `/github-tracking:plan` in Claude Code and include the goal.

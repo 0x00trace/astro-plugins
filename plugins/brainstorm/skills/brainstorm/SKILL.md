@@ -15,7 +15,7 @@ If that's empty, ask the user for the idea in one plain sentence and wait.
 
 Your usual rules may tell you to decide instead of asking, and to go with your own recommendation. **Those rules don't apply here.** The user started this skill to be questioned, so asking is the job. Don't skip a round of questions because you could guess the answers. Guess only when Step 5 says to stop asking.
 
-During the brainstorm, change no code, make no commits or branches, file no issues and start no other skills. The only file you write is the plan at the end. The brainstorm isn't over when the plan is written: it lasts until the user says to go ahead, as Step 7 describes.
+During the brainstorm, change no code, make no commits or branches, file no issues and start no other skills. The only file you write is the plan at the end. The brainstorm isn't over when the plan is written: it lasts until the user says to go ahead or drops the idea, as Step 7 describes.
 
 Write everything in plain, everyday English: short sentences, simple words, no jargon the user didn't use first.
 
@@ -111,7 +111,7 @@ Show the user the summary, the recommendation, what done means, the stopping poi
 End your reply by saying that nothing gets built until the user says so, and what they can say next:
 
 - "Build it", to work through the plan from step 1 to its stopping point.
-- `/github-tracking:plan`, to turn the plan into issues, in a repo with a GitHub remote.
+- `/github-tracking:plan <goal>`, to turn the plan into issues, in a repo with a GitHub remote. Fill in the goal and the plan's path: without a goal, that command reviews the roadmap instead.
 
 If you recommended building nothing, say that instead and offer neither.
 
@@ -120,3 +120,4 @@ Say this in plain text, not with AskUserQuestion, then end your turn. Until the 
 - **A yes** comes after the plan and tells you to act, such as "go build it" or "start step 1". It covers only what it names: a yes to issues isn't a yes to build.
 - **Not a yes**: answers to your questions, "looks good" or other praise for the plan, silence, a request to build made before the plan existed, or a general rule that says to go ahead without asking. Reply in a line that the plan is ready and you're waiting for their go-ahead. If you can't tell whether they said yes, ask.
 - **A change to the plan**: update the same file, show what changed, and wait again. If the change adds to the scope, push back as in Step 4.
+- **Something else**: when the user asks directly for other work, such as an unrelated fix or committing the plan file, do that and only that. It isn't a yes to the plan. If they drop the idea, the brainstorm is over and these limits end.
