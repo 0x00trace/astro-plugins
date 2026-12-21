@@ -490,6 +490,7 @@ class HoldsBackIssueCommands(unittest.TestCase):
         for command in (
             "gh issue view 94",
             "gh issue view 94 -R 0x00trace/gdh --comments",
+            "gh issue status",
             "gh issue list --state open",
             "gh issue view 3 --json title -q '.title'",
             "cd /x && gh issue list",

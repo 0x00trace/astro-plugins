@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Approve the track skill's commands once the session has loaded it or one of the command skills
-that share its allowed-tools, and hold back gh issue commands that
-change an issue until it has loaded track.
+that share its allowed-tools, and hold back gh issue commands that change an issue until it has
+loaded track.
 
 A skill's allowed-tools approve its commands only in the turn the skill was invoked in, so a later
 turn's board.py show or update stopped for a permission prompt. This PreToolUse hook approves a
@@ -16,7 +16,7 @@ redirect, a substitution or a heredoc, gets no answer, and Claude Code asks as i
 the hook. The user's deny and ask rules still apply. Stdlib only, as it runs on every Bash call.
 
 The skill's rules say how to write and move issues, so the hook denies a gh issue command other than
-gh issue view and gh issue list in the main session until the skill is loaded, with a reason that
+gh issue view, list and status in the main session until the skill is loaded, with a reason that
 tells Claude to load it first. Reading an issue needs none of those rules.
 """
 
@@ -31,7 +31,7 @@ from pathlib import Path
 
 SKILL = Path("skills/track/SKILL.md")
 # The skills whose allowed-tools are the track skill's. Once the session has loaded any of them, the
-# hook approves those commands and the gh reads in later turns. Holding back gh issue commands
+# hook approves those commands and the gh reads in later turns. Holding back changes to issues
 # waits for track itself, as its rules are the ones they're for.
 LOADS = ("track", "show", "start", "file", "update", "plan", "triage", "doctor")
 # A rule the hook can follow: Bash(PREFIX *), as the track skill writes each of its rules.
@@ -162,7 +162,7 @@ HOLD = (
 
 
 # The gh issue commands that only read, which the hook never holds back.
-ISSUE_READS = ("view", "list")
+ISSUE_READS = ("view", "list", "status")
 
 
 def issue_commands(command: str) -> list[str]:
