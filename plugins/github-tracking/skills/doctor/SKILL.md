@@ -9,7 +9,7 @@ allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(pyth
 
 This skill was invoked with: `$ARGUMENTS`
 
-Unless this session has loaded the track skill (`github-tracking:track`), load it first, on its own: it has the rules for issues and the board that the fixes below follow, and the plugin's hook holds back `gh issue` commands until it's loaded.
+Unless this session has loaded the track skill (`github-tracking:track`), load it first, on its own: it has the rules for issues and the board that the fixes below follow, and the plugin's hook holds back `gh issue` commands that change an issue until it's loaded.
 
 Run `board.py doctor`. It only reads: it changes nothing on GitHub or in the repo. Pass `--project NUMBER` when the repo has several boards.
 

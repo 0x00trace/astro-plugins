@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Approve the track skill's commands once the session has loaded it or one of the command skills
-that share its allowed-tools, and hold back gh issue commands until it has loaded track.
+that share its allowed-tools, and hold back gh issue commands that change an issue until it has
+loaded track.
 
 A skill's allowed-tools approve its commands only in the turn the skill was invoked in, so a later
 turn's board.py show or update stopped for a permission prompt. This PreToolUse hook approves a
@@ -14,12 +15,9 @@ asks there before a gh read a hook approves, and before board.py. Anything else,
 redirect, a substitution or a heredoc, gets no answer, and Claude Code asks as it would without
 the hook. The user's deny and ask rules still apply. Stdlib only, as it runs on every Bash call.
 
-Given "start #12", Claude read the issue with gh issue view and loaded the skill after, so the
-skill's rules came after the commands they're for. So the hook denies a gh issue command in the
-main session until the skill is loaded, with a reason that tells Claude to load it first. A
-session running the orchestrate plugin's skill may read issues with gh issue view and gh issue
-list before then: its authors, which are subagents, start the work, and it loads track when the
-repo has a board.
+The skill's rules say how to write and move issues, so the hook denies a gh issue command other than
+gh issue view, list and status in the main session until the skill is loaded, with a reason that
+tells Claude to load it first. Reading an issue needs none of those rules.
 """
 
 from __future__ import annotations
@@ -33,7 +31,7 @@ from pathlib import Path
 
 SKILL = Path("skills/track/SKILL.md")
 # The skills whose allowed-tools are the track skill's. Once the session has loaded any of them, the
-# hook approves those commands and the gh reads in later turns. Holding back gh issue commands
+# hook approves those commands and the gh reads in later turns. Holding back changes to issues
 # waits for track itself, as its rules are the ones they're for.
 LOADS = ("track", "show", "start", "file", "update", "plan", "triage", "doctor")
 # A rule the hook can follow: Bash(PREFIX *), as the track skill writes each of its rules.
@@ -157,10 +155,14 @@ ISSUE = re.compile(
 )
 HEAD_END = re.compile(r"['\"]|<<")
 HOLD = (
-    "Load the github-tracking:track skill before you run a gh issue command: it says how this "
+    "Load the github-tracking:track skill before you change an issue with gh: it says how this "
     "repo's issues and board work. Call the Skill tool for it on its own, then run this command "
     "again in a later call, as the skill counts as loaded once that call has returned."
 )
+
+
+# The gh issue commands that only read, which the hook never holds back.
+ISSUE_READS = ("view", "list", "status")
 
 
 def issue_commands(command: str) -> list[str]:
@@ -170,7 +172,8 @@ def issue_commands(command: str) -> list[str]:
 
 
 def holds_back(command: str) -> bool:
-    return bool(issue_commands(command))
+    """Whether the command runs a gh issue command that isn't one of the reads."""
+    return any(name not in ISSUE_READS for name in issue_commands(command))
 
 
 def loaded(transcript: str, root: str, names: tuple[str, ...] = ("track",)) -> bool:
@@ -183,21 +186,6 @@ def loaded(transcript: str, root: str, names: tuple[str, ...] = ("track",)) -> b
         for text in skill_blocks(transcript)
         for mark in marks
     )
-
-
-# The block Claude Code adds when the session loads the orchestrate plugin's skill, from wherever
-# that plugin is installed.
-ORCHESTRATE = re.compile(
-    r"Base directory for this skill: [^\n]*/skills/orchestrate(?:\n|$)"
-)
-# The gh issue commands that read, which a session running orchestrate's skill may run first.
-ISSUE_READS = ("view", "list")
-
-
-def orchestrating(transcript: str) -> bool:
-    """Whether the session has loaded orchestrate's skill. Such a session reads the issues it
-    hands to authors, and the authors, which are subagents, start the work."""
-    return any(ORCHESTRATE.match(text) for text in skill_blocks(transcript))
 
 
 def skill_blocks(transcript: str):
@@ -229,16 +217,11 @@ def decide(event: dict) -> tuple[str, str] | None:
     root = os.environ.get("CLAUDE_PLUGIN_ROOT") or str(
         Path(__file__).resolve().parent.parent
     )
-    # A subagent, such as a code reviewer reading a linked issue, isn't starting work, and nor is
-    # a session running orchestrate's skill that reads issues.
-    issues = [] if "agent_id" in event else issue_commands(command)
+    # A subagent, such as a code reviewer, isn't the session that tracks the work.
     if (
-        issues
+        "agent_id" not in event
+        and holds_back(command)
         and not loaded(event["transcript_path"], root)
-        and not (
-            all(name in ISSUE_READS for name in issues)
-            and orchestrating(event["transcript_path"])
-        )
     ):
         return "deny", HOLD
     if event.get("permission_mode") == "plan":

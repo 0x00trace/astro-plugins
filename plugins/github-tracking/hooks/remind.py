@@ -15,6 +15,9 @@ apart means reading the shell's words, as in quotes, redirects, variables, && an
 which wrote the command, knows already which it ran. It adds nothing for a
 subagent's command or one that failed, and any failure of its own leaves the command's result as
 it was. Stdlib only, as it runs after every Bash call.
+
+approve.py lets a session read an issue before it loads the track skill, so after gh issue view in
+a session that hasn't loaded it, this hook says to load it before working on the issue (#380).
 """
 
 from __future__ import annotations
@@ -26,12 +29,18 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from approve import HEAD_END, loaded
+from approve import HEAD_END, issue_commands, loaded
 
 # gh pr create or gh pr merge where a command starts, as approve.ISSUE finds gh issue.
 PR = re.compile(
     r"(?:^|[;&|(`\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*gh\s+pr\s+(create|merge)"
     r"(?![^\s;&|)`])"
+)
+
+
+START = (
+    "github-tracking: If you're about to work on this issue yourself, load the "
+    "github-tracking:track skill first: it has the rules for its board and PR."
 )
 
 
@@ -87,6 +96,10 @@ def decide(event: dict) -> str | None:
     )
     # Most commands aren't these, so the transcript is read only for one that is.
     if reminder(command, root, True) is None:
+        if "view" in issue_commands(command) and not loaded(
+            event["transcript_path"], root
+        ):
+            return START
         return None
     try:
         has_track = loaded(event["transcript_path"], root)
