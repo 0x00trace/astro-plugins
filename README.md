@@ -18,7 +18,7 @@ Install the plugin for your client, then type the example in a new chat. Each pl
 | [github-tracking](plugins/github-tracking/README.md) | `$github-tracking:doctor` | `/github-tracking:doctor` |
 | [project-pm](plugins/project-pm/README.md) | `$project-pm:project-pm What needs my QA?` | `/project-pm:project-pm What needs my QA?` |
 
-- **Brainstorm** asks questions in rounds and recommends a plan. Start it explicitly. In a writable repo it saves a plan under `docs/plans/`.
+- **Brainstorm** asks questions in rounds and recommends a plan. Codex can select it for open-ended design discussions. Explicit runs in a writable repo save the plan under `docs/plans/`.
 - **Bug Hunt** reproduces findings. For a change, Codex inspects the diff directly and Claude Code starts `/code-review`. Omit `diff` for a whole-project hunt.
 - **Drive Terminal** controls a dedicated kitty window on your desktop. You can watch it type, read output and test interactive programs.
 - **Gamecraft** helps build, polish and test Godot, Unity, Unreal Engine and web games. Choose the player build separately from the engine. OpenGame publishing is optional.
