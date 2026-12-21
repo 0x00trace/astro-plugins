@@ -15,13 +15,14 @@ Register the marketplace for [Codex](../../README.md#install-for-codex) or [Clau
 
 1. The skill reads the project instructions, README, existing plans and related code. Codex uses local sources unless you request a GitHub issue search or project instructions require one. Claude Code checks for overlapping issues when available.
 2. It restates the goal and asks what you want to decide. Each round covers up to four independent questions. Follow-ups wait for the answers they depend on. Claude Code uses `AskUserQuestion`. Codex uses its available question tool or asks in chat.
-3. It keeps your decisions separate from proposals, checks assumptions and calls out contradictions or extra scope. It stops when the decision is clear, you ask to wrap up, further answers would make no difference or you've had about five rounds.
-4. The plan covers the goal, recommendation, exclusions, risks, steps with checks and remaining assumptions. The brainstorm changes no code, opens no issues and makes no commits.
+3. It keeps your decisions separate from proposals, checks assumptions and calls out contradictions or extra scope. If the work is too big for one piece, Claude Code proposes a smaller first piece. It also confirms with you what's in and out before it writes the plan. It stops when the decision is clear, you ask to wrap up, further answers would make no difference or you've had about five rounds.
+4. The plan covers the goal, recommendation, deliverables with a check for each, exclusions, risks, steps with checks, remaining assumptions and a stopping point. The stopping point says which checks end the work, what you need to review and which ideas wait for later.
+5. It stops and waits for your go-ahead. The brainstorm changes no code, opens no issues and makes no commits.
 
-Codex includes deliverables, observable acceptance criteria and a stopping point. It waits for your go-ahead before implementation.
+In Claude Code, only an explicit yes after the plan, such as "build it", starts the work. Answering its questions, saying the plan looks good or not replying doesn't.
 
 ## Where the plan goes
 
 When Codex selects the skill automatically, the plan stays in chat unless you ask to save it. In a writable checkout for an explicit run or save request, look in `docs/plans/` for a new file such as `offline-sync.md`. An existing name gets a numeric suffix. Outside a repository the skill uses a session scratchpad when available or returns the plan in chat. Codex also keeps the plan in its reply in Plan mode or a read-only session.
 
-You can then ask to build the first step. To turn the plan into proposed issues with [GitHub Tracking](../github-tracking/README.md), use `$github-tracking:plan` in Codex or `/github-tracking:plan` in Claude Code and include the goal.
+To start the work, ask to build the first step. To turn the plan into proposed issues with [GitHub Tracking](../github-tracking/README.md), use `$github-tracking:plan` in Codex or `/github-tracking:plan` in Claude Code and include the goal.
