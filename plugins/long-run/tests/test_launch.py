@@ -368,7 +368,7 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("secret", out)
 
     def test_lean_options(self):
-        plugins = ["gdh@gdh", "long-run@astro-plugins", "codex@openai-codex"]
+        plugins = ["gdh@gdh", "long-run@astro-plugins", "other@elsewhere"]
         options, notes = launch.lean_options([], plugins)
         self.assertEqual(
             options,
@@ -377,14 +377,14 @@ class BuildTest(unittest.TestCase):
                 "--tools",
                 "Bash,Read,Edit,Write,Glob,Grep,Agent,TaskStop,EnterWorktree",
                 "--settings",
-                '{"enabledPlugins":{"gdh@gdh":false,"codex@openai-codex":false}}',
+                '{"enabledPlugins":{"gdh@gdh":false,"other@elsewhere":false}}',
             ],
         )
         self.assertEqual(notes, [])
 
     def test_lean_options_keep_plugins_and_mcp(self):
         options, _ = launch.lean_options(
-            [], ["gdh@gdh", "codex@openai-codex"], ["gdh@gdh"], keep_mcp=True
+            [], ["gdh@gdh", "other@elsewhere"], ["gdh@gdh"], keep_mcp=True
         )
         self.assertEqual(
             options,
@@ -392,7 +392,7 @@ class BuildTest(unittest.TestCase):
                 "--tools",
                 "Bash,Read,Edit,Write,Glob,Grep,Agent,TaskStop,EnterWorktree,Skill,ToolSearch",
                 "--settings",
-                '{"enabledPlugins":{"codex@openai-codex":false}}',
+                '{"enabledPlugins":{"other@elsewhere":false}}',
             ],
         )
 

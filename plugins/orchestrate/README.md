@@ -1,6 +1,6 @@
 # orchestrate
 
-Start the orchestrator in **Claude Code**. It can hand an implementation task to the Codex CLI through `codex exec`. That handoff needs a signed-in Codex CLI on the same machine.
+Start the orchestrator in Claude Code.
 
 `/orchestrate:orchestrate` runs a Claude Code session as an orchestrator for a repository's GitHub issues. The session hands each issue to a subagent in its own git worktree, with a model and effort chosen for the task. A second subagent, which did not write the change, verifies each pull request. The session then merges the pull request and fast-forwards the default branch in the main checkout.
 
@@ -96,9 +96,9 @@ The session finds `board.py` by loading github-tracking's track skill, whose com
 
 ## Tokens
 
-The session runs at most 3 subagents and Codex runs at a time, or the number after `--max`. Authors, verifiers and authors sent a fix all count. The rest wait in a queue, and a free place goes first to work that finishes an open pull request, then to a new issue.
+The session runs at most 3 subagents at a time, or the number after `--max`. Authors, verifiers and authors sent a fix all count. The rest wait in a queue, and a free place goes first to work that finishes an open pull request, then to a new issue.
 
-A 15-hour run of an earlier version on 2026-12-02 read 1.47 billion tokens with up to 11 subagents at a time. Most of it came from contexts that grew past 200k tokens and were read again each turn: the main thread took 656 turns, many of them checking on subagents and Codex runs. So the skill also keeps each turn small:
+A 15-hour run of an earlier version on 2026-12-02 read 1.47 billion tokens with up to 11 subagents at a time. Most of it came from contexts that grew past 200k tokens and were read again each turn: the main thread took 656 turns, many of them checking on subagents. So the skill also keeps each turn small:
 
 - The main thread takes one turn per subagent report. It handles each report in one script, which ends with `scripts/wait.py`: that returns as soon as one of the run's running subagents ends, so the script's result comes in the same turn as that subagent's report, instead of a turn of its own. That holds only when the reply that sent the script waits for it, so while subagents run, every reply of the main thread sends such a script, also one that answers the user or another session. `wait.py` reads the running subagents from the state file, and sees that one ended from the transcript and `.meta.json` file that Claude Code keeps for it. Claude Code holds a subagent's report for under a second when a script of the session still runs, so `wait.py` ends 0.15 seconds after the subagent's transcript says it ended, and leaves out a subagent that had ended before it began while another still works: that one's report is on the way, and a result for it would wake the session on its own.
 - The main thread waits for a pull request to become mergeable in one loop, keeps diffs and logs in files, and keeps the run's state in its state file, which it reads back in a few lines with `state.py show` after a compaction.
@@ -133,7 +133,6 @@ The repository's instructions (`AGENTS.md`, `CLAUDE.md` and the documents they l
 
 - `git` and `gh`, logged in to an account that can push to the repository and merge its pull requests.
 - Python 3.11 or later, for the state script.
-- The Codex CLI, only for tasks handed to Codex.
 - The long-run plugin, only for `--max-tokens` and background runs.
 - The github-tracking plugin, only for tracking issues on a board. `gh` then needs the `project` scope.
 
@@ -158,7 +157,7 @@ Background runs were checked on 2026-12-15 on a private sandbox repository with 
 
 The skill was checked in a live session: `/orchestrate:orchestrate` appears in the command menu with its description, and running it loads the skill from the plugin and starts its first step.
 
-The limit was checked on 2026-12-03 in a live session on a sandbox repository with a local stand-in for `gh`: `/orchestrate:orchestrate 1 2 3 --max 2`. It started the authors of issues 1 and 2, then the verifiers of both pull requests before the author of issue 3, never ran more than 2 subagents at a time, and merged all three. Its subagents ran as `long-run:worker`, and its main thread took 19 turns and peaked at 73k tokens of context. A second run, `/orchestrate:orchestrate 1 3 --max 1`, ran one subagent at a time, and each author reviewed its commits with the `codex-review` skill before opening its pull request (with a stand-in for the Codex CLI). Both runs predate 0.3.0, which has authors review with `/code-review` instead. That step was checked on 2026-12-05 outside a full run: a `general-purpose` subagent with `isolation: "worktree"` committed a change and called `/code-review low`, which ran in the background in that worktree, reviewed the commit, and sent its findings back as a task notification about 7 seconds later.
+The limit was checked on 2026-12-03 in a live session on a sandbox repository with a local stand-in for `gh`: `/orchestrate:orchestrate 1 2 3 --max 2`. It started the authors of issues 1 and 2, then the verifiers of both pull requests before the author of issue 3, never ran more than 2 subagents at a time, and merged all three. Its subagents ran as `long-run:worker`, and its main thread took 19 turns and peaked at 73k tokens of context. A second run, `/orchestrate:orchestrate 1 3 --max 1`, ran one subagent at a time, and each author reviewed its commits with an earlier review skill before opening its pull request. Both runs predate 0.3.0, which has authors review with `/code-review` instead. That step was checked on 2026-12-05 outside a full run: a `general-purpose` subagent with `isolation: "worktree"` committed a change and called `/code-review low`, which ran in the background in that worktree, reviewed the commit, and sent its findings back as a task notification about 7 seconds later.
 
 Board tracking was checked on 2026-12-15 in a live session with this plugin loaded from a worktree, on a private sandbox repository with a github-tracking board and two issues: one to add a script, and one whose body asked the owner to choose a license. A loop ran `board.py show` every 20 seconds during `/orchestrate:orchestrate 1 2 --max 2`. The session loaded the track skill, found `board.py` by its path there, and saw the board. It asked on issue 2 with `board.py ask`, which posted the question and put the issue at Waiting on you, and moved issue 1 to In Progress before its author started. `show` printed issue 1 at In Progress while its author worked and at In Review once `sync` ran after its pull request opened, then Done after the merge. Once the question was answered in the session, it ran `board.py answered 2` and `board.py comment 2` with the decision, and issue 2 went through In Progress and In Review to Done the same way. On the same repository before its board was linked, `board.py show` failed with `no board is linked`, which is the case where the skill claims issues as it did before board tracking. That run used a version of the skill without the state file and resume.
 

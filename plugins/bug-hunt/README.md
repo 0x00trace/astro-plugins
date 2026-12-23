@@ -4,34 +4,31 @@ Find bugs and check each one with a focused reproduction. Choose a change, compo
 
 ## Install and try it
 
-Register the marketplace for [Codex](../../README.md#install-for-codex) or [Claude Code](../../README.md#install-for-claude-code) once. Use the row for your client.
+Register the [marketplace](../../README.md#install) once. Then install the plugin in a terminal and try it in a new chat.
 
-| Client | Install in a terminal | Try in a new chat |
-| --- | --- | --- |
-| Codex | `codex plugin add bug-hunt@astro-plugins` | `$bug-hunt:hunt diff` |
-| Claude Code | `claude plugin install bug-hunt@astro-plugins` | `/bug-hunt:hunt diff` |
+| Install in a terminal | Try in a new chat |
+| --- | --- |
+| `claude plugin install bug-hunt@astro-plugins` | `/bug-hunt:hunt diff` |
 
 ## Choose a target
 
-| Scope | Codex | Claude Code |
-| --- | --- | --- |
-| Whole project, component by component | `$bug-hunt:hunt` | `/bug-hunt:hunt` |
-| Paths | `$bug-hunt:hunt src/save src/io` | `/bug-hunt:hunt src/save src/io` |
-| Area | `$bug-hunt:hunt the inventory system` | `/bug-hunt:hunt the inventory system` |
-| Symptom | `$bug-hunt:hunt crash when a save has no slots` | `/bug-hunt:hunt crash when a save has no slots` |
-| Branch changes and local edits | `$bug-hunt:hunt diff` | `/bug-hunt:hunt diff` |
-| PR, branch, commit or range | `$bug-hunt:hunt 42` | `/bug-hunt:hunt 42` |
-| Findings already in this conversation | `$bug-hunt:hunt confirm` | `/bug-hunt:hunt confirm` |
+| Scope | Command |
+| --- | --- |
+| Whole project, component by component | `/bug-hunt:hunt` |
+| Paths | `/bug-hunt:hunt src/save src/io` |
+| Area | `/bug-hunt:hunt the inventory system` |
+| Symptom | `/bug-hunt:hunt crash when a save has no slots` |
+| Branch changes and local edits | `/bug-hunt:hunt diff` |
+| PR, branch, commit or range | `/bug-hunt:hunt 42` |
+| Findings already in this conversation | `/bug-hunt:hunt confirm` |
 
-## How the clients differ
+## How it works
 
-| Step | Codex | Claude Code |
-| --- | --- | --- |
-| Inspect a change | Reviews the patch and affected callers against the base. For `diff` it also checks staged, unstaged and relevant untracked files. | Starts Claude Code's [`/code-review`](https://code.claude.com/docs/en/code-review-local). If the session can't start it, run `/code-review TARGET` and then `/bug-hunt:hunt confirm`. |
-| Inspect components | Reads them directly. It can use independent read-only reviewers when authorized and available. | Uses one read-only `bug-hunt:hunter` per component, up to six at once. Each has Read, Grep and Glob. |
-| Save evidence | Uses a fresh run file in a writable checkout, a private temporary directory if needed or chat for a read-only review. | Keeps the run file in `.bug-hunt/` with a local ignore file. |
+- **A change:** it starts Claude Code's [`/code-review`](https://code.claude.com/docs/en/code-review-local). If the session can't start it, run `/code-review TARGET` and then `/bug-hunt:hunt confirm`.
+- **Components:** it uses one read-only `bug-hunt:hunter` per component, up to six at once. Each has Read, Grep and Glob.
+- **Evidence:** it keeps the run file in `.bug-hunt/` with a local ignore file.
 
-Both clients use [inventory.py](skills/hunt/scripts/inventory.py) to map files, tests and recent changes. They group code by responsibility, aim for components of about 3,000 lines and check the riskiest first. For a symptom they trace the affected path. In Claude Code the hunters handle whole projects and specific paths. The built-in review runs once for a change.
+It uses [inventory.py](skills/hunt/scripts/inventory.py) to map files, tests and recent changes. It groups code by responsibility, aims for components of about 3,000 lines and checks the riskiest first. For a symptom it traces the affected path. The hunters handle whole projects and specific paths. The built-in review runs once for a change.
 
 ## What counts as confirmed
 
@@ -39,7 +36,7 @@ The reviewer checks the input is reachable and the expected behavior follows fro
 
 A writable run records evidence as it goes in `.bug-hunt/<date>-<target>.md` when the folder is usable. It removes its own temporary reproductions and keeps the log. The report includes the test commands, failures, coverage and gaps so you can decide what to fix.
 
-## Cost in Claude Code
+## Cost
 
 Cost grows with the amount of code to read and the number of reproductions. Claude Code 2.1.322 reported these costs for two runs on Claude Opus.
 
@@ -52,21 +49,20 @@ The second run originally marked 44 findings as confirmed. Four lacked evidence 
 
 ## Requirements
 
-- Python 3.11 or later for the inventory. Both skills describe manual mapping when Python is unavailable.
+- Python 3.11 or later for the inventory. The skill describes manual mapping when Python is unavailable.
 - Git for change targets and recent commit counts. Path and whole-folder hunts can run outside Git.
 - GitHub CLI (`gh`) for PR targets.
 
-The Claude Code workflow is untested on Windows. It would need Git Bash and `python3` on the PATH.
+It's untested on Windows. It would need Git Bash and `python3` on the PATH.
 
 ## Tests
 
 ```sh
 python3 -m unittest discover -s plugins/bug-hunt/tests
-python3 .github/scripts/test_codex_marketplace.py
 claude plugin validate --strict plugins/bug-hunt
 ```
 
-### Claude Code evals
+### Evals
 
 `evals/` holds four [`claude plugin eval`](https://code.claude.com/docs/en/plugin-evals) cases. Each copies `evals/fixtures/ledger` into an empty folder and runs the skill on it. The fixture is a 220-line expense ledger in Python with three planted bugs (a December report crashes, some amounts lose a cent, untagged entries load back with a blank tag) and one decoy (a division the code guards).
 

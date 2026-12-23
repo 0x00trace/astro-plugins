@@ -5,6 +5,6 @@ description: "Use for game design, implementation, playtesting, visual polish, p
 
 # Gamecraft
 
-Read the installed [guide](../../references/guide.md). Follow only the engine, task and target sections needed for this request. Resolve links from the file containing each link. Keep the working directory in the game project.
+Read the installed [guide](references/guide.md). Follow only the engine, task and target sections needed for this request. Resolve links from the file containing each link. Keep the working directory in the game project.
 
-For existing projects the optional [route helper](../../scripts/route.py) reads project markers without launching tools. Run it with Python 3.11+ using its quoted absolute path and the selected game root. Project instructions and the requested output take precedence over detection. A review, plan or local build grants no permission to publish.
+For existing projects the optional [route helper](scripts/route.py) reads project markers without launching tools. Run it with Python 3.11+ using its quoted absolute path and the selected game root. Project instructions and the requested output take precedence over detection. A review, plan or local build grants no permission to publish.

@@ -1,12 +1,11 @@
 # Plugin development
 
 - Keep Python scripts compatible with Python 3.11 and the standard library. Skills call the user's `python3` without installing dependencies.
-- Keep Codex skills and hooks in each plugin's `codex/` directory and share helpers within that plugin. The Codex catalog is `.agents/plugins/marketplace.json`.
+- These plugins are for Claude Code. Keep a skill's guides and scripts inside its own folder unless other parts of the plugin share them.
 - Preserve the planted bugs and failing tests in `plugins/*/evals/fixtures/`. Edit plain-english graders in `evals/style-graders/` since case directories contain symlinks.
 
 ## Checking a change
 
-- For Codex plugins, run `python3 .github/scripts/test_codex_marketplace.py`. This also checks both clients' command examples in shared READMEs.
 - Run Python tests per plugin with `python3 -m unittest discover -s plugins/<name>/tests`. Discovery across all plugins picks up intentionally failing fixtures. For one file use `python3 plugins/<name>/tests/<file>.py` because test directories aren't packages.
 - Run `claude plugin test plugins/<name>` for TypeScript tests in global-memory, long-run, plain-english and project-md.
 - Validate the marketplace with `claude plugin validate --strict .` and each plugin with `claude plugin validate --strict plugins/<name>`. For plugins with `.antigravity-plugin/plugin.json`, also run `agy plugin validate --strict plugins/<name>` locally. CI lacks Antigravity.
@@ -19,6 +18,6 @@ Update Claude Code and ruff pins in dedicated PRs. Add every new workflow job to
 
 ## Releasing
 
-GitHub installs pick up changes when the plugin version increases. In a requested version-only release PR, update `plugins/<name>/.claude-plugin/plugin.json` and match the version in `.antigravity-plugin/plugin.json` and `.codex-plugin/plugin.json` when present. Use `claude plugin tag` for the `<name>--v<version>` tag.
+GitHub installs pick up changes when the plugin version increases. In a requested version-only release PR, update `plugins/<name>/.claude-plugin/plugin.json` and match the version in `.antigravity-plugin/plugin.json` when present. Use `claude plugin tag` for the `<name>--v<version>` tag.
 
-Keep versions out of both marketplace catalogs. Edit `.claude-plugin/marketplace.json` only for plugin additions, removals or ownership changes.
+Keep versions out of the marketplace catalog. Edit `.claude-plugin/marketplace.json` only for plugin additions, removals or ownership changes.

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1]
-ROUTE = PLUGIN / "scripts/route.py"
+ROUTE = PLUGIN / "skills/gamecraft/scripts/route.py"
 
 
 class RouteTests(unittest.TestCase):
@@ -25,7 +25,9 @@ class RouteTests(unittest.TestCase):
         raw = subprocess.check_output([sys.executable, ROUTE, self.root, *args])
         result = json.loads(raw)
         for guide in result["guides"]:
-            self.assertTrue((PLUGIN / "references" / guide).is_file(), guide)
+            self.assertTrue(
+                (PLUGIN / "skills/gamecraft/references" / guide).is_file(), guide
+            )
         return result
 
     def test_engine_markers(self):
