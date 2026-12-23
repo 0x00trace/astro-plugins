@@ -35,9 +35,10 @@ These look like art problems. Rule them out before changing the art.
 - Live Coding is Windows only, whatever the `unreal-mcp` skill says about compiling. Close the editor, build with `Build.sh` and reopen it.
 - Unreal passes on gamepads but not flight sticks. Read a stick through the copy of SDL that Unreal already has running. A second copy sees nothing.
 - The `pythonscript` commandlet has no renderer or editor subsystems. For a script that needs either, start the editor with `-ExecutePythonScript=<file> -RenderOffscreen -unattended -nosplash -nopause`. Without `-unattended` it can wait forever on a dialog nobody sees.
-- With `-RenderOffscreen`, a viewport left on realtime can use up all memory. Turn realtime on only for the picture.
+- With `-RenderOffscreen`, a viewport left on realtime can use up all memory within seconds of starting. Turn it off at startup: pass `-ExecCmds="py <file>"` with a script that calls `editor_set_viewport_realtime(False)` on `LevelEditorSubsystem` for the first few hundred ticks. Turn realtime on only for the picture.
 - A new editor can refuse calls because it is "running a slow task". Wait and retry. If nothing answers, look for `unable to bind` in its log: an editor restarted seconds after another on the same port runs on without its MCP server. Start it on another port.
 - `new_level()` fails quietly when the asset already exists, and the script then edits whatever map is open. Check the open world's path before building or saving.
+- A `PostProcessVolume` is a kind of `Brush`. A script that clears a level but skips every `Brush` leaves old volumes behind, and they can override the new settings.
 
 ## Focused verification
 
