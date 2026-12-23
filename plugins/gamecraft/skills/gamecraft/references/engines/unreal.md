@@ -6,7 +6,7 @@ Epic's guides say how to do a job in Unreal. Use this one, and the craft guides,
 
 ## Start with the live editor and Epic's guides
 
-- **The live editor.** With an available `unreal-mcp` skill, load it and follow its discovery steps. Unreal 5.9 starts its MCP server with the editor at `http://127.0.0.1:8000/mcp`, even in a project that never turned it on. Each editor needs its own port, so start a second one with `-ModelContextProtocolPort=<n>`. Check which project answers before changing anything. The server has no login and can run Python: save and commit first, and never open the port to the network.
+- **The live editor.** With an available `unreal-mcp` skill, load it and follow its discovery steps. Unreal 5.9 starts its MCP server with the editor at `http://127.0.0.1:8000/mcp`, even in a project that never turned it on. Each editor needs its own port, so start a second one with `-ModelContextProtocolPort=<n>`. Check which project answers before changing anything. The server has no login and can run Python, so never open the port to the network. Not every edit can be undone: check source control first, save only the packages you mean to change and commit only your own work.
 - **Epic's guides inside the editor.** With `call_tool`, run `ListSkills` on `ToolsetRegistry.AgentSkillToolset`, pick by description, then pass the chosen paths to `GetSkills` as `skillPaths`. An empty 5.9 project lists 88, covering outdoor lighting, materials, Blueprints, UMG, Niagara, MetaSounds, Sequencer, Movie Render Queue and PCG. Read the one for the job before building. Use `SceneCaptureDiagnosticsSkill` before trusting a picture.
 - **Epic's guides on disk.** `Engine/Extras/AgentTools/Skills` in the engine folder has `unreal-headless-run`, `unreal-log-triage`, `unreal-build-diagnosis` and `unreal-trim`. Claude Code doesn't list them, so read each `SKILL.md` directly. Their commands are written for Windows. On Linux use `Engine/Binaries/Linux/UnrealEditor-Cmd` and `Engine/Build/BatchFiles/Linux/Build.sh`.
 - **Without a live editor.** Use the project's commandlets and headless editor scripts. Never edit binary .uasset or .umap files as text.
@@ -34,7 +34,7 @@ These look like art problems. Rule them out before changing the art.
 
 - Live Coding is Windows only, whatever the `unreal-mcp` skill says about compiling. Close the editor, build with `Build.sh` and reopen it.
 - Unreal passes on gamepads but not flight sticks. Read a stick through the copy of SDL that Unreal already has running. A second copy sees nothing.
-- The `pythonscript` commandlet has no renderer or editor subsystems. For a script that needs either, start the editor with `-ExecutePythonScript=<file> -RenderOffscreen`.
+- The `pythonscript` commandlet has no renderer or editor subsystems. For a script that needs either, start the editor with `-ExecutePythonScript=<file> -RenderOffscreen -unattended -nosplash -nopause`. Without `-unattended` it can wait forever on a dialog nobody sees.
 - With `-RenderOffscreen`, a viewport left on realtime can use up all memory. Turn realtime on only for the picture.
 - `new_level()` fails quietly when the asset already exists, and the script then edits whatever map is open. Check the open world's path before building or saving.
 

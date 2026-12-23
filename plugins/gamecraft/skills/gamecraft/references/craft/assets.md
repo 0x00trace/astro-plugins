@@ -6,7 +6,7 @@ Use an authorized source, record creator, license, attribution, modification and
 
 ## Check every model with GameForge
 
-If `gameforge` is installed, run its review on every 3D model you make or change, however simple, before the model goes in a game. It takes any GLB or FBX and exits 1 when the model fails.
+If `gameforge` is installed, run its review on every 3D model you make or change, however simple, before the model goes in a game. It takes any GLB or FBX and exits 1 when the model fails. It writes a `reviews` folder beside the model, so review a copy outside the engine's import folders, or the game can import the pictures. For a list of models, keep `models.toml` outside them too.
 
 ```sh
 gameforge review crate.glb
