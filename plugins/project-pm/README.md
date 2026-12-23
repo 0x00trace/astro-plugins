@@ -2,12 +2,11 @@
 
 Ask for a quick status check or resume work across branches. Project PM checks the available evidence and recommends a next step. It starts no background jobs and needs no board or service.
 
-Register the [marketplace](../../README.md) first. Install the plugin for your client and open a new chat in a checkout.
+Register the [marketplace](../../README.md) first. Install the plugin and open a new chat in a checkout.
 
-| Client | Install | Try |
-| --- | --- | --- |
-| Codex | `codex plugin add project-pm@astro-plugins` | `$project-pm:project-pm What needs my QA?` |
-| Claude Code | `claude plugin install project-pm@astro-plugins` | `/project-pm:project-pm What needs my QA?` |
+| Install | Try |
+| --- | --- |
+| `claude plugin install project-pm@astro-plugins` | `/project-pm:project-pm What needs my QA?` |
 
 ## Optional project guide
 

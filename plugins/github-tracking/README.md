@@ -1,15 +1,14 @@
 # github-tracking
 
-Track issues, pull requests, milestones and a GitHub Projects board from Codex or Claude Code. Start with `doctor` to check setup or `show` for a private status report. Both can report problems without changing the board.
+Track issues, pull requests, milestones and a GitHub Projects board from Claude Code. Start with `doctor` to check setup or `show` for a private status report. Both can report problems without changing the board.
 
 ## Install and try it
 
-Register the marketplace for [Codex](../../README.md#install-for-codex) or [Claude Code](../../README.md#install-for-claude-code) once. Use the row for your client.
+Register the [marketplace](../../README.md#install) once. Then install the plugin in a terminal and try it in a new chat.
 
-| Client | Install in a terminal | Try in a new chat |
-| --- | --- | --- |
-| Codex | `codex plugin add github-tracking@astro-plugins` | `$github-tracking:doctor` |
-| Claude Code | `claude plugin install github-tracking@astro-plugins` | `/github-tracking:doctor` |
+| Install in a terminal | Try in a new chat |
+| --- | --- |
+| `claude plugin install github-tracking@astro-plugins` | `/github-tracking:doctor` |
 
 Use a checkout with a GitHub remote, Python 3.11+ and the GitHub CLI signed in with the `project` scope. Run `gh auth refresh -s project` in your terminal if the scope is missing. Enable only one copy if you already have a local port of this plugin.
 
@@ -17,20 +16,20 @@ Use a checkout with a GitHub remote, Python 3.11+ and the GitHub CLI signed in w
 
 Type the example in your chat and substitute your own issue numbers, goal or description. Commands such as `start`, `file` and `update` can change GitHub.
 
-| Task | Codex | Claude Code |
-| --- | --- | --- |
-| Check access, settings and workflows | `$github-tracking:doctor` | `/github-tracking:doctor` |
-| See current work, blockers and next steps | `$github-tracking:show` | `/github-tracking:show` |
-| Start an issue | `$github-tracking:start 42` | `/github-tracking:start 42` |
-| File an issue | `$github-tracking:file Search skips archived items` | `/github-tracking:file Search skips archived items` |
-| Draft a plan for approval | `$github-tracking:plan Add offline editing` | `/github-tracking:plan Add offline editing` |
-| Review missing priorities, milestones and labels | `$github-tracking:triage` | `/github-tracking:triage` |
-| Post a board status update | `$github-tracking:update on-track` | `/github-tracking:update on-track` |
-| Apply tracking rules or move items | `$github-tracking:track move 31 40 Todo` | `/github-tracking:track move 31 40 Todo` |
-| Set up or update the board | `$github-tracking:init` | `/github-tracking:init` |
-| Preview a migration from corkboard | `$github-tracking:migrate` | `/github-tracking:migrate` |
+| Task | Command |
+| --- | --- |
+| Check access, settings and workflows | `/github-tracking:doctor` |
+| See current work, blockers and next steps | `/github-tracking:show` |
+| Start an issue | `/github-tracking:start 42` |
+| File an issue | `/github-tracking:file Search skips archived items` |
+| Draft a plan for approval | `/github-tracking:plan Add offline editing` |
+| Review missing priorities, milestones and labels | `/github-tracking:triage` |
+| Post a board status update | `/github-tracking:update on-track` |
+| Apply tracking rules or move items | `/github-tracking:track move 31 40 Todo` |
+| Set up or update the board | `/github-tracking:init` |
+| Preview a migration from corkboard | `/github-tracking:migrate` |
 
-Both clients use the [same scripts](#the-scripts). In the reference below, a slash command is the Claude Code spelling. In Codex change the leading `/` to `$`. Omit the leading `!` from a Claude Code shell example when you run it directly in a terminal.
+The skills use [these scripts](#the-scripts). Omit the leading `!` from a shell example when you run it directly in a terminal.
 
 ## Set up a repo
 
@@ -49,14 +48,6 @@ Setup checks six type labels, `feat`, `fix`, `docs`, `test`, `chore` and `refact
 - **Track** contains the [shared tracking rules](#what-the-skills-cover). It also handles direct requests such as `priority 12 P1` or `sub 10 11 12`.
 
 ## Permissions and hooks
-
-### Codex
-
-Review the plugin's [Bash hook](codex/hooks.json) with `/hooks` in the Codex CLI. When trusted, it can pause a main-session `gh issue` command until Codex has loaded [track](codex/skills/track/SKILL.md). It needs a readable session transcript. A mention of the skill in chat alone does not count. The hook skips subagents and leaves the command alone when the transcript is unavailable.
-
-The hook never approves commands, contacts GitHub or posts a reminder after a PR. The skill itself covers syncing the board, verifying acceptance criteria and reporting status after PR work. Codex follows the session's permissions, the scope you authorized and project instructions such as `AGENTS.md`. Request a draft if you want to review a proposed post in chat.
-
-### Claude Code
 
 `/github-tracking:track show`, `start`, `file`, `update`, `plan`, `triage` and `doctor` still work: track loads the skill of that name. Each of the seven loads track first, as it has the rules they follow. Each pre-approves loading track, and track pre-approves loading them, so neither load asks. In a later turn, when Claude loads show or update on its own, such as after a merge, Claude Code asks first in its default permission mode, as it does before Claude loads any skill on its own: pick "Yes, and don't ask again" there to stop that.
 The command is your request, so Claude doesn't ask again before it changes GitHub. Each of these skills pre-approves `board.py`, with its path written out or quoted as Code Mode's REPL quotes it, so filing an issue, moving it and the other `board.py` commands run without a permission prompt. In a repo that isn't yours, `board.py` refuses to change anything unless it's given `--not-mine`, as [below](#repos-that-arent-yours) says. The plugin's hook approves the `gh` commands that only read issues and PRs (`gh issue view`, `gh issue list`, `gh pr view` and `gh pr list`), as below, so outside plan mode `start` reads its issue without a prompt too. Other `gh` commands, such as `gh issue close`, change GitHub without `board.py`'s check, so the skills don't pre-approve them: your permission mode and settings decide whether they ask.
@@ -99,7 +90,7 @@ In a clone of a fork that has an `upstream` remote, `gh` and so `board.py` work 
 
 ## What the skills cover
 
-The two versions of track share the following board operations.
+The skills cover these board operations.
 
 - `board.py file` files an issue onto the board in one command: it makes the labels the repo lacks, files the issue, puts it at Todo and sets its priority.
 - `board.py move` moves issues and PRs to a status, adding them to the board first, because the API can't turn on a board's auto-add workflow.
@@ -108,11 +99,11 @@ The two versions of track share the following board operations.
 - `board.py tick` ticks an issue's acceptance criteria by their numbers, changing nothing else in its body, and `show` says how many are ticked on each issue at In Review that has some left.
 - `board.py file --milestone` files an issue into an open milestone, and `board.py milestone` puts issues and PRs in one, by its title. Neither makes a milestone, so a mistyped title can't make one. `board.py new-milestone` makes one, with a description and, when one is set, a due date, `board.py edit-milestone` changes an open one's description, title or due date, and `board.py milestones` lists the repo's milestones, the closed ones too, so a new one is named the way they are.
 - A PR whose body says `Closes #N` closes the issue when it merges, and the board's workflows move both to Done.
-- A milestone stays open until someone closes it. When every issue and PR in a nonempty milestone has closed, `show` marks it `done`. Both skills ask before closing it with `board.py close-milestone`.
+- A milestone stays open until someone closes it. When every issue and PR in a nonempty milestone has closed, `show` marks it `done`. The skill asks before closing it with `board.py close-milestone`.
 - `board.py show` says where the board stands, lists each status's items by priority with each one's priority shown, and marks what's out of step: a closed item that isn't Done, an open one that is, an open issue at In Progress or In Review whose linked PR, or a PR into another branch that closes it, merged, the repo's open issues that aren't on the board, the workflows init asks for (Item closed, Pull request merged and Auto-add sub-issues to project) that are off, a Status field with no In Review, and views the board lacks or that `views` would make again.
-- When either client names an issue or PR to you, in a reply or a status update, it gives the title with the number, as in `#263 bug-hunt: ask before a gh pr view …`, so you know what it is without opening it. The init and migrate skills do the same for the issues they put on the board or open.
+- When Claude names an issue or PR to you, in a reply or a status update, it gives the title with the number, as in `#263 bug-hunt: ask before a gh pr view …`, so you know what it is without opening it. The init and migrate skills do the same for the issues they put on the board or open.
 - When your repo has no board, the skills can offer setup with `init`.
-- After the last requested merge or a stretch of PR work, the update skill checks for new activity in your own repos. Claude Code can post automatically. Codex posts only within authorized tracking work. To keep updates manual, put `Post status updates on the board only when I ask.` in `AGENTS.md` for Codex or `CLAUDE.md` for Claude Code.
+- After the last requested merge or a stretch of PR work, the update skill checks for new activity in your own repos. It can post without being asked. To keep updates manual, put `Post status updates on the board only when I ask.` in your `CLAUDE.md`.
 
 ### Issue and PR rules
 
@@ -123,12 +114,12 @@ Your project instructions and issue forms take precedence. Within authorized tra
 - Use `board.py comment` to log important decisions, failed approaches, blockers and handoffs. Include the current branch and next step. The `start` skill checks comments for context and resumes from your own account's instructions.
 - Choose an open milestone for a finite target such as `v1.2.0` or `Beta`. Leave unrelated issues unassigned. Give a new milestone a goal and include a due date only if you set one. Use labels or board fields for categories.
 - An issue's title is the commit scope and what to change, in lowercase, and its commit type is a label, made if the repo lacks it. Its scope becomes an area label, as `area/ci`, so `label:area/ci` lists one area's work on GitHub and on the board. Its body has Problem, Goal and Acceptance criteria, so someone who wasn't in the conversation can start on it.
-- Leave feedback on individual lines of a PR. `show` marks unresolved threads. The skill uses `board.py threads` to read them. After a fix it can reply with the commit and resolve a thread you started using `board.py reply`. Codex needs permission to reply and resolve. Other people's threads stay with their authors.
+- Leave feedback on individual lines of a PR. `show` marks unresolved threads. The skill uses `board.py threads` to read them. After a fix it can reply with the commit and resolve a thread you started using `board.py reply`. Other people's threads stay with their authors.
 - A PR's body says `Closes #N` for each issue it finishes, and each criterion is ticked with `board.py tick` before the PR merges.
-- If work stops for your decision, `board.py ask` posts the question on the issue and moves it to Waiting on you. Codex asks in chat and posts only when authorized. `show` lists those issues first and links each question. `board.py answered` moves the issue on after your reply.
+- If work stops for your decision, `board.py ask` posts the question on the issue and moves it to Waiting on you. `show` lists those issues first and links each question. `board.py answered` moves the issue on after your reply.
 - Record dependencies with `board.py block`. An issue marked `(blocked by #10)` appears after work that can start.
 
-You set the branch, commit and merge rules. To request tracking before each change, add this to `AGENTS.md` for Codex or `CLAUDE.md` for Claude Code.
+You set the branch, commit and merge rules. To request tracking before each change, add this to your `CLAUDE.md`.
 
 ```markdown
 # Tracking work
@@ -141,7 +132,7 @@ They need `gh` signed in with the `project` scope (`gh auth refresh -s project`)
 
 ### board.py
 
-`scripts/board.py` makes the board's API calls through `gh`. Both clients use it to find the linked board and its fields. The examples abbreviate `python3 '/absolute/path/to/the/installed/plugin/scripts/board.py'` as `board.py`. Run the installed helpers from the target checkout.
+`scripts/board.py` makes the board's API calls through `gh`. The skills use it to find the linked board and its fields. The examples abbreviate `python3 '/absolute/path/to/the/installed/plugin/scripts/board.py'` as `board.py`. Run the installed helpers from the target checkout.
 
 ```
 board.py show                                        # where the board stands
@@ -205,8 +196,7 @@ board.py doctor                                      # check the repo's tracking
 
 ### merging.py
 
-`scripts/merging.py` applies the administrator settings listed by `board.py merging`. See [Merging](#merging). Claude Code leaves this command to your permission mode. Codex asks which settings to change before running it.
-
+`scripts/merging.py` applies the administrator settings listed by `board.py merging`. See [Merging](#merging). Claude Code leaves this command to your permission mode.
 ```
 merging.py auto-merge squash   # auto-merge that waits for CI's gate, and squash-only merges
 merging.py auto-merge          # only auto-merge
@@ -216,7 +206,7 @@ It takes `--repo OWNER/NAME` as `board.py` does, and changes nothing in a repo t
 
 ### migrate.py
 
-Both versions of `migrate` run `scripts/migrate.py` from the target repository.
+`migrate` runs `scripts/migrate.py` from the target repository.
 
 ```
 migrate.py scan               # reads only: what it found and what run would do
@@ -281,6 +271,5 @@ The board's own workflows do part of the job: Item closed and Pull request merge
 
 ```
 python3 -m unittest discover -s plugins/github-tracking/tests
-python3 .github/scripts/test_codex_marketplace.py
 claude plugin validate --strict plugins/github-tracking
 ```

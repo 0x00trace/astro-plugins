@@ -18,7 +18,7 @@ The files beside this one hold the steps that this thread needs only at times, s
 
 ## Limit and tokens
 
-Run at most N sessions at a time: the limit in $ARGUMENTS (such as `--max 2`) or one the user gives later (record it with `state.py set NAME max=N`), and 3 otherwise. Count each subagent and Codex run that this session started and that has not reported yet, authors woken with SendMessage included. A review that an author runs is part of the author's place. Queue the rest. When a place frees, give it first to work that finishes an open pull request (a verifier or a fix), then to a new issue. Each running session adds reports that wake this thread and changes that the others must rebase onto: a run with up to 11 subagents at a time read 1.47 billion tokens in 15 hours.
+Run at most N sessions at a time: the limit in $ARGUMENTS (such as `--max 2`) or one the user gives later (record it with `state.py set NAME max=N`), and 3 otherwise. Count each subagent that this session started and that has not reported yet, authors woken with SendMessage included. A review that an author runs is part of the author's place. Queue the rest. When a place frees, give it first to work that finishes an open pull request (a verifier or a fix), then to a new issue. Each running session adds reports that wake this thread and changes that the others must rebase onto: a run with up to 11 subagents at a time read 1.47 billion tokens in 15 hours.
 
 Each turn of this thread reads its whole context again, so it costs the context's size times the number of turns. Keep both small:
 
@@ -127,7 +127,6 @@ Raise the level when a task fails. When a subagent reports a task as unresolved,
 
   When this session tracks the issue on a board, the last line is `Board: this session tracks the issue on a board.` Add what else the author needs that the issue doesn't say, such as the branch of an earlier attempt.
 - Record each report when it comes: `state.py pr` for an author's pull request, `state.py verify` for a verifier's result, and `state.py end` for any other report.
-- To hand an implementation task to Codex, run `codex exec`, not the Codex plugin.
 - Pass news to running subagents with SendMessage, such as when the default branch moves or another session changes a shared file. Answer messages from other sessions.
 
 ## Verify a pull request

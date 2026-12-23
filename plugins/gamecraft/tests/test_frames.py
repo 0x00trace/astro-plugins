@@ -4,7 +4,7 @@ import sys
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts/frames.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "skills/gamecraft/scripts/frames.py"
 
 
 class FrameTests(unittest.TestCase):

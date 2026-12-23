@@ -7,7 +7,8 @@ from pathlib import Path
 
 class UnrealCommand(unittest.TestCase):
     def test_exit_status_comes_from_automation(self):
-        guide = Path(__file__).resolve().parents[1] / "references/engines/unreal.md"
+        plugin = Path(__file__).resolve().parents[1]
+        guide = plugin / "skills/gamecraft/references/engines/unreal.md"
         example = guide.read_text(encoding="utf-8").split("```sh\n")[1].split("```")[0]
         args = shlex.split(example.replace("\\\n", ""))
         flags = dict(arg[1:].partition("=")[::2] for arg in args if arg.startswith("-"))

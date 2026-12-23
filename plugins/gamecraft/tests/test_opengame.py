@@ -5,7 +5,7 @@ import shlex
 import unittest
 from pathlib import Path
 
-GUIDES = Path(__file__).resolve().parents[1] / "references"
+GUIDES = Path(__file__).resolve().parents[1] / "skills/gamecraft/references"
 
 
 class OpenGamePreflight(unittest.TestCase):
