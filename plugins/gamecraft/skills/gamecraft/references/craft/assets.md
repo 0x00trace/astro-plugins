@@ -4,9 +4,19 @@
 
 Use an authorized source, record creator, license, attribution, modification and redistribution terms, and keep editable masters separate from runtime output. Verify provenance before shipping. Keep binary assets binary. Agree on target dimensions, units, pivot, forward axis, texel density, triangle and texture budgets, collision use, camera distance and color treatment before sourcing a batch. For a held prop, check the full silhouette, grip, joints and wear close to the lens.
 
-## Optional GameForge example
+## Check every model with GameForge
 
-Use the installed GameForge skill or local documentation if available. Resolve `GF` to the trusted forge executable. From a fresh staging workspace outside engine imports, these commands build a **static** example. Substitute the actual model recipe, slot and budget only after inspecting them. Each output directory must be new.
+If `gameforge` is installed, run its review on every 3D model you make or change, however simple, before the model goes in a game. It takes any GLB or FBX and exits 1 when the model fails. It writes a `reviews` folder beside the model, so review a copy outside the engine's import folders, or the game can import the pictures. For a list of models, keep `models.toml` outside them too.
+
+```sh
+gameforge review crate.glb
+```
+
+Open the picture sheet it writes under `reviews/pictures`, fix each real fault and run it again. It also lists what it did not check, such as size when none was given. Check those yourself, then look at the model in the engine at play distance.
+
+## Optional GameForge build example
+
+GameForge's full `forge` launcher can also make models. Use it only when the user or a project script asks for it. Resolve `GF` to that trusted executable. From a fresh staging workspace outside engine imports, these commands build a **static** example. Substitute the actual model recipe, slot and budget only after inspecting them. Each output directory must be new.
 
 ```sh
 "$GF" model-recipe relic --out art/owl
