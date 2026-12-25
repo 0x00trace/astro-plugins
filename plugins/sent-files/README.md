@@ -18,7 +18,8 @@ A session where Claude can send files. In a terminal that means one with [Remote
 ## How it works
 
 - Claude Code still draws its own line inside the card, with the caption, the link to the file, its size and a preview of a picture where your terminal can show one.
-- A file that couldn't be sent shows Claude Code's usual error, with no card.
+- When a send fails, for example because the file doesn't exist, you see Claude Code's usual error and no card.
+- When only the upload to the Claude app fails, the file still gets a card, as it's on your computer and the link works.
 - If you resume a session without Remote Control, Claude Code no longer draws its own lines for files sent earlier. The card then shows only the bar.
 - The card is drawn in the terminal only. The desktop and mobile apps show files their own way.
 - It changes only what you see. Claude reads and sends the same as before.

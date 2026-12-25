@@ -50,6 +50,7 @@ test('a file with no media type goes by its extension, and an unknown one is a F
     ['/work/manual.pdf', 'PDF: manual.pdf'],
     ['/work/flight-log.blackbox', 'FILE: flight-log.blackbox'],
     ['/work/v1.mp4/LICENSE', 'FILE: LICENSE'],
+    ['C:\\Users\\me\\sunset.mp4', 'VIDEO: sunset.mp4'],
   ] as const) {
     const ui = await $.ui.mount(sent({ path, size: 20000, isImage: false }))
     expect((await ui.find({ type: 'Text', text: /: / }))?.text).toBe(title)

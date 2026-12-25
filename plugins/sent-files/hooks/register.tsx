@@ -23,7 +23,7 @@ function kindOf(file: Sent): string {
   return EXTENSIONS.find(([, extension]) => extension.test(file.path))?.[0] ?? 'FILE'
 }
 
-const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
+const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path
 
 /**
  * What the bar says. One file: its kind and name. Several: each kind once, in the order sent, with a count when
