@@ -66,6 +66,11 @@
       "name": "project-pm",
       "source": "./plugins/project-pm",
       "description": "Check project status, reconcile assignments across worktrees and identify the next action for QA or delivery."
+    },
+    {
+      "name": "sent-files",
+      "source": "./plugins/sent-files",
+      "description": "Puts each file Claude sends you in a bright card in the terminal, with a bar that says whether it's a video, sound, image, PDF or other file."
     }
   ]
 }

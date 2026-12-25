@@ -1,0 +1,9 @@
+{
+  "name": "sent-files",
+  "version": "0.1.0",
+  "description": "Puts each file Claude sends you in a bright card in the terminal, with a bar that says whether it's a video, sound, image, PDF or other file.",
+  "author": {
+    "name": "0x00trace"
+  },
+  "license": "MIT"
+}
