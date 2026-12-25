@@ -21,7 +21,6 @@ My plugins for Claude Code. Install the ones you want, then type the example in 
 | [plain-english](plugins/plain-english/README.md) | Guides Claude and its subagents to use clear, professional language | Works on its own |
 | [project-md](plugins/project-md/README.md) | Creates and maintains a committed `PROJECT.md` describing a project's purpose and scope | `/project-md:init` |
 | [project-pm](plugins/project-pm/README.md) | Compares assignments with current work and test evidence, then names the next action | `/project-pm:project-pm What needs my QA?` |
-| [show-images](plugins/show-images/README.md) | Displays the images Claude reads in your terminal | `/show-images` |
 
 ## Install
 
@@ -59,7 +58,6 @@ Check the extra requirements for your plugin.
 | github-tracking | The GitHub CLI (`gh`), signed in with the `project` scope |
 | global-memory | `mkdir`, `mv` and `rm` on the `PATH`. Windows isn't supported. |
 | long-run | The Antigravity CLI (`agy`), to run in Antigravity |
-| show-images | A terminal that draws images (kitty, Ghostty, or iTerm2 3.5 or later), and `ffmpeg` for images that aren't PNGs |
 | orchestrate | `git` and `gh`, signed in to an account that can push and merge |
 
 ## Repository layout
