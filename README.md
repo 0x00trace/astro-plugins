@@ -21,6 +21,7 @@ My plugins for Claude Code. Install the ones you want, then type the example in 
 | [plain-english](plugins/plain-english/README.md) | Guides Claude and its subagents to use clear, professional language | Works on its own |
 | [project-md](plugins/project-md/README.md) | Creates and maintains a committed `PROJECT.md` describing a project's purpose and scope | `/project-md:init` |
 | [project-pm](plugins/project-pm/README.md) | Compares assignments with current work and test evidence, then names the next action | `/project-pm:project-pm What needs my QA?` |
+| [sent-files](plugins/sent-files/README.md) | Puts the files Claude sends you in a bright card, so you don't miss them | Works on its own |
 
 ## Install
 
@@ -59,6 +60,7 @@ Check the extra requirements for your plugin.
 | global-memory | `mkdir`, `mv` and `rm` on the `PATH`. Windows isn't supported. |
 | long-run | The Antigravity CLI (`agy`), to run in Antigravity |
 | orchestrate | `git` and `gh`, signed in to an account that can push and merge |
+| sent-files | A session where Claude can send files, such as one with Remote Control on |
 
 ## Repository layout
 
