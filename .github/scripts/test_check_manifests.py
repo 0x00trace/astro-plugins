@@ -90,12 +90,12 @@ class CheckManifests(unittest.TestCase):
         self.repo.edit(
             ".claude-plugin/marketplace.json",
             lambda m: m.update(
-                plugins=[p for p in m["plugins"] if p["name"] != "show-images"]
+                plugins=[p for p in m["plugins"] if p["name"] != "drive-terminal"]
             ),
         )
         self.assertEqual(
             check_manifests.check(self.repo.root),
-            [".claude-plugin/marketplace.json: doesn't list plugins/show-images"],
+            [".claude-plugin/marketplace.json: doesn't list plugins/drive-terminal"],
         )
 
     def test_entry_named_unlike_its_plugin_fails(self):
@@ -128,20 +128,20 @@ class CheckManifests(unittest.TestCase):
         )
 
     def test_manifest_that_is_not_json_fails(self):
-        manifest = self.repo.root / "plugins/show-images/.claude-plugin/plugin.json"
+        manifest = self.repo.root / "plugins/drive-terminal/.claude-plugin/plugin.json"
         manifest.write_text("{", encoding="utf-8")
         [problem] = check_manifests.check(self.repo.root)
         self.assertIn(
-            "plugins/show-images/.claude-plugin/plugin.json: can't be read as JSON",
+            "plugins/drive-terminal/.claude-plugin/plugin.json: can't be read as JSON",
             problem,
         )
 
     def test_manifest_that_is_not_an_object_fails(self):
-        manifest = self.repo.root / "plugins/show-images/.claude-plugin/plugin.json"
+        manifest = self.repo.root / "plugins/drive-terminal/.claude-plugin/plugin.json"
         manifest.write_text("[]", encoding="utf-8")
         self.assertEqual(
             check_manifests.check(self.repo.root),
-            ["plugins/show-images/.claude-plugin/plugin.json: isn't a JSON object"],
+            ["plugins/drive-terminal/.claude-plugin/plugin.json: isn't a JSON object"],
         )
 
     def test_plugins_that_is_not_a_list_fails_with_a_line(self):
@@ -163,14 +163,16 @@ class CheckManifests(unittest.TestCase):
         for source in (
             "./plugins/gone",
             "./other",
-            "./plugins/show-images/",
-            "./plugins/../show-images",
-            "plugins/show-images",
+            "./plugins/drive-terminal/",
+            "./plugins/../drive-terminal",
+            "plugins/drive-terminal",
         ):
             with self.subTest(source=source):
                 self.setUp()
-                i = self.repo.index("show-images")
-                self.edit_entry("show-images", lambda p, s=source: p.update(source=s))
+                i = self.repo.index("drive-terminal")
+                self.edit_entry(
+                    "drive-terminal", lambda p, s=source: p.update(source=s)
+                )
                 self.assertEqual(
                     check_manifests.check(self.repo.root),
                     [
@@ -178,23 +180,23 @@ class CheckManifests(unittest.TestCase):
                             f"{MARKETPLACE}: plugins[{i}] has source {source!r}, but this "
                             "repository lists a plugin as ./plugins/<folder>, for a folder in plugins/"
                         ),
-                        f"{MARKETPLACE}: doesn't list plugins/show-images",
+                        f"{MARKETPLACE}: doesn't list plugins/drive-terminal",
                     ],
                 )
 
     def test_entry_without_a_source_fails(self):
-        i = self.repo.index("show-images")
-        self.edit_entry("show-images", lambda p: p.pop("source"))
+        i = self.repo.index("drive-terminal")
+        self.edit_entry("drive-terminal", lambda p: p.pop("source"))
         self.assertEqual(
             check_manifests.check(self.repo.root),
             [
                 f"{MARKETPLACE}: plugins[{i}] has no source",
-                f"{MARKETPLACE}: doesn't list plugins/show-images",
+                f"{MARKETPLACE}: doesn't list plugins/drive-terminal",
             ],
         )
 
     def test_swapped_sources_fail(self):
-        i, j = sorted((self.repo.index("memory"), self.repo.index("show-images")))
+        i, j = sorted((self.repo.index("memory"), self.repo.index("drive-terminal")))
         first, second = self.repo.names()[i], self.repo.names()[j]
 
         def swap(m):
@@ -217,55 +219,55 @@ class CheckManifests(unittest.TestCase):
         )
 
     def test_two_entries_with_one_source_fail(self):
-        j = self.repo.index("show-images")
-        self.edit_entry("show-images", lambda p: p.update(source="./plugins/memory"))
+        j = self.repo.index("drive-terminal")
+        self.edit_entry("drive-terminal", lambda p: p.update(source="./plugins/memory"))
         self.assertEqual(
             check_manifests.check(self.repo.root),
             [
                 f"{MARKETPLACE}: plugins[{j}] repeats the source './plugins/memory'",
                 (
-                    f"{MARKETPLACE}: plugins[{j}] is named 'show-images', but "
+                    f"{MARKETPLACE}: plugins[{j}] is named 'drive-terminal', but "
                     "plugins/memory/.claude-plugin/plugin.json names it 'memory'"
                 ),
-                f"{MARKETPLACE}: doesn't list plugins/show-images",
+                f"{MARKETPLACE}: doesn't list plugins/drive-terminal",
             ],
         )
 
     def test_two_entries_with_one_name_fail(self):
-        j = self.repo.index("show-images")
-        self.edit_entry("show-images", lambda p: p.update(name="memory"))
+        j = self.repo.index("drive-terminal")
+        self.edit_entry("drive-terminal", lambda p: p.update(name="memory"))
         self.assertEqual(
             check_manifests.check(self.repo.root),
             [
                 f"{MARKETPLACE}: plugins[{j}] repeats the name 'memory'",
                 (
                     f"{MARKETPLACE}: plugins[{j}] is named 'memory', but "
-                    "plugins/show-images/.claude-plugin/plugin.json names it 'show-images'"
+                    "plugins/drive-terminal/.claude-plugin/plugin.json names it 'drive-terminal'"
                 ),
             ],
         )
 
     def test_source_of_the_wrong_type_fails(self):
-        i = self.repo.index("show-images")
+        i = self.repo.index("drive-terminal")
         self.edit_entry(
-            "show-images", lambda p: p.update(source=["./plugins/show-images"])
+            "drive-terminal", lambda p: p.update(source=["./plugins/drive-terminal"])
         )
         self.assertEqual(
             check_manifests.check(self.repo.root),
             [
                 f"{MARKETPLACE}: plugins[{i}] has a source that is neither a path nor an object",
-                f"{MARKETPLACE}: doesn't list plugins/show-images",
+                f"{MARKETPLACE}: doesn't list plugins/drive-terminal",
             ],
         )
 
     def test_folder_that_shares_a_plugin_name_is_still_unlisted(self):
         shutil.copytree(
-            self.repo.root / "plugins/show-images",
-            self.repo.root / "plugins/show-images2",
+            self.repo.root / "plugins/drive-terminal",
+            self.repo.root / "plugins/drive-terminal2",
         )
         self.assertEqual(
             check_manifests.check(self.repo.root),
-            [f"{MARKETPLACE}: doesn't list plugins/show-images2"],
+            [f"{MARKETPLACE}: doesn't list plugins/drive-terminal2"],
         )
 
     def test_entries_without_a_string_name_fail_with_a_line(self):
@@ -303,12 +305,12 @@ class CheckManifests(unittest.TestCase):
         self.repo.edit(
             ".claude-plugin/marketplace.json",
             lambda m: m["plugins"].append(
-                next(p for p in m["plugins"] if p["name"] == "show-images")
+                next(p for p in m["plugins"] if p["name"] == "drive-terminal")
             ),
         )
         self.assertEqual(
             check_manifests.check(self.repo.root),
-            [f"{MARKETPLACE}: plugins[{n}] repeats the name 'show-images'"],
+            [f"{MARKETPLACE}: plugins[{n}] repeats the name 'drive-terminal'"],
         )
 
     def test_repository_without_a_plugins_folder_fails_with_a_line(self):
