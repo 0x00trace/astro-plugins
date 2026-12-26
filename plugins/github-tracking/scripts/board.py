@@ -2375,8 +2375,8 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
     try:
         b = board(repo, project)
     except NoBoard:
-        if not theirs:
-            raise
+        if not theirs or agent_of():
+            raise  # to an agent, it says there may be a board it can't see
         return f"No board is linked to {repo}."
     items, after, page = [], None, None
     while True:
@@ -2426,8 +2426,6 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
     )
 
     lines = [f"{b['title']} (board {b['number']}, linked to {repo}): {b['url']}"]
-    if agent_of():
-        lines.append(f"Signed in as your own account: the user is @{agent_of()}")
     # How the board is set up is its owner's choice, so it's out of step only on the user's own.
     off = workflows_off(page)
     if off and not theirs:
@@ -4547,6 +4545,11 @@ def main(argv: list[str] | None = None) -> int:
                 if theirs:
                     # Said first, so it's there even when the board can't be found.
                     print(notice(theirs), flush=True)
+                if agent_of():
+                    print(
+                        f"Signed in as your own account: the user is @{agent_of()}",
+                        flush=True,
+                    )
                 # Asked to set up or fix its board, so what's out of step is shown as on the
                 # user's own.
                 out = show(repo, args.project, None if args.not_mine else theirs)

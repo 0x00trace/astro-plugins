@@ -6251,7 +6251,7 @@ class AgentsAccount(BoardTest):
         code, out, err = self.run_main("show")
         self.assertEqual(code, 0, err)
         self.assertNotIn("Not yours", out)
-        self.assertIn("\nSigned in as your own account: the user is @o\n", out)
+        self.assertIn("Signed in as your own account: the user is @o\n", out)
         code, _, err = self.run_main("file", "ci: pin ruff", "--body", File.BODY)
         self.assertEqual(code, 0, err)
         self.assertEqual(len(fake.filed), 1)
@@ -6271,6 +6271,15 @@ class AgentsAccount(BoardTest):
                 self.assertTrue(out.startswith("Not yours: o/r "), out)
                 code, _, _ = self.run_main("comment", "7", "--body", "Hi.")
                 self.assertEqual((code, fake.comments), (1, []))
+
+    def test_show_says_whose_agent_it_is_where_it_sees_no_board_too(self):
+        for permission in ("WRITE", "READ"):
+            with self.subTest(permission):
+                self.use(FakeGh(boards=[], permission=permission))
+                code, out, err = self.run_main("show")
+                self.assertEqual(code, 1)
+                self.assertIn("Signed in as your own account: the user is @o\n", out)
+                self.assertIn("give the agent's account write access to it", err)
 
     def test_merge_settings_need_the_user_s_own_login(self):
         self.use(FakeGh(permission="WRITE"))
