@@ -30,6 +30,8 @@ import sys
 from pathlib import Path
 
 SKILL = Path("skills/track/SKILL.md")
+# How the block that Claude Code adds for a skill starts. The skill's folder follows.
+START = "Base directory for this skill: "
 # The skills whose allowed-tools are the track skill's. Once the session has loaded any of them, the
 # hook approves those commands and the gh reads in later turns. Holding back changes to issues
 # waits for track itself, as its rules are the ones they're for.
@@ -180,11 +182,11 @@ def loaded(transcript: str, root: str, names: tuple[str, ...] = ("track",)) -> b
     """Whether the session has loaded one of the plugin's skills named: the text block Claude Code
     adds to the conversation when it does, which starts with the skill's folder. Text Claude reads,
     such as an issue body, comes back inside a tool result, never as such a block."""
-    marks = [f"Base directory for this skill: {root}/skills/{name}" for name in names]
+    # On Windows the block has the folder with backslashes, and normcase makes both alike there.
+    folders = {os.path.normcase(f"{root}/skills/{name}") for name in names}
     return any(
-        text == mark or text.startswith(mark + "\n")
+        os.path.normcase(text.split("\n", 1)[0].removeprefix(START)) in folders
         for text in skill_blocks(transcript)
-        for mark in marks
     )
 
 
@@ -192,7 +194,7 @@ def skill_blocks(transcript: str):
     """The text of each block Claude Code added to the conversation as it loaded a skill."""
     with open(transcript, encoding="utf-8", errors="replace") as lines:
         for line in lines:
-            if "Base directory for this skill: " not in line:
+            if START not in line:
                 continue
             entry = json.loads(line)
             # Claude Code marks the block it adds as meta; a prompt that starts with the mark isn't.
@@ -203,9 +205,7 @@ def skill_blocks(transcript: str):
                 if not isinstance(block, dict) or block.get("type") != "text":
                     continue
                 text = block.get("text")
-                if isinstance(text, str) and text.startswith(
-                    "Base directory for this skill: "
-                ):
+                if isinstance(text, str) and text.startswith(START):
                     yield text
 
 
