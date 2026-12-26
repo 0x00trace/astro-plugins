@@ -299,11 +299,14 @@ def board(repo: str, number: int | None) -> dict:
         after = found["pageInfo"]["endCursor"]
     if number is not None:
         boards = [b for b in boards if b["number"] == number]
-    if agent_in(repo):
-        # Access to the repo gives none to its board: GitHub leaves out a private one, and a public
-        # one can only be read, so an issue would be filed and then not get its status.
-        boards = [b for b in boards if b["viewerCanUpdate"]]
-    if not boards and agent_in(repo):
+    if len(boards) > 1:
+        listed = ", ".join(f"{b['number']} ({b['title']})" for b in boards)
+        raise Fail(
+            f"{repo} has several boards: {listed}. Say which with --project NUMBER"
+        )
+    # Access to the repo gives none to its board: GitHub leaves out a private one, and a public one
+    # can only be read, so an issue would be filed and then not get its status.
+    if agent_in(repo) and not any(b["viewerCanUpdate"] for b in boards):
         raise NoBoard(
             f"{agent_of()}'s agent, which gh is signed in as, can write to no open board "
             + (f"numbered {number} " if number is not None else "")
@@ -318,11 +321,6 @@ def board(repo: str, number: int | None) -> dict:
         raise NoBoard(
             f"no board is linked to {repo}: set one up with /github-tracking:init, "
             f"or link it with gh project link NUMBER --owner {owner} --repo {repo}"
-        )
-    if len(boards) > 1:
-        listed = ", ".join(f"{b['number']} ({b['title']})" for b in boards)
-        raise Fail(
-            f"{repo} has several boards: {listed}. Say which with --project NUMBER"
         )
     b = boards[0]
     # By its exact name, as GitHub matches show's fieldValueByName(name:"Status").

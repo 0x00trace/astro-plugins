@@ -6331,6 +6331,13 @@ class AgentsAccount(BoardTest):
                 self.assertIn("give the agent's account write access to it", err)
                 self.assertEqual((fake.filed, fake.comments), ([], []))
 
+    def test_it_asks_which_of_several_boards_even_when_it_can_write_to_one(self):
+        boards = [project(5, "Roadmap", can_write=False), project(6, "Sprint")]
+        self.use(FakeGh(boards=boards, permission="WRITE"))
+        code, _, err = self.run_main("show")
+        self.assertEqual(code, 1)
+        self.assertIn("several boards: 5 (Roadmap), 6 (Sprint)", err)
+
     def test_someone_else_s_repo_with_no_board_is_only_said_to_have_none(self):
         self.user("someone")
         self.use(FakeGh(boards=[], permission="READ"))
