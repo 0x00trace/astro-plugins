@@ -736,7 +736,7 @@ class Plan:
 
 def git(root: Path, *args: str) -> str:
     done = subprocess.run(
-        ["git", *args], cwd=root, capture_output=True, text=True, check=False
+        ["git", *args], cwd=root, capture_output=True, encoding="utf-8", check=False
     )
     if done.returncode != 0:
         raise Fail(done.stderr.strip() or f"git {args[0]} failed")
@@ -1287,7 +1287,7 @@ def repo_root(cwd: Path) -> Path:
         ["git", "rev-parse", "--show-toplevel"],
         cwd=cwd,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=False,
     )
     if top.returncode != 0:
@@ -1345,4 +1345,7 @@ def main(argv: list[str] | None = None, github=None) -> int:
 
 
 if __name__ == "__main__":
+    # Windows would use an old code page here, which lacks many characters, such as arrows
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
     sys.exit(main())

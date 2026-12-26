@@ -155,7 +155,11 @@ def gh(*args: str, input: str | None = None, once: bool = False) -> str:
     for wait in (*WAITS, None):
         try:
             done = subprocess.run(
-                ["gh", *args], input=input, capture_output=True, text=True, check=False
+                ["gh", *args],
+                input=input,
+                capture_output=True,
+                encoding="utf-8",
+                check=False,
             )
         except FileNotFoundError:
             raise Fail("the gh CLI isn't on the PATH")
@@ -3810,7 +3814,7 @@ def repo_root() -> Path | None:
         done = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             check=False,
         )
     except FileNotFoundError:
@@ -4572,4 +4576,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # Windows would use an old code page here, which lacks many characters, such as arrows
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
     sys.exit(main())
