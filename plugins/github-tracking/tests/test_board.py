@@ -6237,6 +6237,15 @@ class AgentsAccount(BoardTest):
             with mock.patch.dict(os.environ, elsewhere):
                 self.assertEqual(board.agent_of(), "", elsewhere)
 
+    def test_a_file_saved_by_windows_powershell_is_read_or_said_to_be_wrong(self):
+        file = Path(self.folder, "github-tracking-user")
+        file.write_text("o\n", encoding="utf-8-sig")
+        self.assertEqual(board.agent_of(), "o")
+        for wrong in ("o\n".encode("utf-16"), b"o and p"):
+            file.write_bytes(wrong)
+            with self.assertRaisesRegex(board.Fail, "saved as UTF-8"):
+                board.agent_of()
+
     def test_a_repo_the_user_owns_and_the_agent_can_write_to_is_the_user_s(self):
         fake = self.use(FakeGh(permission="WRITE"))
         code, out, err = self.run_main("show")
@@ -6286,10 +6295,11 @@ class AgentsAccount(BoardTest):
     def test_a_board_it_can_t_see_isn_t_said_to_be_missing(self):
         fake = FakeGh(boards=[], permission="WRITE")
         self.use(fake)
-        code, _, err = self.run_main("show")
-        self.assertEqual(code, 1)
-        self.assertIn("give the agent's account write access to it", err)
-        self.assertNotIn("/github-tracking:init", err)
+        for number in ((), ("--project", "5")):
+            code, _, err = self.run_main("show", *number)
+            self.assertEqual(code, 1)
+            self.assertIn("give the agent's account write access to it", err)
+            self.assertNotIn("/github-tracking:init", err)
         self.use(DoctorGh(fake))
         _, out, _ = self.run_main("doctor")
         said = next(li for li in out.splitlines() if li.startswith("Board: "))

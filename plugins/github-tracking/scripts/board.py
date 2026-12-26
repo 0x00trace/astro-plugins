@@ -214,8 +214,8 @@ STANDING = """query($owner:String!,$name:String!){repository(owner:$owner,name:$
 def agent_of() -> str:
     """The user's login when gh is signed in as their agent's own account, or "" when gh's login
     is the user's. The file github-tracking-user in gh's config folder gives it. It's kept with
-    the login it's about, not in the environment, so it can't be on while gh is signed in as the
-    user, and a repo's settings can't name someone else."""
+    the login it's about, not in the environment, so it isn't on while gh is signed in as the
+    user."""
     env = os.environ.get
     if env("GH_TOKEN") or env("GITHUB_TOKEN"):
         return ""  # gh uses the token's login, not its config folder's
@@ -227,11 +227,17 @@ def agent_of() -> str:
         folder = Path(base, "GitHub CLI")
     else:
         folder = Path.home() / ".config" / "gh"
+    file = folder / "github-tracking-user"
     try:
-        said = (folder / "github-tracking-user").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        # -sig: Windows PowerShell's Set-Content -Encoding utf8 starts a file with a mark.
+        user = file.read_text(encoding="utf-8-sig").strip().lstrip("@").lower()
+    except UnicodeDecodeError:
+        user = "?"  # as > in Windows PowerShell saves it, in UTF-16
+    except OSError:
         return ""
-    return said.strip().lstrip("@").lower()
+    if user and not re.fullmatch(r"[a-z0-9-]+", user):
+        raise Fail(f"{file} should hold only the user's GitHub login, saved as UTF-8")
+    return user
 
 
 def not_mine(repo: str, admin: bool = False) -> str | None:
@@ -288,16 +294,18 @@ def board(repo: str, number: int | None) -> dict:
         after = found["pageInfo"]["endCursor"]
     if number is not None:
         boards = [b for b in boards if b["number"] == number]
-        if not boards:
-            raise Fail(f"no open board numbered {number} is linked to {repo}")
     if not boards and agent_of():
         # GitHub leaves out a board the login has no access to, which the repo's doesn't give.
         raise NoBoard(
-            f"{agent_of()}'s agent, which gh is signed in as, sees no board linked to {repo}. If "
+            f"{agent_of()}'s agent, which gh is signed in as, sees no open board "
+            + (f"numbered {number} " if number is not None else "")
+            + f"linked to {repo}. If "
             "there is one, ask the user to give the agent's account write access to it, on the "
             "board's page under Settings, Manage access. If there's none, it's theirs to make "
             "with their own login"
         )
+    if not boards and number is not None:
+        raise Fail(f"no open board numbered {number} is linked to {repo}")
     if not boards:
         raise NoBoard(
             f"no board is linked to {repo}: set one up with /github-tracking:init, "
