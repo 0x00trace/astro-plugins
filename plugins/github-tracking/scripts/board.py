@@ -213,8 +213,25 @@ STANDING = """query($owner:String!,$name:String!){repository(owner:$owner,name:$
 
 def agent_of() -> str:
     """The user's login when gh is signed in as their agent's own account, or "" when gh's login
-    is the user's. Whoever starts the session says so, with GITHUB_TRACKING_USER."""
-    return os.environ.get("GITHUB_TRACKING_USER", "").strip().lstrip("@").lower()
+    is the user's. The file github-tracking-user in gh's config folder gives it. It's kept with
+    the login it's about, not in the environment, so it can't be on while gh is signed in as the
+    user, and a repo's settings can't name someone else."""
+    env = os.environ.get
+    if env("GH_TOKEN") or env("GITHUB_TOKEN"):
+        return ""  # gh uses the token's login, not its config folder's
+    if folder := env("GH_CONFIG_DIR"):
+        folder = Path(folder)
+    elif base := env("XDG_CONFIG_HOME"):
+        folder = Path(base, "gh")
+    elif sys.platform == "win32" and (base := env("AppData")):
+        folder = Path(base, "GitHub CLI")
+    else:
+        folder = Path.home() / ".config" / "gh"
+    try:
+        said = (folder / "github-tracking-user").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return said.strip().lstrip("@").lower()
 
 
 def not_mine(repo: str, admin: bool = False) -> str | None:
@@ -2107,15 +2124,18 @@ def reply(repo: str, id: str, found: dict, body: str, said: list[str]) -> str:
     number = found["pullRequest"]["number"]
     if found["pullRequest"]["reviews"]["totalCount"]:
         # A review not submitted yet shows only to its author, so it's by the login gh uses.
-        whose, fix = (
-            ("the agent's own account", "Submit or discard it")
+        whose, who = (
+            (
+                "the agent's own account",
+                "Submit or discard it if you started it, or ask",
+            )
             if agent_of()
-            else ("the user's account", "Ask the user to submit or discard it")
+            else ("the user's account", "Ask")
         )
         raise Fail(
             f"{whose} has a review on {named(repo, where, number)} not submitted yet: "
             "GitHub would add the reply to it, where no one else sees it, and the thread would "
-            f"still be resolved. {fix} on the PR's page, then reply"
+            f"still be resolved. {who} the user to submit or discard it on the PR's page, then reply"
         )
     try:
         made = graphql(
@@ -2398,6 +2418,8 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
     )
 
     lines = [f"{b['title']} (board {b['number']}, linked to {repo}): {b['url']}"]
+    if agent_of():
+        lines.append(f"Signed in as your own account: the user is @{agent_of()}")
     # How the board is set up is its owner's choice, so it's out of step only on the user's own.
     off = workflows_off(page)
     if off and not theirs:

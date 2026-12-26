@@ -1334,6 +1334,13 @@ class Unread(io.StringIO):
     readline = read
 
 
+def setUpModule():
+    # Not this machine's gh folder, which may be an agent's.
+    unittest.enterModuleContext(
+        mock.patch.dict(os.environ, {"GH_CONFIG_DIR": str(SCRIPT.parent / "none")})
+    )
+
+
 class BoardTest(unittest.TestCase):
     def use(self, fake):
         self.fake = fake
@@ -6210,18 +6217,32 @@ class TypeLabels(BoardTest):
 
 
 class AgentsAccount(BoardTest):
-    """gh is signed in as an account of the user's agent, which GITHUB_TRACKING_USER says."""
+    """gh is signed in as an account of the user's agent, which a file with its login says."""
 
     def setUp(self):
-        env = mock.patch.dict(os.environ, {"GITHUB_TRACKING_USER": "O"})
-        env.start()
-        self.addCleanup(env.stop)
+        self.folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.dict(os.environ, {"GH_CONFIG_DIR": self.folder}))
+        self.user("@O\n")
+
+    def user(self, login):
+        Path(self.folder, "github-tracking-user").write_text(login, encoding="utf-8")
+
+    def test_only_the_login_the_file_is_kept_with_is_the_agent_s(self):
+        self.assertEqual(board.agent_of(), "o")
+        for elsewhere in (
+            {"GH_CONFIG_DIR": str(Path(self.folder, "none"))},
+            {"GH_TOKEN": "t"},
+            {"GITHUB_TOKEN": "t"},
+        ):
+            with mock.patch.dict(os.environ, elsewhere):
+                self.assertEqual(board.agent_of(), "", elsewhere)
 
     def test_a_repo_the_user_owns_and_the_agent_can_write_to_is_the_user_s(self):
         fake = self.use(FakeGh(permission="WRITE"))
         code, out, err = self.run_main("show")
         self.assertEqual(code, 0, err)
         self.assertNotIn("Not yours", out)
+        self.assertIn("\nSigned in as your own account: the user is @o\n", out)
         code, _, err = self.run_main("file", "ci: pin ruff", "--body", File.BODY)
         self.assertEqual(code, 0, err)
         self.assertEqual(len(fake.filed), 1)
@@ -6234,10 +6255,8 @@ class AgentsAccount(BoardTest):
             ("o", {"permission": "TRIAGE"}),
             ("", {"permission": "WRITE"}),
         ):
-            with (
-                self.subTest(user=user, **given),
-                mock.patch.dict(os.environ, {"GITHUB_TRACKING_USER": user}),
-            ):
+            with self.subTest(user=user, **given):
+                self.user(user)
                 fake = self.use(FakeGh(**given))
                 _, out, _ = self.run_main("show")
                 self.assertTrue(out.startswith("Not yours: o/r "), out)
