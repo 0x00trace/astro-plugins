@@ -39,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.repo and not re.fullmatch(r"[^/\s]+/[^/\s]+", args.repo):
             raise board.Fail(f"--repo is OWNER/NAME, not {args.repo}")
         repo = args.repo or board.this_repo()
-        theirs = board.not_mine(repo)
+        theirs = board.not_mine(repo, admin=True)
         if theirs:
             raise board.Fail(
                 f"{theirs}, so merging.py changes no merge settings there. Its maintainers "

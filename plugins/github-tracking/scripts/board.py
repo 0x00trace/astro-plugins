@@ -20,6 +20,7 @@ import argparse
 import base64
 import datetime
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -210,11 +211,19 @@ STANDING = """query($owner:String!,$name:String!){repository(owner:$owner,name:$
   viewerPermission isFork parent{nameWithOwner} owner{login}}}"""
 
 
-def not_mine(repo: str) -> str | None:
+def agent_of() -> str:
+    """The user's login when gh is signed in as their agent's own account, or "" when gh's login
+    is the user's. Whoever starts the session says so, with GITHUB_TRACKING_USER."""
+    return os.environ.get("GITHUB_TRACKING_USER", "").strip().lstrip("@").lower()
+
+
+def not_mine(repo: str, admin: bool = False) -> str | None:
     """Why repo isn't the user's, or None when it is: they're its admin and it isn't a fork.
 
     A fork's work goes to its parent, and a repo someone else runs keeps its own process, so
-    neither is the user's to track by their rules."""
+    neither is the user's to track by their rules. An agent's own account is no admin of the
+    user's repos: there, a repo the user owns and the agent can write to is the user's. admin:
+    the command reads or sets what GitHub shows only to admins, so that isn't enough."""
     owner, name = repo.split("/")
     found = graphql(STANDING, owner=owner, name=name)["repository"]
     if found["isFork"]:
@@ -222,6 +231,14 @@ def not_mine(repo: str) -> str | None:
         return f"{repo} is a fork of {parent}"
     if found["viewerPermission"] != "ADMIN":
         permission = (found["viewerPermission"] or "none").lower()
+        if agent_of() and found["owner"]["login"].lower() == agent_of():
+            if permission in ("write", "maintain") and not admin:
+                return None
+            if admin:
+                return (
+                    f"{repo} shows this only to its admin, and gh is signed in as "
+                    f"{agent_of()}'s agent, whose permission on it is {permission}"
+                )
         return f"{repo} belongs to {found['owner']['login']}, and your permission on it is {permission}"
     return None
 
@@ -1986,6 +2003,13 @@ def author(comment: dict) -> str:
     return "@" + ((comment.get("author") or {}).get("login") or "ghost")
 
 
+def by_user(comment: dict) -> bool:
+    """Whether the user wrote a comment: gh's login did, or, when that's their agent's, theirs."""
+    if agent_of():
+        return author(comment).lower() == f"@{agent_of()}"
+    return bool(comment.get("viewerDidAuthor"))
+
+
 THREADS = """query($owner:String!,$name:String!,$number:Int!,$after:String){
   repository(owner:$owner,name:$name){pullRequest(number:$number){
   reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
@@ -1995,7 +2019,7 @@ THREADS = """query($owner:String!,$name:String!,$number:Int!,$after:String){
 
 def threads(repo: str, ref: str) -> str:
     """A PR's review threads not resolved yet, each with its file and line, its id for reply, and
-    its comments, each by you, when the viewer wrote it, or by its author's login. A thread in the
+    its comments, each by you, when the user wrote it, or by its author's login. A thread in the
     viewer's review not submitted yet, which only they see, is marked."""
     owner, name, number = parse(repo, ref)
     shown = named(repo, f"{owner}/{name}", number)
@@ -2022,16 +2046,14 @@ def threads(repo: str, ref: str) -> str:
         said = t["comments"]["nodes"]
         where = one_line(t["path"]) + (f":{t['line']}" if t["line"] else "")
         marks = " (outdated)" if t["isOutdated"] else ""
-        if said and not said[0]["viewerDidAuthor"]:
+        if said and not (by_user(said[0]) or said[0]["viewerDidAuthor"]):
             marks += f" (started by {author(said[0])})"
         if said and said[0].get("state") == "PENDING":
             marks += " (not submitted yet)"
         lines.append(f"{n}. {where}, thread {t['id']}{marks}")
         for c in said:
             text = [one_line(line) for line in (c["body"] or "").splitlines()] or [""]
-            lines.append(
-                f"   {'you' if c['viewerDidAuthor'] else author(c)}: {text[0]}"
-            )
+            lines.append(f"   {'you' if by_user(c) else author(c)}: {text[0]}")
             lines += [f"     {line}" for line in text[1:]]
         more = t["comments"]["totalCount"] - len(said)
         if more > 0:
@@ -2068,7 +2090,7 @@ def reply(repo: str, id: str, found: dict, body: str, said: list[str]) -> str:
     if not body.strip():
         raise Fail("the reply's body is empty")
     first = next(iter((found.get("first") or {}).get("nodes") or []), None) or {}
-    if not first.get("viewerDidAuthor"):
+    if not (by_user(first) or first.get("viewerDidAuthor")):
         raise Fail(
             f"{id} was started by {author(first)}, not your account, so board.py doesn't reply "
             "there: it's theirs to answer and resolve"
@@ -3928,7 +3950,7 @@ def doctor(repo: str | None, project: int | None, root: Path | None = None) -> s
             return rest_unchecked("there's no GitHub repo")
         say("GitHub remote", f"ok, {repo}")
     try:
-        theirs = not_mine(repo)
+        theirs = not_mine(repo, admin=True)
     except Fail as problem:
         say("Yours", f"couldn't check: {flat(problem)}")
         return rest_unchecked(f"{repo} couldn't be read")
@@ -4417,7 +4439,8 @@ def main(argv: list[str] | None = None) -> int:
         found = thread_of(args.thread) if args.command == "reply" else None
         if found:
             changed = [found["pullRequest"]["repository"]["nameWithOwner"]]
-        theirs = next(filter(None, map(not_mine, changed)), None)
+        admin = args.command == "merging"
+        theirs = next(filter(None, (not_mine(r, admin) for r in changed)), None)
         # file, comment, reply, update, new-milestone and edit-milestone post text, and --not-mine is a flag Claude adds
         # itself, so they post only in the user's own repos and on their boards. Anyone can open
         # an issue in a public repo, and a board's owner can give the user a say on it.

@@ -3,6 +3,7 @@ import contextlib
 import html as markup
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -6206,6 +6207,90 @@ class TypeLabels(BoardTest):
         self.assertEqual(fake.relabeled, [])
         board.sync("o/r", None)
         self.assertEqual(fake.relabeled, [(41, ["fix"])])
+
+
+class AgentsAccount(BoardTest):
+    """gh is signed in as an account of the user's agent, which GITHUB_TRACKING_USER says."""
+
+    def setUp(self):
+        env = mock.patch.dict(os.environ, {"GITHUB_TRACKING_USER": "O"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_a_repo_the_user_owns_and_the_agent_can_write_to_is_the_user_s(self):
+        fake = self.use(FakeGh(permission="WRITE"))
+        code, out, err = self.run_main("show")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("Not yours", out)
+        code, _, err = self.run_main("file", "ci: pin ruff", "--body", File.BODY)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(fake.filed), 1)
+
+    def test_everyone_else_s_repo_a_fork_and_one_it_only_reads_stay_not_yours(self):
+        for user, given in (
+            ("someone", {"permission": "WRITE"}),
+            ("o", {"permission": "WRITE", "fork_of": "up/r"}),
+            ("o", {"permission": "READ"}),
+            ("o", {"permission": "TRIAGE"}),
+            ("", {"permission": "WRITE"}),
+        ):
+            with (
+                self.subTest(user=user, **given),
+                mock.patch.dict(os.environ, {"GITHUB_TRACKING_USER": user}),
+            ):
+                fake = self.use(FakeGh(**given))
+                _, out, _ = self.run_main("show")
+                self.assertTrue(out.startswith("Not yours: o/r "), out)
+                code, _, _ = self.run_main("comment", "7", "--body", "Hi.")
+                self.assertEqual((code, fake.comments), (1, []))
+
+    def test_merge_settings_need_the_user_s_own_login(self):
+        self.use(FakeGh(permission="WRITE"))
+        code, _, err = self.run_main("merging")
+        self.assertEqual(code, 1)
+        self.assertIn("gh is signed in as o's agent", err)
+
+    def test_threads_tells_the_user_from_the_agent(self):
+        said = [("o", "Rename it.", False), ("o-bot", "Renamed.", True)]
+        self.use(
+            FakeGh(
+                permission="WRITE",
+                threads={
+                    9: [
+                        thread("PRRT_1", comments=said),
+                        thread("PRRT_2", comments=[("bob", "Why?", False)]),
+                    ]
+                },
+            )
+        )
+        code, out, err = self.run_main("threads", "9")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            out,
+            "#9 has 2 unresolved review threads:\n"
+            "1. a.py:12, thread PRRT_1\n"
+            "   you: Rename it.\n"
+            "   @o-bot: Renamed.\n"
+            "2. a.py:12, thread PRRT_2 (started by @bob)\n"
+            "   @bob: Why?\n",
+        )
+
+    def test_reply_answers_the_user_and_the_agent_and_no_one_else(self):
+        for who, mine, answered in (
+            ("o", False, True),
+            ("o-bot", True, True),
+            ("bob", False, False),
+        ):
+            with self.subTest(who):
+                fake = self.use(
+                    FakeGh(
+                        permission="WRITE",
+                        threads={9: [thread("PRRT_1", comments=[(who, "x", mine)])]},
+                    )
+                )
+                code, _, err = self.run_main("reply", "PRRT_1", "--body", "Done.")
+                self.assertEqual(code, 0 if answered else 1, err)
+                self.assertEqual(len(fake.replies), int(answered))
 
 
 class NotYours(BoardTest):
