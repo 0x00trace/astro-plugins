@@ -6250,6 +6250,20 @@ class AgentsAccount(BoardTest):
         self.assertEqual(code, 1)
         self.assertIn("gh is signed in as o's agent", err)
 
+    def test_doctor_checks_all_but_the_merge_settings(self):
+        fake = FakeGh(
+            priority=PRIORITIES, workflows=GITHUB_WORKFLOWS, permission="WRITE"
+        )
+        self.use(DoctorGh(fake))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with mock.patch.object(board, "repo_root", return_value=root):
+            code, out, err = self.run_main("doctor")
+        self.assertEqual(code, 0, err)
+        lines = dict(line.split(": ", 1) for line in out.splitlines())
+        self.assertIn("gh is signed in as o's agent", lines.pop("Merge settings"), out)
+        for name, said in lines.items():
+            self.assertRegex(said, r"^ok\b", name)
+
     def test_threads_tells_the_user_from_the_agent(self):
         said = [("o", "Rename it.", False), ("o-bot", "Renamed.", True)]
         self.use(

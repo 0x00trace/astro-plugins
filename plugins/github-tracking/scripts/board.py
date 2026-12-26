@@ -3950,7 +3950,7 @@ def doctor(repo: str | None, project: int | None, root: Path | None = None) -> s
             return rest_unchecked("there's no GitHub repo")
         say("GitHub remote", f"ok, {repo}")
     try:
-        theirs = not_mine(repo, admin=True)
+        theirs = not_mine(repo)
     except Fail as problem:
         say("Yours", f"couldn't check: {flat(problem)}")
         return rest_unchecked(f"{repo} couldn't be read")
@@ -4028,10 +4028,13 @@ def doctor(repo: str | None, project: int | None, root: Path | None = None) -> s
     except Fail as problem:
         say("Type labels", f"couldn't check: {flat(problem)}")
     try:
-        wrong = merge_problems(plan_merging(repo))
+        hidden = not_mine(repo, admin=True)
+        wrong = [] if hidden else merge_problems(plan_merging(repo))
         say(
             "Merge settings",
-            "; ".join(problem for problem, _ in wrong) if wrong else "ok",
+            f"not checked, as {hidden}"
+            if hidden
+            else "; ".join(problem for problem, _ in wrong) or "ok",
             "; ".join(dict.fromkeys(fix for _, fix in wrong)) if wrong else None,
         )
     except Fail as problem:
