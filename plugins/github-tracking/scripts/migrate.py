@@ -331,7 +331,7 @@ class GitHub:
         try:
             return gb.board(self.repo, self.project)
         except gb.NoBoard:
-            if gb.agent_of():
+            if gb.agent_in(self.repo):
                 raise  # it may only lack access to the board, so plan no second one
             return None
 

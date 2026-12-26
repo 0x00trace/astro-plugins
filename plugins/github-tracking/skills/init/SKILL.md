@@ -38,7 +38,7 @@ If the repo has no GitHub remote, say tracking needs one and stop. If `show` sta
 
 ## 2. Make the board
 
-Skip this if `show` printed a board. If it says your own account sees no board, tell the user what it says and stop. If it says no board is linked to the repo, make one and link it. A new board has a Status field with Todo, In Progress and Done, and `views` adds Waiting on you and In Review:
+Skip this if `show` printed a board. If it says your own account can write to no board, tell the user what it says and stop. If it says no board is linked to the repo, make one and link it. A new board has a Status field with Todo, In Progress and Done, and `views` adds Waiting on you and In Review:
 
 ```
 gh project create --owner OWNER --title "NAME" --format json --jq .number

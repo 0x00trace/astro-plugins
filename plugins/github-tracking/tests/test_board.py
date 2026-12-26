@@ -55,7 +55,7 @@ OLD_STATUS = {
 }
 
 
-def project(number=20, title="Printborn", closed=False, field=STATUS):
+def project(number=20, title="Printborn", closed=False, field=STATUS, can_write=True):
     """A board linked to the repo. field is its Status field, or None when it has none."""
     return {
         "id": f"PVT{number}",
@@ -63,6 +63,7 @@ def project(number=20, title="Printborn", closed=False, field=STATUS):
         "title": title,
         "url": f"https://github.com/users/o/projects/{number}",
         "closed": closed,
+        "viewerCanUpdate": can_write,
         "field": field,
     }
 
@@ -6239,8 +6240,9 @@ class AgentsAccount(BoardTest):
 
     def test_a_file_saved_by_windows_powershell_is_read_or_said_to_be_wrong(self):
         file = Path(self.folder, "github-tracking-user")
-        file.write_text("o\n", encoding="utf-8-sig")
-        self.assertEqual(board.agent_of(), "o")
+        for login in ("o", "o_acme"):
+            file.write_text(f"{login}\n", encoding="utf-8-sig")
+            self.assertEqual(board.agent_of(), login)
         for wrong in ("o\n".encode("utf-16"), b"o and p"):
             file.write_bytes(wrong)
             with self.assertRaisesRegex(board.Fail, "saved as UTF-8"):
@@ -6314,6 +6316,27 @@ class AgentsAccount(BoardTest):
         said = next(li for li in out.splitlines() if li.startswith("Board: "))
         self.assertIn("give the agent's account write access to it", said)
         self.assertNotIn("Fix: /github-tracking:init", said)
+
+    def test_a_board_it_can_only_read_stops_it_before_it_posts(self):
+        for argv in (
+            ["file", "ci: pin ruff", "--body", File.BODY],
+            ["ask", "7", "--body", "Which one?"],
+        ):
+            with self.subTest(argv[0]):
+                fake = self.use(
+                    FakeGh(boards=[project(can_write=False)], permission="WRITE")
+                )
+                code, _, err = self.run_main(*argv)
+                self.assertEqual(code, 1)
+                self.assertIn("give the agent's account write access to it", err)
+                self.assertEqual((fake.filed, fake.comments), ([], []))
+
+    def test_someone_else_s_repo_with_no_board_is_only_said_to_have_none(self):
+        self.user("someone")
+        self.use(FakeGh(boards=[], permission="READ"))
+        code, out, err = self.run_main("show")
+        self.assertEqual(code, 0, err)
+        self.assertIn("No board is linked to o/r.", out)
 
     def test_threads_tells_the_user_from_the_agent(self):
         said = [("o", "Rename it.", False), ("o-bot", "Renamed.", True)]

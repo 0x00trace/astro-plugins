@@ -73,4 +73,4 @@ When `show` starts with `Not yours:`, the repo's maintainers decide its issues a
 
 - If `gh` says it lacks the `project` scope, ask the user to run `! gh auth refresh -s project`.
 - If `board.py` says the repo has several boards, ask the user which one and pass `--project NUMBER` from then on.
-- When no board is linked to the user's own repo, offer to set one up with `/github-tracking:init` before you file anything. When `board.py` says your own account sees no board, tell the user what it says instead, and set none up.
+- When no board is linked to the user's own repo, offer to set one up with `/github-tracking:init` before you file anything. When `board.py` says your own account can write to no board, tell the user what it says instead, and set none up.

@@ -134,7 +134,7 @@ When you name an issue or PR to the user, in a reply or a status update, give it
 
 ## A repo with no board
 
-When `board.py` says no board is linked to the user's own repo, offer to set one up. If the user says yes, set it up with the init skill (`/github-tracking:init`). If they say no, save that in the project's memory, and don't offer again in that repo. When it says your own account sees no board, tell the user what it says instead, and set none up: there may be one you have no access to.
+When `board.py` says no board is linked to the user's own repo, offer to set one up. If the user says yes, set it up with the init skill (`/github-tracking:init`). If they say no, save that in the project's memory, and don't offer again in that repo. When it says your own account can write to no board, tell the user what it says instead, and set none up: there may be one you lack write access to.
 
 ## A repo with corkboard's .project/ folder
 

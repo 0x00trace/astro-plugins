@@ -235,9 +235,14 @@ def agent_of() -> str:
         user = "?"  # as > in Windows PowerShell saves it, in UTF-16
     except OSError:
         return ""
-    if user and not re.fullmatch(r"[a-z0-9-]+", user):
+    if user and not re.fullmatch(r"[a-z0-9_-]+", user):
         raise Fail(f"{file} should hold only the user's GitHub login, saved as UTF-8")
     return user
+
+
+def agent_in(repo: str) -> bool:
+    """Whether gh is signed in as the agent of the user who owns repo."""
+    return bool(agent_of()) and repo.split("/")[0].lower() == agent_of()
 
 
 def not_mine(repo: str, admin: bool = False) -> str | None:
@@ -254,7 +259,7 @@ def not_mine(repo: str, admin: bool = False) -> str | None:
         return f"{repo} is a fork of {parent}"
     if found["viewerPermission"] != "ADMIN":
         permission = (found["viewerPermission"] or "none").lower()
-        if agent_of() and found["owner"]["login"].lower() == agent_of():
+        if agent_in(f"{found['owner']['login']}/{name}"):
             if permission in ("write", "maintain") and not admin:
                 return None
             if admin:
@@ -281,7 +286,7 @@ def board(repo: str, number: int | None) -> dict:
         found = graphql(
             """query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
             projectsV2(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
-            id number title url closed """
+            id number title url closed viewerCanUpdate """
             + FIELDS
             + "}}}}",
             owner=owner,
@@ -294,10 +299,13 @@ def board(repo: str, number: int | None) -> dict:
         after = found["pageInfo"]["endCursor"]
     if number is not None:
         boards = [b for b in boards if b["number"] == number]
-    if not boards and agent_of():
-        # GitHub leaves out a board the login has no access to, which the repo's doesn't give.
+    if agent_in(repo):
+        # Access to the repo gives none to its board: GitHub leaves out a private one, and a public
+        # one can only be read, so an issue would be filed and then not get its status.
+        boards = [b for b in boards if b["viewerCanUpdate"]]
+    if not boards and agent_in(repo):
         raise NoBoard(
-            f"{agent_of()}'s agent, which gh is signed in as, sees no open board "
+            f"{agent_of()}'s agent, which gh is signed in as, can write to no open board "
             + (f"numbered {number} " if number is not None else "")
             + f"linked to {repo}. If "
             "there is one, ask the user to give the agent's account write access to it, on the "
@@ -2375,8 +2383,8 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
     try:
         b = board(repo, project)
     except NoBoard:
-        if not theirs or agent_of():
-            raise  # to an agent, it says there may be a board it can't see
+        if not theirs or agent_in(repo):
+            raise  # to an agent, it says there may be a board it can't write to
         return f"No board is linked to {repo}."
     items, after, page = [], None, None
     while True:
@@ -4005,7 +4013,7 @@ def doctor(repo: str | None, project: int | None, root: Path | None = None) -> s
         b = board(repo, project)
     except NoBoard as problem:
         b, unboarded = None, "there's no board"
-        if agent_of():
+        if agent_in(repo):
             say("Board", flat(problem))
         else:
             say("Board", f"no board is linked to {repo}", INIT)
