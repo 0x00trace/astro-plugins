@@ -330,10 +330,10 @@ class GitHub:
     def board(self) -> dict | None:
         try:
             return gb.board(self.repo, self.project)
-        except Fail as problem:
-            if "no board is linked" in str(problem):
-                return None
-            raise
+        except gb.NoBoard:
+            if gb.agent_in(self.repo):
+                raise  # it may only lack access to the board, so plan no second one
+            return None
 
     def board_state(self, b: dict) -> dict:
         items, after, page = [], None, None

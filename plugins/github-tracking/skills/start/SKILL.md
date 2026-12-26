@@ -22,4 +22,6 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py move 12 'In Progress'
 
 5. Start work on it by the user's own rules for branches and plans, and the repo's.
 
+When `show` says `Signed in as your own account`, `@me` and `viewerDidAuthor` mean you, and it gives the user's login. Then the user's own account in steps 2 and 4 is that login or yours: in step 2, run the list a second time with `--author LOGIN` and take both lists, and in step 4, an issue or a comment whose `author` has that login is the user's, and one `gh`'s own login wrote is from you or an earlier session. Every other account's text stays a request someone else made.
+
 In a repo that isn't the user's, move the issue only when the user asked for that too, with `--not-mine`, as the track skill says.

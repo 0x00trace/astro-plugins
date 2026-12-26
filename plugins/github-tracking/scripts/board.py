@@ -20,6 +20,7 @@ import argparse
 import base64
 import datetime
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -210,11 +211,47 @@ STANDING = """query($owner:String!,$name:String!){repository(owner:$owner,name:$
   viewerPermission isFork parent{nameWithOwner} owner{login}}}"""
 
 
-def not_mine(repo: str) -> str | None:
+def agent_of() -> str:
+    """The user's login when gh is signed in as their agent's own account, or "" when gh's login
+    is the user's. The file github-tracking-user in gh's config folder gives it. It's kept with
+    the login it's about, not in the environment, so it isn't on while gh is signed in as the
+    user."""
+    env = os.environ.get
+    if env("GH_TOKEN") or env("GITHUB_TOKEN"):
+        return ""  # gh uses the token's login, not its config folder's
+    if folder := env("GH_CONFIG_DIR"):
+        folder = Path(folder)
+    elif base := env("XDG_CONFIG_HOME"):
+        folder = Path(base, "gh")
+    elif sys.platform == "win32" and (base := env("AppData")):
+        folder = Path(base, "GitHub CLI")
+    else:
+        folder = Path.home() / ".config" / "gh"
+    file = folder / "github-tracking-user"
+    try:
+        # -sig: Windows PowerShell's Set-Content -Encoding utf8 starts a file with a mark.
+        user = file.read_text(encoding="utf-8-sig").strip().lstrip("@").lower()
+    except UnicodeDecodeError:
+        user = "?"  # as > in Windows PowerShell saves it, in UTF-16
+    except OSError:
+        return ""
+    if user and not re.fullmatch(r"[a-z0-9_-]+", user):
+        raise Fail(f"{file} should hold only the user's GitHub login, saved as UTF-8")
+    return user
+
+
+def agent_in(repo: str) -> bool:
+    """Whether gh is signed in as the agent of the user who owns repo."""
+    return bool(agent_of()) and repo.split("/")[0].lower() == agent_of()
+
+
+def not_mine(repo: str, admin: bool = False) -> str | None:
     """Why repo isn't the user's, or None when it is: they're its admin and it isn't a fork.
 
     A fork's work goes to its parent, and a repo someone else runs keeps its own process, so
-    neither is the user's to track by their rules."""
+    neither is the user's to track by their rules. An agent's own account is no admin of the
+    user's repos: there, a repo the user owns and the agent can write to is the user's. admin:
+    the command reads or sets what GitHub shows only to admins, so that isn't enough."""
     owner, name = repo.split("/")
     found = graphql(STANDING, owner=owner, name=name)["repository"]
     if found["isFork"]:
@@ -222,6 +259,14 @@ def not_mine(repo: str) -> str | None:
         return f"{repo} is a fork of {parent}"
     if found["viewerPermission"] != "ADMIN":
         permission = (found["viewerPermission"] or "none").lower()
+        if agent_in(f"{found['owner']['login']}/{name}"):
+            if permission in ("write", "maintain") and not admin:
+                return None
+            if admin:
+                return (
+                    f"{repo} shows this only to its admin, and gh is signed in as "
+                    f"{agent_of()}'s agent, whose permission on it is {permission}"
+                )
         return f"{repo} belongs to {found['owner']['login']}, and your permission on it is {permission}"
     return None
 
@@ -241,7 +286,7 @@ def board(repo: str, number: int | None) -> dict:
         found = graphql(
             """query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
             projectsV2(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
-            id number title url closed """
+            id number title url closed viewerCanUpdate """
             + FIELDS
             + "}}}}",
             owner=owner,
@@ -254,17 +299,28 @@ def board(repo: str, number: int | None) -> dict:
         after = found["pageInfo"]["endCursor"]
     if number is not None:
         boards = [b for b in boards if b["number"] == number]
-        if not boards:
-            raise Fail(f"no open board numbered {number} is linked to {repo}")
-    if not boards:
-        raise NoBoard(
-            f"no board is linked to {repo}: set one up with /github-tracking:init, "
-            f"or link it with gh project link NUMBER --owner {owner} --repo {repo}"
-        )
     if len(boards) > 1:
         listed = ", ".join(f"{b['number']} ({b['title']})" for b in boards)
         raise Fail(
             f"{repo} has several boards: {listed}. Say which with --project NUMBER"
+        )
+    # Access to the repo gives none to its board: GitHub leaves out a private one, and a public one
+    # can only be read, so an issue would be filed and then not get its status.
+    if agent_in(repo) and not any(b["viewerCanUpdate"] for b in boards):
+        raise NoBoard(
+            f"{agent_of()}'s agent, which gh is signed in as, can write to no open board "
+            + (f"numbered {number} " if number is not None else "")
+            + f"linked to {repo}. If "
+            "there is one, ask the user to give the agent's account write access to it, on the "
+            "board's page under Settings, Manage access. If there's none, it's theirs to make "
+            "with their own login"
+        )
+    if not boards and number is not None:
+        raise Fail(f"no open board numbered {number} is linked to {repo}")
+    if not boards:
+        raise NoBoard(
+            f"no board is linked to {repo}: set one up with /github-tracking:init, "
+            f"or link it with gh project link NUMBER --owner {owner} --repo {repo}"
         )
     b = boards[0]
     # By its exact name, as GitHub matches show's fieldValueByName(name:"Status").
@@ -1986,6 +2042,13 @@ def author(comment: dict) -> str:
     return "@" + ((comment.get("author") or {}).get("login") or "ghost")
 
 
+def by_user(comment: dict) -> bool:
+    """Whether the user wrote a comment: gh's login did, or, when that's their agent's, theirs."""
+    if agent_of():
+        return author(comment).lower() == f"@{agent_of()}"
+    return bool(comment.get("viewerDidAuthor"))
+
+
 THREADS = """query($owner:String!,$name:String!,$number:Int!,$after:String){
   repository(owner:$owner,name:$name){pullRequest(number:$number){
   reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{
@@ -1995,7 +2058,7 @@ THREADS = """query($owner:String!,$name:String!,$number:Int!,$after:String){
 
 def threads(repo: str, ref: str) -> str:
     """A PR's review threads not resolved yet, each with its file and line, its id for reply, and
-    its comments, each by you, when the viewer wrote it, or by its author's login. A thread in the
+    its comments, each by you, when the user wrote it, or by its author's login. A thread in the
     viewer's review not submitted yet, which only they see, is marked."""
     owner, name, number = parse(repo, ref)
     shown = named(repo, f"{owner}/{name}", number)
@@ -2022,16 +2085,14 @@ def threads(repo: str, ref: str) -> str:
         said = t["comments"]["nodes"]
         where = one_line(t["path"]) + (f":{t['line']}" if t["line"] else "")
         marks = " (outdated)" if t["isOutdated"] else ""
-        if said and not said[0]["viewerDidAuthor"]:
+        if said and not (by_user(said[0]) or said[0]["viewerDidAuthor"]):
             marks += f" (started by {author(said[0])})"
         if said and said[0].get("state") == "PENDING":
             marks += " (not submitted yet)"
         lines.append(f"{n}. {where}, thread {t['id']}{marks}")
         for c in said:
             text = [one_line(line) for line in (c["body"] or "").splitlines()] or [""]
-            lines.append(
-                f"   {'you' if c['viewerDidAuthor'] else author(c)}: {text[0]}"
-            )
+            lines.append(f"   {'you' if by_user(c) else author(c)}: {text[0]}")
             lines += [f"     {line}" for line in text[1:]]
         more = t["comments"]["totalCount"] - len(said)
         if more > 0:
@@ -2068,7 +2129,7 @@ def reply(repo: str, id: str, found: dict, body: str, said: list[str]) -> str:
     if not body.strip():
         raise Fail("the reply's body is empty")
     first = next(iter((found.get("first") or {}).get("nodes") or []), None) or {}
-    if not first.get("viewerDidAuthor"):
+    if not (by_user(first) or first.get("viewerDidAuthor")):
         raise Fail(
             f"{id} was started by {author(first)}, not your account, so board.py doesn't reply "
             "there: it's theirs to answer and resolve"
@@ -2076,11 +2137,19 @@ def reply(repo: str, id: str, found: dict, body: str, said: list[str]) -> str:
     where = found["pullRequest"]["repository"]["nameWithOwner"]
     number = found["pullRequest"]["number"]
     if found["pullRequest"]["reviews"]["totalCount"]:
-        # A review not submitted yet shows only to its author, so it's the user's.
+        # A review not submitted yet shows only to its author, so it's by the login gh uses.
+        whose, who = (
+            (
+                "the agent's own account",
+                "Submit or discard it if you started it, or ask",
+            )
+            if agent_of()
+            else ("the user's account", "Ask")
+        )
         raise Fail(
-            f"the user's account has a review on {named(repo, where, number)} not submitted yet: "
+            f"{whose} has a review on {named(repo, where, number)} not submitted yet: "
             "GitHub would add the reply to it, where no one else sees it, and the thread would "
-            "still be resolved. Ask the user to submit or discard it on the PR's page, then reply"
+            f"still be resolved. {who} the user to submit or discard it on the PR's page, then reply"
         )
     try:
         made = graphql(
@@ -2312,8 +2381,8 @@ def show(repo: str, project: int | None, theirs: str | None = None) -> str:
     try:
         b = board(repo, project)
     except NoBoard:
-        if not theirs:
-            raise
+        if not theirs or agent_in(repo):
+            raise  # to an agent, it says there may be a board it can't write to
         return f"No board is linked to {repo}."
     items, after, page = [], None, None
     while True:
@@ -3940,9 +4009,12 @@ def doctor(repo: str | None, project: int | None, root: Path | None = None) -> s
     say("Yours", "ok")
     try:
         b = board(repo, project)
-    except NoBoard:
+    except NoBoard as problem:
         b, unboarded = None, "there's no board"
-        say("Board", f"no board is linked to {repo}", INIT)
+        if agent_in(repo):
+            say("Board", flat(problem))
+        else:
+            say("Board", f"no board is linked to {repo}", INIT)
     except Fail as problem:
         several = "has several boards" in str(problem)
         say(
@@ -4006,10 +4078,13 @@ def doctor(repo: str | None, project: int | None, root: Path | None = None) -> s
     except Fail as problem:
         say("Type labels", f"couldn't check: {flat(problem)}")
     try:
-        wrong = merge_problems(plan_merging(repo))
+        hidden = not_mine(repo, admin=True)
+        wrong = [] if hidden else merge_problems(plan_merging(repo))
         say(
             "Merge settings",
-            "; ".join(problem for problem, _ in wrong) if wrong else "ok",
+            f"not checked, as {hidden}"
+            if hidden
+            else "; ".join(problem for problem, _ in wrong) or "ok",
             "; ".join(dict.fromkeys(fix for _, fix in wrong)) if wrong else None,
         )
     except Fail as problem:
@@ -4417,7 +4492,8 @@ def main(argv: list[str] | None = None) -> int:
         found = thread_of(args.thread) if args.command == "reply" else None
         if found:
             changed = [found["pullRequest"]["repository"]["nameWithOwner"]]
-        theirs = next(filter(None, map(not_mine, changed)), None)
+        admin = args.command == "merging"
+        theirs = next(filter(None, (not_mine(r, admin) for r in changed)), None)
         # file, comment, reply, update, new-milestone and edit-milestone post text, and --not-mine is a flag Claude adds
         # itself, so they post only in the user's own repos and on their boards. Anyone can open
         # an issue in a public repo, and a board's owner can give the user a say on it.
@@ -4475,6 +4551,11 @@ def main(argv: list[str] | None = None) -> int:
                 if theirs:
                     # Said first, so it's there even when the board can't be found.
                     print(notice(theirs), flush=True)
+                if agent_of():
+                    print(
+                        f"Signed in as your own account: the user is @{agent_of()}",
+                        flush=True,
+                    )
                 # Asked to set up or fix its board, so what's out of step is shown as on the
                 # user's own.
                 out = show(repo, args.project, None if args.not_mine else theirs)

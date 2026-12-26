@@ -38,7 +38,7 @@ If the repo has no GitHub remote, say tracking needs one and stop. If `show` sta
 
 ## 2. Make the board
 
-Skip this if `show` printed a board. If it says no board is linked to the repo, make one and link it. A new board has a Status field with Todo, In Progress and Done, and `views` adds Waiting on you and In Review:
+Skip this if `show` printed a board. If it says your own account can write to no board, tell the user what it says and stop. If it says no board is linked to the repo, make one and link it. A new board has a Status field with Todo, In Progress and Done, and `views` adds Waiting on you and In Review:
 
 ```
 gh project create --owner OWNER --title "NAME" --format json --jq .number
@@ -70,7 +70,7 @@ Also set the board's Pull request linked to issue workflow to move the issue to 
 
 ## 7. Offer to set up merging
 
-Skip this in a repo that isn't the user's. Run `board.py merging`. It says how the repo merges, whether CI's gate job, `CI passed`, reported on the latest merged pull request, and, under `To change:`, what each change would do:
+Skip this in a repo that isn't the user's. Skip it too when `show` says `Signed in as your own account`, and tell the user that only their own login can check or set how the repo merges. Run `board.py merging`. It says how the repo merges, whether CI's gate job, `CI passed`, reported on the latest merged pull request, and, under `To change:`, what each change would do:
 
 - `auto-merge` turns on auto-merge, and has the default branch require only `CI passed`, with a ruleset named CI must pass that repo admins can bypass in an emergency. `gh pr merge --auto` then merges a pull request once CI passes, even after the session that asked has ended. Without required checks it merges at once, before CI has run. Checks the repo already requires by a ruleset or branch protection of its own stay as they are.
 - `squash` allows only squash merges, with the pull request's title and description as the commit message.
