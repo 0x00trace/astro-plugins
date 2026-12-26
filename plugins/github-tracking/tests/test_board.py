@@ -6264,6 +6264,19 @@ class AgentsAccount(BoardTest):
         for name, said in lines.items():
             self.assertRegex(said, r"^ok\b", name)
 
+    def test_a_board_it_can_t_see_isn_t_said_to_be_missing(self):
+        fake = FakeGh(boards=[], permission="WRITE")
+        self.use(fake)
+        code, _, err = self.run_main("show")
+        self.assertEqual(code, 1)
+        self.assertIn("give the agent's account write access to it", err)
+        self.assertNotIn("/github-tracking:init", err)
+        self.use(DoctorGh(fake))
+        _, out, _ = self.run_main("doctor")
+        said = next(li for li in out.splitlines() if li.startswith("Board: "))
+        self.assertIn("give the agent's account write access to it", said)
+        self.assertNotIn("Fix: /github-tracking:init", said)
+
     def test_threads_tells_the_user_from_the_agent(self):
         said = [("o", "Rename it.", False), ("o-bot", "Renamed.", True)]
         self.use(

@@ -273,6 +273,14 @@ def board(repo: str, number: int | None) -> dict:
         boards = [b for b in boards if b["number"] == number]
         if not boards:
             raise Fail(f"no open board numbered {number} is linked to {repo}")
+    if not boards and agent_of():
+        # GitHub leaves out a board the login has no access to, which the repo's doesn't give.
+        raise NoBoard(
+            f"{agent_of()}'s agent, which gh is signed in as, sees no board linked to {repo}. If "
+            "there is one, ask the user to give the agent's account write access to it, on the "
+            "board's page under Settings, Manage access. If there's none, it's theirs to make "
+            "with their own login"
+        )
     if not boards:
         raise NoBoard(
             f"no board is linked to {repo}: set one up with /github-tracking:init, "
@@ -2098,11 +2106,16 @@ def reply(repo: str, id: str, found: dict, body: str, said: list[str]) -> str:
     where = found["pullRequest"]["repository"]["nameWithOwner"]
     number = found["pullRequest"]["number"]
     if found["pullRequest"]["reviews"]["totalCount"]:
-        # A review not submitted yet shows only to its author, so it's the user's.
+        # A review not submitted yet shows only to its author, so it's by the login gh uses.
+        whose, fix = (
+            ("the agent's own account", "Submit or discard it")
+            if agent_of()
+            else ("the user's account", "Ask the user to submit or discard it")
+        )
         raise Fail(
-            f"the user's account has a review on {named(repo, where, number)} not submitted yet: "
+            f"{whose} has a review on {named(repo, where, number)} not submitted yet: "
             "GitHub would add the reply to it, where no one else sees it, and the thread would "
-            "still be resolved. Ask the user to submit or discard it on the PR's page, then reply"
+            f"still be resolved. {fix} on the PR's page, then reply"
         )
     try:
         made = graphql(
@@ -3962,9 +3975,12 @@ def doctor(repo: str | None, project: int | None, root: Path | None = None) -> s
     say("Yours", "ok")
     try:
         b = board(repo, project)
-    except NoBoard:
+    except NoBoard as problem:
         b, unboarded = None, "there's no board"
-        say("Board", f"no board is linked to {repo}", INIT)
+        if agent_of():
+            say("Board", flat(problem))
+        else:
+            say("Board", f"no board is linked to {repo}", INIT)
     except Fail as problem:
         several = "has several boards" in str(problem)
         say(
