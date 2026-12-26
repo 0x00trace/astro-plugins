@@ -225,6 +225,18 @@ class Approves(unittest.TestCase):
 
 
 class Loaded(unittest.TestCase):
+    def test_the_folder_as_this_system_writes_it(self):
+        # On Windows the conversation has it with backslashes, whatever the hook is given.
+        entry = skill_loaded("")
+        entry["message"]["content"][0]["text"] = (
+            f"Base directory for this skill: {PLUGIN / 'skills' / 'track'}\n\n# A skill\n"
+        )
+        path = transcript(entry)
+        self.addCleanup(os.unlink, path)
+        for root in (str(PLUGIN), PLUGIN.as_posix()):
+            with self.subTest(root=root):
+                self.assertTrue(approve.loaded(path, root))
+
     def test_only_once_claude_code_added_the_skill_to_the_conversation(self):
         root = "/plug"
         spoofs = (
