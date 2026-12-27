@@ -396,8 +396,11 @@ class Hook(unittest.TestCase):
             hooks["PreToolUse"],
             [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}],
         )
+        sh = shutil.which("sh")
+        if not sh:
+            self.skipTest("needs sh, which Git Bash has on Windows")
         done = subprocess.run(
-            [shutil.which("sh"), "-c", command],
+            [sh, "-c", command],
             input="{}",
             capture_output=True,
             text=True,

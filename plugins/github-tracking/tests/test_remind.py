@@ -200,8 +200,11 @@ class Hook(unittest.TestCase):
             hooks["PostToolUse"],
             [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}],
         )
+        sh = shutil.which("sh")
+        if not sh:
+            self.skipTest("needs sh, which Git Bash has on Windows")
         done = subprocess.run(
-            [shutil.which("sh"), "-c", command],
+            [sh, "-c", command],
             input=json.dumps(event("gh pr create --fill")),
             capture_output=True,
             text=True,
