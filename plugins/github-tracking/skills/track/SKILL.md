@@ -128,16 +128,17 @@ When the user asks you to do a big job, make the milestone and its issues withou
 
 To break the job down:
 
-1. Write the finish line first, as the milestone's description: what will be true when the job is done, and what it leaves out if that isn't clear. Keep it under 300 characters, as `board.py milestones` cuts off the rest and a later session checks the job against it.
-2. Split the job into issues that each fit one PR and leave the default branch working once merged. Put the riskiest or least known piece early. Use an open issue that already covers a piece instead of filing a second one. First read its milestone and parent with `gh issue list --state open --limit 1000 --json number,title,author,milestone,parent`: put it in the job's milestone with `board.py milestone` when it has none, and ask the user before you move it out of another.
-3. Make the milestone, file each issue with `--milestone`, and with `--priority` when `show` lists the board's `Priorities:`, and record the order with `board.py block`. File only the issues you can describe now, and add later ones as the work shows what they are.
+1. Write the finish line first, as the milestone's description: what will be true when the job is done, and what it leaves out if that isn't clear. End it with `Made by Claude for one job.`, which tells a later session that it may close the milestone. Keep it all under 300 characters, as `board.py milestones` cuts off the rest and a later session checks the job against it.
+2. Split the job into issues that each fit one PR and leave the default branch working once merged. Put the riskiest or least known piece early. Use an open issue that already covers a piece instead of filing a second one. First read its milestone and parent with `gh issue list --state open --limit 1000 --json number,title,author,milestone,parent`: put it in the job's milestone with `board.py milestone` when it has none, and ask the user before you move it out of another. One that has a parent stays under it: leave it out of `sub`. If gh stops with `Unknown JSON field: "parent"`, it's too old to say: stop, and ask the user to update gh.
+3. Make the milestone, file each issue with `--milestone`, and with `--priority` when `show` lists the board's `Priorities:`, link the sub-issues of any parent issue with `board.py sub`, and record the order with `board.py block`. File only the issues you can describe now, and add later ones as the work shows what they are.
 4. When no single issue proves the whole result, add a last issue that checks it, blocked by the others.
 
 While the job runs:
 
 - Add work you find to the milestone only when the finish line needs it. Other work gets an issue outside it.
 - When an issue turns out not to be needed for the finish line, move it to the open milestone it fits with `board.py milestone`, or out of any with `gh issue edit N --remove-milestone`. Ask the user first when that would change the result they asked for.
-- When the last issue closes, check the finish line, which `board.py milestones` prints. When its text ends in `…`, it's cut off: read the rest on the milestone's page, or ask the user. If something is missing, file an issue for it in the milestone. If it's reached, close a milestone you made for a big job with `board.py close-milestone` and tell the user. Ask before you close one for a release or an iteration, one the user made, or one you can't tell about, as the user may plan more work in it.
+- When the last sub-issue of a parent issue closes, check the parent's criteria, tick them with `board.py tick` and close it with `gh issue close N`. GitHub doesn't close it, and the milestone can't be done while it's open.
+- When the milestone's last issue closes, check the finish line, which `board.py milestones` prints. When its text ends in `…`, it's cut off: read the rest on the milestone's page, or ask the user. If something is missing, file an issue for it in the milestone. If it's reached, close a milestone whose description ends with `Made by Claude for one job.` with `board.py close-milestone` and tell the user. Ask before you close any other, such as one for a release, as the user may plan more work in it.
 
 ### How to make a milestone
 

@@ -527,8 +527,9 @@ class TrackTest(unittest.TestCase):
             # A parent issue over the same issues would count the same progress twice.
             "When the milestone holds only the job, make no parent issue for the whole job",
             "gh issue edit N --remove-milestone",
-            "close a milestone you made for a big job with `board.py close-milestone`",
-            "Ask before you close one for a release or an iteration",
+            "Ask before you close any other",
+            # GitHub leaves a parent issue open, and close-milestone refuses a milestone with one.
+            "close it with `gh issue close N`",
             # What making it without asking could have run over (review of #401): a request to only
             # plan, another account's text, an issue in another milestone and a board with no
             # priorities.
@@ -537,12 +538,18 @@ class TrackTest(unittest.TestCase):
             "ask the user before you move it out of another",
             "`--priority` when `show` lists the board's `Priorities:`",
             # board.py milestones cuts a description there, and a later session checks the job by it.
-            f"Keep it under {board.DESCRIPTION_SHOWN} characters",
+            f"Keep it all under {board.DESCRIPTION_SHOWN} characters",
         ):
             self.assertIn(said, section)
         # The show skill meets a done milestone too, and has to give the same answer.
         shown = " ".join(skill("show")[1].split())
-        self.assertIn("Close one you made for a big job", shown)
+        # The phrase is the only thing that tells a later session who made the milestone.
+        for text in (
+            section,
+            shown,
+            (PLUGIN / "README.md").read_text(encoding="utf-8"),
+        ):
+            self.assertIn("ends with `Made by Claude for one job.`", text)
         # plan and triage decide by this section, so they name it or the rules it's in.
         self.assertIn('"When work gets a milestone"', skill("plan")[1])
 
