@@ -98,7 +98,9 @@ def claude_code_approves(allowed, command):
 
 def skill(name):
     _, front, body = (
-        (PLUGIN / "skills" / name / "SKILL.md").read_text().split("---\n", 2)
+        (PLUGIN / "skills" / name / "SKILL.md")
+        .read_text(encoding="utf-8")
+        .split("---\n", 2)
     )
     fields = {}
     for line in front.splitlines():
@@ -410,14 +412,14 @@ class TrackTest(unittest.TestCase):
         )
         self.assertIn("Don't pass text from `gh pr create`'s output to `move`", flat)
         _, init = skill("init")
-        readme = (PLUGIN / "README.md").read_text()
+        readme = (PLUGIN / "README.md").read_text(encoding="utf-8")
         for text in (init, readme):
             self.assertIn(f"{board.WAITING[0]} and {board.IN_REVIEW[0]} statuses", text)
 
     def test_its_examples_give_the_body_in_single_quotes(self):
         # Claude copies the examples, and the hook approves no double-quoted text with $, a
         # backtick or ! in it, so they show the form it does approve, for every argument.
-        readme = (PLUGIN / "README.md").read_text()
+        readme = (PLUGIN / "README.md").read_text(encoding="utf-8")
         others = [skill(name)[1] for name in COMMAND_SKILLS]
         for text in (self.body, readme, *others):
             self.assertNotIn('--body "', text)
@@ -523,7 +525,7 @@ class TrackTest(unittest.TestCase):
             flat,
         )
         self.assertRegex(self.body, r"(?m)^python3 \S+/board\.py tick 12 1 3 +# ")
-        readme = (PLUGIN / "README.md").read_text()
+        readme = (PLUGIN / "README.md").read_text(encoding="utf-8")
         self.assertRegex(readme, r"(?m)^\| `tick ISSUE N\.\.\.` \|")
         self.assertRegex(readme, r"(?m)^board\.py tick 12 1 3 +# ")
         _, out = help_text(board.main, ["tick", "--help"])

@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -176,7 +177,7 @@ class Reminds(unittest.TestCase):
     def test_the_board_py_it_names_is_one_the_approve_hook_approves(self):
         # So the sync it asks for runs without a permission prompt once track is loaded.
         rules = approve.rules(
-            (PLUGIN / "skills" / "track" / "SKILL.md").read_text(), ROOT
+            (PLUGIN / "skills" / "track" / "SKILL.md").read_text(encoding="utf-8"), ROOT
         )
         self.assertTrue(
             approve.approves(f"python3 {ROOT}/scripts/board.py sync", rules)
@@ -189,7 +190,9 @@ class Reminds(unittest.TestCase):
 
 class Hook(unittest.TestCase):
     def test_the_plugin_runs_it_after_each_bash_call_and_no_python3_is_no_error(self):
-        hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
+        hooks = json.loads(
+            (PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8")
+        )["hooks"]
         command = (
             'python3 "$' + '{CLAUDE_PLUGIN_ROOT}/hooks/remind.py" 2>/dev/null || true'
         )
@@ -197,8 +200,11 @@ class Hook(unittest.TestCase):
             hooks["PostToolUse"],
             [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}],
         )
+        sh = shutil.which("sh")
+        if not sh:
+            self.skipTest("needs sh, which Git Bash has on Windows")
         done = subprocess.run(
-            ["/bin/sh", "-c", command],
+            [sh, "-c", command],
             input=json.dumps(event("gh pr create --fill")),
             capture_output=True,
             text=True,
@@ -215,7 +221,7 @@ class Hook(unittest.TestCase):
 
 class Readme(unittest.TestCase):
     def test_it_says_what_the_hook_adds_and_when(self):
-        text = " ".join((PLUGIN / "README.md").read_text().split())
+        text = " ".join((PLUGIN / "README.md").read_text(encoding="utf-8").split())
         self.assertIn("`hooks/remind.py`", text)
         self.assertIn(
             "after a Bash command that ran `gh pr create` or `gh pr merge`", text

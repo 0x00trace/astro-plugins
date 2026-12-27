@@ -22,7 +22,7 @@ class TestFilesTest(unittest.TestCase):
         # defined after it never runs, and the run still says OK (#170).
         for path in sorted(TESTS.glob("test_*.py")):
             with self.subTest(path.name):
-                body = ast.parse(path.read_text()).body
+                body = ast.parse(path.read_text(encoding="utf-8")).body
                 blocks = [i for i, node in enumerate(body) if is_main_block(node)]
                 self.assertEqual(blocks, [len(body) - 1])
 
