@@ -50,10 +50,11 @@ GH_READS = {
     "init": {"gh repo view"},
 }
 INIT_REPO_VIEW = "gh repo view --json nameWithOwner --jq .nameWithOwner"
-NEXT_RUN_LIST = (
-    "gh run list --limit 50 "
+NEXT_RUN_LISTS = [
+    f"gh run list --branch {branch} --limit 50 "
     "--json workflowName,headBranch,event,status,conclusion,createdAt,url"
-)
+    for branch in ("main", "master")
+]
 
 
 # A gh read that sends what it names to another host, opens a browser at a URL that holds it, or
@@ -311,8 +312,10 @@ class BoardSkillsTest(unittest.TestCase):
         # next's one read the hook doesn't check is approved the same way, as it is written.
         front, body = skill("next")
         approved = re.findall(r"Bash\((gh [^)]*)\)", front["allowed-tools"])
-        self.assertEqual(approved, [NEXT_RUN_LIST])
-        self.assertEqual(re.findall(r"^gh run list.*$", body, re.MULTILINE), approved)
+        self.assertEqual(approved, NEXT_RUN_LISTS)
+        self.assertEqual(
+            re.findall(r"^gh run list.*$", body, re.MULTILINE), approved[:1]
+        )
 
 
 class CommandSkillsTest(unittest.TestCase):
