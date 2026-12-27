@@ -17,7 +17,9 @@ import approve
 ROOT = "/plug"
 BOARD = f"python3 {ROOT}/scripts/board.py"
 QUOTED = f"python3 '{ROOT}/scripts/board.py'"
-RULES = approve.rules((PLUGIN / "skills" / "track" / "SKILL.md").read_text(), ROOT)
+RULES = approve.rules(
+    (PLUGIN / "skills" / "track" / "SKILL.md").read_text(encoding="utf-8"), ROOT
+)
 PREFIXES = RULES + approve.READS
 # A body as the skill gives it, and as Code Mode's $ quotes a spliced one: in single quotes, its
 # lines as they are, a ' written as '\''.
@@ -59,7 +61,7 @@ def run(event, root=str(PLUGIN)):
 class Rules(unittest.TestCase):
     def test_it_approves_no_more_than_the_skill_s_allowed_tools_and_its_gh_reads(self):
         # Each of the skill's rules is Bash(PREFIX *), and the hook's prefixes are those, in order.
-        skill = (PLUGIN / "skills" / "track" / "SKILL.md").read_text()
+        skill = (PLUGIN / "skills" / "track" / "SKILL.md").read_text(encoding="utf-8")
         line = re.search(r"^allowed-tools: (.*)$", skill, re.MULTILINE)[1]
         written = re.findall(r"Bash\([^)]*\)", line)
         # Its other rules only load the plugin's command skills, which runs nothing.
@@ -198,6 +200,7 @@ class Approves(unittest.TestCase):
 
     def test_what_it_approves_reaches_the_command_as_it_reads_it(self):
         # bash and zsh hand board.py the body as the hook reads it: one argument, $, ` and \r kept.
+        # Git's bash on Windows drops each \r from a -c command, so there the body arrives with \n.
         show = (
             shlex.quote(sys.executable) + " -c 'import sys; print(repr(sys.argv[1:]))'"
         )
@@ -211,6 +214,7 @@ class Approves(unittest.TestCase):
             for shell in ("bash", "zsh"):
                 if not shutil.which(shell):
                     continue
+                arrives = body.replace("\r", "") if os.name == "nt" else body
                 with self.subTest(shell=shell, body=body):
                     done = subprocess.run(
                         [shell, "-c", f'X() {{ {show} "$@"; }}; {command}'],
@@ -220,7 +224,7 @@ class Approves(unittest.TestCase):
                     )
                     self.assertEqual(
                         done.stdout.rstrip("\n"),
-                        repr(["update", "on-track", "--body", body]),
+                        repr(["update", "on-track", "--body", arrives]),
                     )
 
 
@@ -382,7 +386,9 @@ class Hook(unittest.TestCase):
         )
 
     def test_the_plugin_runs_it_before_each_bash_call_and_no_python3_is_no_error(self):
-        hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
+        hooks = json.loads(
+            (PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8")
+        )["hooks"]
         command = (
             'python3 "$' + '{CLAUDE_PLUGIN_ROOT}/hooks/approve.py" 2>/dev/null || true'
         )
@@ -391,7 +397,7 @@ class Hook(unittest.TestCase):
             [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}],
         )
         done = subprocess.run(
-            ["/bin/sh", "-c", command],
+            [shutil.which("sh"), "-c", command],
             input="{}",
             capture_output=True,
             text=True,
@@ -572,7 +578,7 @@ class CommandSkills(unittest.TestCase):
 
 class Readme(unittest.TestCase):
     def test_it_says_how_commands_are_approved_after_the_skill_s_turn(self):
-        text = " ".join((PLUGIN / "README.md").read_text().split())
+        text = " ".join((PLUGIN / "README.md").read_text(encoding="utf-8").split())
         self.assertIn(
             "approves the same commands in its later turns, with no setting from you",
             text,
