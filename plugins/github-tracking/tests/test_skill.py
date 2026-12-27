@@ -24,6 +24,7 @@ SKILLS = [
     "plan",
     "triage",
     "doctor",
+    "next",
     "init",
     "migrate",
 ]
@@ -33,7 +34,7 @@ COMMAND_SKILLS = ["show", "start", "file", "update", "plan", "triage", "doctor"]
 SCRIPT_RULE = re.compile(
     r"Bash\(python3 (\$\{CLAUDE_PLUGIN_ROOT\}/scripts/\w+\.py)( [^)]*)?\)"
 )
-BOARD_SKILLS = ["track", *COMMAND_SKILLS, "init"]
+BOARD_SKILLS = ["track", *COMMAND_SKILLS, "next", "init"]
 # The gh reads each board skill runs without a permission prompt: track's and the command skills'
 # by the plugin's hook, which checks their arguments, and init's one command by its allowed-tools.
 GH_READS = {
@@ -45,9 +46,15 @@ GH_READS = {
     "plan": {"gh issue view", "gh issue list"},
     "triage": {"gh issue view", "gh issue list"},
     "doctor": set(),
+    "next": {"gh issue list", "gh pr list", "gh run list"},
     "init": {"gh repo view"},
 }
 INIT_REPO_VIEW = "gh repo view --json nameWithOwner --jq .nameWithOwner"
+NEXT_RUN_LISTS = [
+    f"gh run list --branch {branch} --limit 50 "
+    "--json workflowName,headBranch,event,status,conclusion,createdAt,url"
+    for branch in ("main", "master")
+]
 
 
 # A gh read that sends what it names to another host, opens a browser at a URL that holds it, or
@@ -276,6 +283,7 @@ class BoardSkillsTest(unittest.TestCase):
             },
         )
         self.assertEqual(named["doctor"], {"doctor", "merging"})
+        self.assertEqual(named["next"], {"show", "milestones"})
         for command in set().union(*named.values()):
             code, _ = help_text(board.main, [command, "--help"])
             self.assertEqual(code, 0, command)
@@ -301,6 +309,13 @@ class BoardSkillsTest(unittest.TestCase):
         approved = re.findall(r"Bash\((gh [^)]*)\)", front["allowed-tools"])
         self.assertEqual(approved, [INIT_REPO_VIEW])
         self.assertEqual(re.findall(r"^gh repo view.*$", body, re.MULTILINE), approved)
+        # next's one read the hook doesn't check is approved the same way, as it is written.
+        front, body = skill("next")
+        approved = re.findall(r"Bash\((gh [^)]*)\)", front["allowed-tools"])
+        self.assertEqual(approved, NEXT_RUN_LISTS)
+        self.assertEqual(
+            re.findall(r"^gh run list.*$", body, re.MULTILINE), approved[:1]
+        )
 
 
 class CommandSkillsTest(unittest.TestCase):
@@ -984,6 +999,25 @@ class ShowSkillTest(unittest.TestCase):
             "`board.py label N fix`",
             body,
         )
+
+
+class NextTest(unittest.TestCase):
+    def setUp(self):
+        self.front, self.body = skill("next")
+
+    def test_only_the_user_starts_it(self):
+        self.assertEqual(self.front["disable-model-invocation"], "true")
+        # Claude Code refuses to load such a skill for Claude, so track can't hand on to it.
+        self.assertNotIn("github-tracking:next", skill("track")[0]["allowed-tools"])
+
+    def test_it_may_load_each_skill_a_pick_goes_to(self):
+        # An unapproved load stops for a permission prompt right after the user picked.
+        table = self.body[self.body.index("| The pick |") :]
+        picks = set(re.findall(r"^\| .*?`github-tracking:(\w+)`", table, re.MULTILINE))
+        self.assertEqual(picks, {"start", "file", "triage", "plan"})
+        for name in ("track", *picks):
+            self.assertIn(f"Skill(github-tracking:{name})", self.front["allowed-tools"])
+            self.assertNotIn("disable-model-invocation", skill(name)[0])
 
 
 class MigrateTest(unittest.TestCase):
