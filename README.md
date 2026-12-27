@@ -15,9 +15,7 @@ My plugins for Claude Code. Install the ones you want, then type the example in 
 | [gamecraft](plugins/gamecraft/README.md) | Helps build, polish and test Godot, Unity, Unreal Engine and web games | `/gamecraft:gamecraft Check the first minute of our Unity game.` |
 | [github-tracking](plugins/github-tracking/README.md) | Keeps GitHub issues, PRs, milestones and a Projects board up to date. See its [permissions and hooks](plugins/github-tracking/README.md#permissions-and-hooks) before enabling it | `/github-tracking:doctor` |
 | [global-memory](plugins/global-memory/README.md) | Saves memories for every project under `~/.claude/memory` | `/global-memory` |
-| [long-run](plugins/long-run/README.md) | Keeps a session working toward a goal and reports token use. Also available as an Antigravity plugin | `/long-run:start` |
 | [memory](plugins/memory/README.md) | Reviews Claude Code instructions, rules and saved memories and writes approved changes | `/memory:init` |
-| [orchestrate](plugins/orchestrate/README.md) | Coordinates work on GitHub issues in separate worktrees and verifies PRs | `/orchestrate:orchestrate` |
 | [plain-english](plugins/plain-english/README.md) | Guides Claude and its subagents to use clear, professional language | Works on its own |
 | [project-md](plugins/project-md/README.md) | Creates and maintains a committed `PROJECT.md` describing a project's purpose and scope | `/project-md:init` |
 | [project-pm](plugins/project-pm/README.md) | Compares assignments with current work and test evidence, then names the next action | `/project-pm:project-pm What needs my QA?` |
@@ -48,7 +46,7 @@ claude plugin update bug-hunt@astro-plugins
 
 ## Requirements
 
-- Python 3.11+ runs the standard-library helpers for Bug Hunt, Drive Terminal, Gamecraft, GitHub Tracking, Long Run, Memory and Orchestrate. Gamecraft's guides also work without Python.
+- Python 3.11+ runs the standard-library helpers for Bug Hunt, Drive Terminal, Gamecraft, GitHub Tracking and Memory. Gamecraft's guides also work without Python.
 
 Check the extra requirements for your plugin.
 
@@ -58,8 +56,6 @@ Check the extra requirements for your plugin.
 | gamecraft | The appropriate editor, runtime or player for the checks you want to run |
 | github-tracking | The GitHub CLI (`gh`), signed in with the `project` scope |
 | global-memory | `mkdir`, `mv` and `rm` on the `PATH`. Windows isn't supported. |
-| long-run | The Antigravity CLI (`agy`), to run in Antigravity |
-| orchestrate | `git` and `gh`, signed in to an account that can push and merge |
 | sent-files | A session where Claude can send files, such as one with Remote Control on |
 
 ## Repository layout
@@ -68,7 +64,6 @@ Check the extra requirements for your plugin.
 .claude-plugin/marketplace.json   the marketplace
 plugins/<name>/
   .claude-plugin/plugin.json      manifest and version
-  .antigravity-plugin/plugin.json Antigravity manifest for long-run
   README.md                       what the plugin does and how to use it
   skills/ agents/ hooks/          skills, agents and hooks
   scripts/                        shared helpers, where present
@@ -88,7 +83,7 @@ Use Python 3.11+, Node.js and Claude Code for the repository checks. Run the rel
 python3 -m unittest discover -s plugins/gamecraft/tests
 
 # TypeScript tests for hooks modules
-claude plugin test plugins/long-run
+claude plugin test plugins/global-memory
 
 # Validate the marketplace and each plugin
 claude plugin validate --strict .

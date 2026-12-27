@@ -40,6 +40,12 @@ class Repo:
         file = self.root / ".claude-plugin" / "marketplace.json"
         return len(json.loads(file.read_text(encoding="utf-8"))["plugins"])
 
+    def add_antigravity(self, name, version):
+        """Gives the copy's plugin an Antigravity manifest, which no plugin here has."""
+        file = self.root / "plugins" / name / ".antigravity-plugin" / "plugin.json"
+        file.parent.mkdir()
+        file.write_text(json.dumps({"name": name, "version": version}))
+
     def edit(self, path, change):
         file = self.root / path
         data = json.loads(file.read_text(encoding="utf-8"))
@@ -60,13 +66,10 @@ class CheckManifests(unittest.TestCase):
         self.assertEqual(check_manifests.check(self.repo.root), [])
 
     def test_antigravity_version_that_differs_fails(self):
-        self.repo.edit(
-            "plugins/long-run/.antigravity-plugin/plugin.json",
-            lambda m: m.update(version="0.0.1"),
-        )
+        self.repo.add_antigravity("gamecraft", "0.0.1")
         [problem] = check_manifests.check(self.repo.root)
         self.assertIn(
-            "plugins/long-run: .antigravity-plugin/plugin.json has version '0.0.1'",
+            "plugins/gamecraft: .antigravity-plugin/plugin.json has version '0.0.1'",
             problem,
         )
 
@@ -323,10 +326,7 @@ class CheckManifests(unittest.TestCase):
         self.assertEqual(len(problems), 2)
 
     def test_main_exits_1_and_prints_each_problem(self):
-        self.repo.edit(
-            "plugins/long-run/.antigravity-plugin/plugin.json",
-            lambda m: m.update(version="0.0.1"),
-        )
+        self.repo.add_antigravity("gamecraft", "0.0.1")
         with unittest.mock.patch("builtins.print") as printed:
             self.assertEqual(check_manifests.main(["x", str(self.repo.root)]), 1)
         self.assertEqual(printed.call_count, 1)
