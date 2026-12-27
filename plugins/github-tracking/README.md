@@ -45,7 +45,7 @@ Setup checks six type labels, `feat`, `fix`, `docs`, `test`, `chore` and `refact
 - **Plan** with a goal drafts a parent issue, sub-issues and dependencies. Without a goal it checks the roadmap for completed milestones and issues that need a milestone or parent. When Claude proposes filing or reusing an issue based on another account's text, both drafts and roadmap reviews show who asked and where and flag risky requests. Claude makes only the changes you approve.
 - **Triage** suggests priorities, milestones, type labels and parent links. When Claude suggests a new parent issue based on another account's issue, it marks who asked and where. It flags likely duplicates, issues inactive for more than 90 days and items missing from the board. You decide what to change and which issues to close.
 - **Update** accepts a status and an optional file. Otherwise it uses board activity since the last update, including merged PRs and the issues they closed. An explicit status can produce a post even when nothing changed.
-- **Track** contains the [shared tracking rules](#what-the-skills-cover). It also handles direct requests such as `priority 12 P1` or `sub 10 11 12`. The rule for text another account wrote also covers comments Claude posts and issues it edits.
+- **Track** contains the [shared tracking rules](#what-the-skills-cover). It also handles direct requests such as `priority 12 P1` or `sub 10 11 12`. The rule for text another account wrote covers everything Claude writes on GitHub, such as comments, milestone descriptions and status updates.
 
 ## Permissions and hooks
 
