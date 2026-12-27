@@ -43,16 +43,6 @@
       "description": "/memory:init sets up and reviews a project's CLAUDE.md and rules, your CLAUDE.local.md and global ~/.claude/CLAUDE.md, and the memories Claude saves for itself, by the rules in Anthropic's docs. It can also add skills, hooks and permission rules, and writes only what you approve."
     },
     {
-      "name": "orchestrate",
-      "source": "./plugins/orchestrate",
-      "description": "/orchestrate:orchestrate runs a session as an orchestrator for a repository's GitHub issues. It hands each issue to a subagent in its own worktree, with a model and effort chosen for the task, has a second subagent that did not write the change verify each pull request, and then merges it and fast-forwards the default branch."
-    },
-    {
-      "name": "long-run",
-      "source": "./plugins/long-run",
-      "description": "Keeps the tokens down in a session that works toward one goal for hours or days, beside Claude Code's /goal: /long-run:start sets up the plan and compaction at 100k tokens, each step goes to a worker subagent with a small context, and /long-run:usage reports where a session's tokens went."
-    },
-    {
       "name": "drive-terminal",
       "source": "./plugins/drive-terminal",
       "description": "Runs a program in its own kitty window on your screen and drives it like a person would - types, presses keys, waits for text, reads the screen and takes screenshots - so you can watch. For TUIs, interactive CLIs and test sessions of Claude Code."
