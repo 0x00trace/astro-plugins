@@ -1,7 +1,6 @@
 ---
 name: next
-description: Suggest what to work on next in a repo with a GitHub remote. Reads the board and the repo, recommends one thing to do and gives two or three others to choose from, new ideas that aren't issues yet among them, each with why. Changes nothing on GitHub until the user picks, then does the pick by the matching skill - start, file, triage or plan. Use when the user types /github-tracking:next, optionally with a focus.
-disable-model-invocation: true
+description: Use in a repo with a GitHub remote, or a folder of such repos, when the user asks what to work on or do next, such as "what's next?" or "what should I work on?", or isn't sure what to do. Not for your own choice of a next step while you work, and not for a status report, which the show skill gives. Reads the board and the repo, recommends one thing to do and gives two or three others to choose from, new ideas that aren't issues yet among them, each with why. Changes nothing on GitHub until the user picks, then does the pick by the matching skill - start, file, triage or plan.
 argument-hint: "[FOCUS]"
 allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *), Bash(gh run list --branch main --limit 50 --json workflowName,headBranch,event,status,conclusion,createdAt,url), Bash(gh run list --branch master --limit 50 --json workflowName,headBranch,event,status,conclusion,createdAt,url), Skill(github-tracking:track), Skill(github-tracking:start), Skill(github-tracking:file), Skill(github-tracking:triage), Skill(github-tracking:plan)
 ---
@@ -28,6 +27,8 @@ gh run list --branch main --limit 50 --json workflowName,headBranch,event,status
 ```
 
 Put the default branch in the last one when it isn't `main`.
+
+In a folder that holds several repos and isn't one itself, suggest for the repo the user named. When they named none, ask which one, and stop until they answer. Then pass `--repo OWNER/NAME` to each of these commands and to those of the pick, and read and change the code in that repo's folder.
 
 From the board, look for:
 

@@ -1005,10 +1005,12 @@ class NextTest(unittest.TestCase):
     def setUp(self):
         self.front, self.body = skill("next")
 
-    def test_only_the_user_starts_it(self):
-        self.assertEqual(self.front["disable-model-invocation"], "true")
-        # Claude Code refuses to load such a skill for Claude, so track can't hand on to it.
-        self.assertNotIn("github-tracking:next", skill("track")[0]["allowed-tools"])
+    def test_claude_may_start_it_when_asked_what_s_next(self):
+        # In a chat of Claude's Projects the user asks in words, and Claude Code refuses to load
+        # a skill with this key for Claude (#405).
+        self.assertNotIn("disable-model-invocation", self.front)
+        self.assertIn('"what\'s next?"', self.front["description"])
+        self.assertNotIn("what's next or", skill("show")[0]["description"])
 
     def test_it_may_load_each_skill_a_pick_goes_to(self):
         # An unapproved load stops for a permission prompt right after the user picked.
