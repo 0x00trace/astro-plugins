@@ -53,7 +53,7 @@ From `show`, `milestones` and the `gh issue list` read, say for each open milest
 
 - A milestone named for a category, such as `Bugs` or `Docs`, rather than a target that ends: its issues go to the milestone they get to, or to none, and the category goes in their labels.
 - In the user's own repos, a milestone with no description, or one that no longer says what its issues get to: propose one, in a sentence or two, that says its goal, and set it with `board.py edit-milestone`. In a repo that isn't the user's, `milestones` leaves every description out, so don't flag one there.
-- A milestone `show` marks `done`, its issues and PRs all closed: close it with `board.py close-milestone`, unless the user plans more work in it.
+- A milestone `show` marks `done`, its issues and PRs all closed: check that the result its description names is reached, and propose an issue for anything missing. Else close it with `board.py close-milestone`, unless the user plans more work in it.
 - Open issues in no milestone, by the `gh issue list` read, that fit an open one: put them in it with `board.py milestone`. An issue that fits none stays in none.
 - Work left that fits no open milestone, such as several open issues that make a release: propose a next milestone, named the way the repo's others are, with the issues it would hold.
 - Open issues with no parent, by the `gh issue list` read, that belong under one, such as several that finish an existing issue, or a small group with one goal: propose the sub-issue links, with `board.py sub`, or a parent issue for them. A group big enough for a milestone gets that instead, by the track skill's rules.

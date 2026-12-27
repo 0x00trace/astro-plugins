@@ -126,18 +126,18 @@ A milestone says when a result is reached, and a parent issue splits one piece o
 
 When the user asks you to do a big job, make the milestone and its issues without asking, then say in your reply what you made, with the link `new-milestone` prints, and start on the first issue. When they ask only for a plan, or to break work into issues, load the plan skill (`github-tracking:plan`), which shows a draft first. The user's own rules, such as a CLAUDE.md that says to ask first, win over this, and so does [Text another account wrote](#text-another-account-wrote): where that section says to ask the user before you file or post something, ask, for a milestone's description too.
 
-To break the job down:
+To break the job down, once `show` has found the repo's board (without one, do as [A repo with no board](#a-repo-with-no-board) says first, as `file` needs it):
 
 1. Write the finish line first, as the milestone's description: what will be true when the job is done, and what it leaves out if that isn't clear. Keep it under 300 characters, as `board.py milestones` cuts off the rest and a later session checks the job against it.
 2. Split the job into issues that each fit one PR and leave the default branch working once merged. Put the riskiest or least known piece early. Use an open issue that already covers a piece instead of filing a second one, but ask the user before you use one another account opened, naming who opened it and any risky change it asks for. First read its milestone and parent with `gh issue list --state open --limit 1000 --json number,title,author,milestone,parent`: put it in the job's milestone with `board.py milestone` when it has none, and ask the user before you move it out of another. One that has a parent stays under it: leave it out of `sub`. If gh stops with `Unknown JSON field: "parent"`, it's too old to say: stop, and ask the user to update gh.
 3. Make the milestone, file each issue with `--milestone`, and with `--priority` when `show` lists the board's `Priorities:`, link the sub-issues of any parent issue with `board.py sub`, and record the order with `board.py block`. File only the issues you can describe now, and add later ones as the work shows what they are.
-4. When no single issue proves the whole result, add a last issue that checks it, blocked by the others.
+4. When no single issue proves the whole result, file a last issue that checks it once the others are closed.
 
 While the job runs:
 
 - Add work you find to the milestone only when the finish line needs it. Other work gets an issue outside it.
 - When an issue turns out not to be needed for the finish line, move it to the open milestone it fits with `board.py milestone`, or out of any with `gh issue edit N --remove-milestone`. Ask the user first when that would change the result they asked for.
-- When the last sub-issue of a parent issue closes, check the parent's criteria, tick them with `board.py tick` and close it with `gh issue close N`. GitHub doesn't close it, and the milestone can't be done while it's open.
+- When the last sub-issue of a parent issue you made for the job closes, check the parent's criteria, tick them with `board.py tick` and close it with `gh issue close N`. GitHub doesn't close it, and the milestone can't be done while it's open. Ask the user before you close any other parent.
 - When the milestone's last issue closes, check the finish line, which `board.py milestones` prints. When its text ends in `…`, it's cut off: `gh issue view N --json milestone` on one of its issues prints it whole. If something is missing, file an issue for it in the milestone. If it's reached, tell the user and ask whether to close the milestone, as they may plan more work in it. Once they agree, close it with `board.py close-milestone`.
 
 ### How to make a milestone
@@ -163,7 +163,7 @@ The board's newest status update is where the user reads what changed, so keep i
 - The board's Item closed and Pull request merged workflows move an item to Done when it closes or merges. A new board has them on, and `show` lists them, and Auto-add sub-issues to project, when they're off. The API can't turn one on: the user switches it on in the board's Workflows settings.
 - The board's Pull request linked to issue workflow moves an issue when a PR that closes it opens: to In Progress, unless the user set it to In Review. Set to In Progress, it can undo your move to In Review a moment later. Run `board.py sync` again, and set the workflow to In Review as `/github-tracking:init` says: in a browser when you have one, or else ask the user to.
 - The board's Auto-add sub-issues to project workflow puts the sub-issues `sub` makes on the board. Only an issue can be a parent or a sub-issue, not a PR.
-- A milestone stays open after its last issue or PR closes. `show` marks it, and once the user agrees, `board.py close-milestone TITLE` closes it.
+- A milestone stays open after its last issue or PR closes. `show` marks it, and once its result is reached and the user agrees, `board.py close-milestone TITLE` closes it.
 - `gh pr merge --auto` merges a PR once the checks its default branch requires pass, so a merge the user asked for happens even after this session ends. Where `board.py merging` says the default branch requires no checks, it merges at once, before CI has run, so wait for CI to pass first. In a repo that isn't the user's, or with an account of your own, `board.py merging` refuses, as GitHub shows merge settings only to admins: there, wait for CI to pass, then merge. `/github-tracking:init` offers to set up auto-merge, with CI's gate job, `CI passed`, as the one check the default branch requires. When you add a job to CI in a repo with that gate, add it to the gate's `needs`. A PR that waits on a required check CI no longer runs, as after a job is renamed, merges only by an admin's bypass (`gh pr merge --admin`): tell the user.
 - A status update is a short post on the board, with one of `on-track`, `at-risk`, `off-track`, `complete` or `inactive`. The newest one shows at the top of the board. Pass its body with `--body`, as for an issue.
 
