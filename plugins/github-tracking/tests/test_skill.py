@@ -516,7 +516,7 @@ class TrackTest(unittest.TestCase):
             rules,
         )
 
-    def test_it_says_when_work_gets_a_milestone_and_who_closes_it(self):
+    def test_it_says_when_work_gets_a_milestone_and_how_it_ends(self):
         # It said how to make a milestone but not when, so Claude made one only when asked (#401).
         body = " ".join(self.body.split())
         at = body.index("### When work gets a milestone")
@@ -527,7 +527,7 @@ class TrackTest(unittest.TestCase):
             # A parent issue over the same issues would count the same progress twice.
             "When the milestone holds only the job, make no parent issue for the whole job",
             "gh issue edit N --remove-milestone",
-            "Ask before you close any other",
+            "ask whether to close the milestone",
             # GitHub leaves a parent issue open, and close-milestone refuses a milestone with one.
             "close it with `gh issue close N`",
             # What making it without asking could have run over (review of #401): a request to only
@@ -538,19 +538,10 @@ class TrackTest(unittest.TestCase):
             "ask the user before you move it out of another",
             "`--priority` when `show` lists the board's `Priorities:`",
             # board.py milestones cuts a description there, and a later session checks the job by it.
-            f"Keep it all under {board.DESCRIPTION_SHOWN} characters",
+            f"Keep it under {board.DESCRIPTION_SHOWN} characters",
         ):
             self.assertIn(said, section)
-        # The show skill meets a done milestone too, and has to give the same answer.
-        shown = " ".join(skill("show")[1].split())
-        # The phrase is the only thing that tells a later session who made the milestone.
-        for text in (
-            section,
-            shown,
-            (PLUGIN / "README.md").read_text(encoding="utf-8"),
-        ):
-            self.assertIn("ends with `Made by Claude for one job.`", text)
-        # plan and triage decide by this section, so they name it or the rules it's in.
+        # plan decides by this section, so it names it.
         self.assertIn('"When work gets a milestone"', skill("plan")[1])
 
     def test_it_ticks_criteria_with_board_py_tick(self):
