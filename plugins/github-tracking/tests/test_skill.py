@@ -529,6 +529,15 @@ class TrackTest(unittest.TestCase):
             "gh issue edit N --remove-milestone",
             "close a milestone you made for a big job with `board.py close-milestone`",
             "Ask before you close one for a release or an iteration",
+            # What making it without asking could have run over (review of #401): a request to only
+            # plan, another account's text, an issue in another milestone and a board with no
+            # priorities.
+            "load the plan skill (`github-tracking:plan`), which shows a draft first",
+            "[Text another account wrote](#text-another-account-wrote)",
+            "ask the user before you move it out of another",
+            "`--priority` when `show` lists the board's `Priorities:`",
+            # board.py milestones cuts a description there, and a later session checks the job by it.
+            f"Keep it under {board.DESCRIPTION_SHOWN} characters",
         ):
             self.assertIn(said, section)
         # The show skill meets a done milestone too, and has to give the same answer.
