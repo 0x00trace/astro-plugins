@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Use in a repo with a GitHub remote when the user asks to plan work, break a goal or epic into issues, or review the roadmap or its milestones. With a goal, drafts a parent issue and its sub-issues by the track skill's rules, each with acceptance criteria, a priority and a milestone, shows the draft and files nothing until the user says yes. With no goal, reviews the roadmap - the open milestones, what's in each and what's left, milestones that break the track skill's rules, and open issues in no milestone - suggests changes and makes none until the user says yes.
+description: Use in a repo with a GitHub remote when the user asks to plan work, break a goal or epic into issues, or review the roadmap or its milestones. With a goal, drafts its issues by the track skill's rules, each with acceptance criteria and a priority, grouped by a milestone for a big job or a parent issue for a smaller one, shows the draft and files nothing until the user says yes. With no goal, reviews the roadmap - the open milestones, what's in each and what's left, milestones that break the track skill's rules, and open issues in no milestone - suggests changes and makes none until the user says yes.
 argument-hint: "[GOAL]"
 allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *), Skill(github-tracking:track)
 ---
@@ -28,22 +28,24 @@ Read what the goal touches first, the code and the open issues, so each issue is
 
 Draft:
 
-- A parent issue for the goal, written by the track skill's rules: a scoped title, a type label, and Problem, Goal and Acceptance criteria. Its criteria say what's true once the whole goal is done, such as each sub-issue closed and the check that shows the goal works.
-- Its sub-issues, each one change that a single PR can finish, written by the same rules. Give each its type label and one of the board's priorities, when `show` lists them.
+- What groups the issues, by the track skill's section "When work gets a milestone": a milestone for a big job, a parent issue for a smaller one, or both only where that section says so. Decide which yourself and say why in a line of the draft.
+- The milestone, when there is one: the open milestone the work fits, or a new one named the way `milestones` shows the repo's others are named, with a description that says the finish line. Don't propose one for a category.
+- The parent issue, when there is one, written by the track skill's rules: a scoped title, a type label, and Problem, Goal and Acceptance criteria. Its criteria say what's true once the whole goal is done, such as each sub-issue closed and the check that shows the goal works.
+- The issues, each one change that a single PR can finish, written by the same rules. Give each its type label and one of the board's priorities, when `show` lists them.
 - The order: an issue that can't start until another is done gets a blocked-by link to it.
-- The milestone: the open milestone the work fits, or none. When it fits none and the goal is a release or another target that ends, propose a new one by the track skill's rules for milestones, named the way `milestones` shows the repo's others are named. Don't propose one for a category.
 
-Show the draft as a short list: each issue's title, labels, priority and one line of what it changes, with the parent first, which issues block which, and the milestone. Then ask the user whether to file it.
+Show the draft as a short list: each issue's title, labels, priority and one line of what it changes, with the milestone and its description or the parent first, and which issues block which. Then ask the user whether to file it.
 
-Once they say yes, file the parent with `board.py file`, then each sub-issue, with `--priority` and `--milestone`, and pass each body as the track skill says. `file` prints `Filed #N` for each. Then link them with `sub` and `block`:
+Once they say yes, make the new milestone, if the plan has one, then file the parent, if it has one, and each issue with `board.py file`, with `--priority` and, when the plan has a milestone, `--milestone`. Pass each body as the track skill says. `file` prints `Filed #N` for each. Then link sub-issues to their parent with `sub`, and record the order with `block`:
 
 ```
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py new-milestone 'v1.2.0' --description 'TEXT'
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py file 'TITLE' --body 'BODY' --label feat --priority P2 --milestone 'v1.2.0'
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py block 12 --by 11
 ```
 
-When the plan has a milestone, put each open issue it reuses that's in no milestone, or that the user agreed to move, in it with `board.py milestone`, as only the issues you file get `--milestone`. Make a new milestone with `board.py new-milestone` before you file into it, only when the user said yes to it. Give the user the parent's number, title and URL, and the sub-issues by number and title.
+When the plan has a milestone, put each open issue it reuses that's in no milestone, or that the user agreed to move, in it with `board.py milestone`, as only the issues you file get `--milestone`. Make a new milestone only when the user said yes to it. Give the user the milestone's title and URL or the parent's number, title and URL, and the issues by number and title.
 
 ## Review the roadmap
 
@@ -54,7 +56,7 @@ From `show`, `milestones` and the `gh issue list` read, say for each open milest
 - A milestone `show` marks `done`, its issues and PRs all closed: close it with `board.py close-milestone`, unless the user plans more work in it.
 - Open issues in no milestone, by the `gh issue list` read, that fit an open one: put them in it with `board.py milestone`. An issue that fits none stays in none.
 - Work left that fits no open milestone, such as several open issues that make a release: propose a next milestone, named the way the repo's others are, with the issues it would hold.
-- Open issues with no parent, by the `gh issue list` read, that belong under one, such as several that finish an existing issue, or a group with one goal: propose the sub-issue links, with `board.py sub`, or a parent issue for them.
+- Open issues with no parent, by the `gh issue list` read, that belong under one, such as several that finish an existing issue, or a small group with one goal: propose the sub-issue links, with `board.py sub`, or a parent issue for them. A group big enough for a milestone gets that instead, by the track skill's rules.
 
 Say plainly when there's nothing to change. Ask the user which changes to make, then make them:
 

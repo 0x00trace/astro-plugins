@@ -8,7 +8,7 @@ allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(pyth
 
 The track skill says how a repo's issues, milestones and Projects board work. This skill gives the repo the board that needs: linked to the repo, with a Status of Waiting on you, Todo, In Progress, In Review or Done, a Priority field, its views, and the repo's open issues on it. Each step checks what's there and adds only what's missing or out of date, so a second run changes nothing.
 
-It gives the repo the type labels the track skill files issues with, each with its color and description, and offers to fold GitHub's stock labels that mean the same into them. It makes no milestones: the repo's own rules say which milestones the work needs.
+It gives the repo the type labels the track skill files issues with, each with its color and description, and offers to fold GitHub's stock labels that mean the same into them. It makes no milestones: the track skill says when work gets one.
 
 `board.py` makes the board's API calls. It finds the board linked to the repo you're in. Pass `--project NUMBER` when a repo has more than one.
 

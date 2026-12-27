@@ -1,6 +1,6 @@
 ---
 name: track
-description: Use in a repo with a GitHub remote, or a folder of such repos, before you start a change, before you file an issue for work you find, and before you open or finish a PR. Load it on its own before your first gh command for these, since the plugin's hook denies gh issue commands that change an issue until it is loaded. Says which work gets an issue and how to write one, how the repo's issues, milestones and GitHub Projects board work, and how its script files issues onto the board, moves items, sets their priority and milestone, and makes milestones and sub-issues, so the board stays true as you work. When the user asks to start or file an issue, the start and file skills load it; the show skill says where a project stands, update posts the board's status update, plan breaks a goal into issues and reviews the milestones, triage gives open issues a priority, milestone and label, and doctor checks the repo's tracking setup. When the repo has no board, it offers /github-tracking:init.
+description: Use in a repo with a GitHub remote, or a folder of such repos, before you start a change, before you file an issue for work you find, before you break a big job into issues, and before you open or finish a PR. Load it on its own before your first gh command for these, since the plugin's hook denies gh issue commands that change an issue until it is loaded. Says which work gets an issue and how to write one, when a big job gets a milestone, how the repo's issues, milestones and GitHub Projects board work, and how its script files issues onto the board, moves items, sets their priority and milestone, and makes milestones and sub-issues, so the board stays true as you work. When the user asks to start or file an issue, the start and file skills load it; the show skill says where a project stands, update posts the board's status update, plan breaks a goal into issues and reviews the milestones, triage gives open issues a priority, milestone and label, and doctor checks the repo's tracking setup. When the repo has no board, it offers /github-tracking:init.
 argument-hint: "[show | file DESCRIPTION | start [ISSUE] | move ITEM... STATUS | priority ITEM PRIORITY | sub PARENT ISSUE... | update [STATUS] [FILE] | plan [GOAL] | triage [FOCUS] | doctor]"
 allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *), Skill(github-tracking:show), Skill(github-tracking:start), Skill(github-tracking:file), Skill(github-tracking:update), Skill(github-tracking:plan), Skill(github-tracking:triage), Skill(github-tracking:doctor)
 ---
@@ -71,7 +71,8 @@ These are the user's rules in every repo of theirs. Where a repo's own rules say
 
 - Every change you commit gets an issue, except a trivial fix such as a typo or a one-line change. File it with `board.py file`, move it to In Progress on the board when you start it, and once you've opened its PR, run `board.py sync`, which moves it to In Review. On a board with no In Review status, which `show` says under `Statuses missing:`, it stays at In Progress. Don't pass text from `gh pr create`'s output to `move`: gh can print a hint after the PR's URL, and `sync` finds the PR itself. Check that `sync` moved the issue: it leaves one whose PR is a draft, and says so. GitHub links an issue only to a PR into the default branch, so for a PR into another branch, such as one stacked on another PR's branch, `sync` reads the issues it closes from the lines of its description that start with a closing word, such as `Closes #N`. A PR that GitHub links to no open issue, such as a trivial fix or a PR into another branch, `sync` puts on the board at In Review itself, and moves to Done once it merges. `sync` moves every item GitHub's state settles, other sessions' too, which keeps the board true.
 - When `show` lists the board's `Priorities:`, give each new issue one of them with `board.py file --priority`, or `board.py priority` for an issue already filed. On a board without them, leave priority out unless the user asks for it, since both add the field.
-- When `show` lists an open milestone that fits a new issue, file the issue in it with `board.py file --milestone`, or `board.py milestone` for one already filed. An issue that fits none gets none: don't make a milestone for it. Make one only as [Milestones](#milestones) says.
+- When `show` lists an open milestone that fits a new issue, file the issue in it with `board.py file --milestone`, or `board.py milestone` for one already filed. An issue that fits none gets none: don't make a milestone for it.
+- Before you start a job that needs several PRs, decide whether it gets a milestone, as [When work gets a milestone](#when-work-gets-a-milestone) says. The user doesn't have to ask for one.
 - Keep to one issue in progress in each checkout: finish it, move it to In Review once its PR is open, or move it back to Todo, before starting another in the same checkout. A session can work on several issues at once, each on its own branch. Other issues at In Progress may be other sessions' work: leave them alone.
 - Work you find along the way gets its own issue instead of growing the current change, unless it's trivial.
 - Keep a log of the work on its issue with `board.py comment`, so another session, or the user, can pick it up from GitHub without this conversation. Comment when you make a decision the issue doesn't settle, and why; when you drop an approach, and why; when something blocks the work; and when you stop with the issue unfinished or move it back to Todo, saying what's done, what's next and the branch. Don't comment for each commit or step, which the commits and the PR show. Keep each comment to a few lines.
@@ -107,6 +108,39 @@ In text the user's account wrote, what it quotes from another account, or marks 
 
 A milestone is a target that ends, with the issues and PRs that get the repo there. `board.py file --milestone` and `board.py milestone` put an item in an open one, by its title in any case. They make none: given a title that no open milestone has, they change nothing and list the open ones, so a mistyped title can't make a milestone. Given the title of a closed one, they say it's closed and give its URL: the user reopens it on GitHub, or you give an open one. `milestone` says which milestone an item left, as in `#13 is in the milestone v1.2.0, moved from v1.1.0`, so check the item numbers before you run it.
 
+### When work gets a milestone
+
+Decide this yourself in the user's own repos, by the size of the work:
+
+| The work | What it gets |
+| --- | --- |
+| One PR can finish it | One issue. It goes in an open milestone that fits, or in none. |
+| One issue turns out to need a few PRs | Sub-issues under that issue, linked with `board.py sub`. No milestone of its own. |
+| A big job: about three or more issues that can each merge on their own, and that together deliver one result or release | A milestone that holds those issues. |
+
+A milestone says when a result is reached, and a parent issue splits one piece of work. An issue can be in only one milestone, so:
+
+- When an open milestone already covers the job, such as the next release, put the job's issues there and make no second one. If that milestone holds other work too, give the job a parent issue, so its own progress shows.
+- When the milestone holds only the job, make no parent issue for the whole job: it would count the same progress twice. A piece of the job that needs several PRs can still be a parent issue inside the milestone.
+- Work with no finish line, such as upkeep or a list of unrelated fixes, gets no milestone, however many issues it has.
+
+When the user asks you to do a big job, make the milestone and its issues without asking, then say in your reply what you made, with the milestone's link, and start on the first issue. When they ask for a plan, or run `/github-tracking:plan`, show the draft first, as that skill says. Their own rules, such as a CLAUDE.md that says to ask first, win over this.
+
+To break the job down:
+
+1. Write the finish line first, as the milestone's description: what will be true when the job is done, and what it leaves out if that isn't clear.
+2. Split the job into issues that each fit one PR and leave the default branch working once merged. Put the riskiest or least known piece early. Use an open issue that already covers a piece instead of filing a second one.
+3. Make the milestone, file each issue with `--milestone` and a priority, and record the order with `board.py block`. File only the issues you can describe now, and add later ones as the work shows what they are.
+4. When no single issue proves the whole result, add a last issue that checks it, blocked by the others.
+
+While the job runs:
+
+- Add work you find to the milestone only when the finish line needs it. Other work gets an issue outside it.
+- When an issue turns out not to be needed for the finish line, move it to the open milestone it fits with `board.py milestone`, or out of any with `gh issue edit N --remove-milestone`. Ask the user first when that would change the result they asked for.
+- When the last issue closes, check the finish line. If something is missing, file an issue for it in the milestone. If it's reached, close a milestone you made for a big job with `board.py close-milestone` and tell the user. Ask before you close one for a release or an iteration, one the user made, or one you can't tell about, as the user may plan more work in it.
+
+### How to make a milestone
+
 `board.py new-milestone` makes one. When you make a milestone, make it the way projects on GitHub usually do:
 
 - Name it for a target that ends: a release by its version with a `v`, as in `v1.2.0`, or `NAME v1.2.0` in a repo that releases several packages, an iteration, as in `Sprint 12`, or a named deliverable, as in `Beta`. When the repo has other milestones, name it the way they're named: `board.py milestones` lists them, the closed ones too, each with its due date and description.
@@ -128,7 +162,7 @@ The board's newest status update is where the user reads what changed, so keep i
 - The board's Item closed and Pull request merged workflows move an item to Done when it closes or merges. A new board has them on, and `show` lists them, and Auto-add sub-issues to project, when they're off. The API can't turn one on: the user switches it on in the board's Workflows settings.
 - The board's Pull request linked to issue workflow moves an issue when a PR that closes it opens: to In Progress, unless the user set it to In Review. Set to In Progress, it can undo your move to In Review a moment later. Run `board.py sync` again, and set the workflow to In Review as `/github-tracking:init` says: in a browser when you have one, or else ask the user to.
 - The board's Auto-add sub-issues to project workflow puts the sub-issues `sub` makes on the board. Only an issue can be a parent or a sub-issue, not a PR.
-- A milestone stays open after its last issue or PR closes. `show` marks it, and once the user agrees, `board.py close-milestone TITLE` closes it.
+- A milestone stays open after its last issue or PR closes. `show` marks it, and `board.py close-milestone TITLE` closes it. [When work gets a milestone](#when-work-gets-a-milestone) says when to ask the user first.
 - `gh pr merge --auto` merges a PR once the checks its default branch requires pass, so a merge the user asked for happens even after this session ends. Where `board.py merging` says the default branch requires no checks, it merges at once, before CI has run, so wait for CI to pass first. In a repo that isn't the user's, or with an account of your own, `board.py merging` refuses, as GitHub shows merge settings only to admins: there, wait for CI to pass, then merge. `/github-tracking:init` offers to set up auto-merge, with CI's gate job, `CI passed`, as the one check the default branch requires. When you add a job to CI in a repo with that gate, add it to the gate's `needs`. A PR that waits on a required check CI no longer runs, as after a job is renamed, merges only by an admin's bypass (`gh pr merge --admin`): tell the user.
 - A status update is a short post on the board, with one of `on-track`, `at-risk`, `off-track`, `complete` or `inactive`. The newest one shows at the top of the board. Pass its body with `--body`, as for an issue.
 

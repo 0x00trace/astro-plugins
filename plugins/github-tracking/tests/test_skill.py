@@ -516,6 +516,27 @@ class TrackTest(unittest.TestCase):
             rules,
         )
 
+    def test_it_says_when_work_gets_a_milestone_and_who_closes_it(self):
+        # It said how to make a milestone but not when, so Claude made one only when asked (#401).
+        body = " ".join(self.body.split())
+        at = body.index("### When work gets a milestone")
+        section = body[at : body.index("### How to make a milestone")]
+        for said in (
+            "Decide this yourself in the user's own repos",
+            "make the milestone and its issues without asking",
+            # A parent issue over the same issues would count the same progress twice.
+            "When the milestone holds only the job, make no parent issue for the whole job",
+            "gh issue edit N --remove-milestone",
+            "close a milestone you made for a big job with `board.py close-milestone`",
+            "Ask before you close one for a release or an iteration",
+        ):
+            self.assertIn(said, section)
+        # The show skill meets a done milestone too, and has to give the same answer.
+        shown = " ".join(skill("show")[1].split())
+        self.assertIn("Close one you made for a big job", shown)
+        # plan and triage decide by this section, so they name it or the rules it's in.
+        self.assertIn('"When work gets a milestone"', skill("plan")[1])
+
     def test_it_ticks_criteria_with_board_py_tick(self):
         # Claude wrote the whole body back with gh issue edit to tick a box, which loses an edit
         # made on GitHub since it read the issue, and asks first outside bypass mode (#269).

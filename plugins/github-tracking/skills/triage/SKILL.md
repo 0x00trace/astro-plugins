@@ -32,7 +32,7 @@ For each open issue on the board that lacks one of these, suggest what to give i
 
 Also look for:
 
-- Sub-issue links: open issues with no parent that belong under one, such as an existing issue that several others finish, or a group with one goal that no issue covers, for which suggest a new parent issue, written by the track skill's rules. Leave an issue that already has a parent under it.
+- Sub-issue links: open issues with no parent that belong under one, such as an existing issue that several others finish, or a group with one goal that no issue covers, for which suggest a new parent issue, written by the track skill's rules. When the group is big enough for a milestone by those rules, name it below the table and point to `/github-tracking:plan` instead. Leave an issue that already has a parent under it.
 - Likely duplicates: open issues that ask for the same change, by their titles and bodies. Suggest which to keep, usually the older one or the one with more detail, and closing the other as a duplicate of it.
 - Stale issues: open issues whose `updatedAt` is more than 90 days ago. Suggest closing each as not planned, or keeping it with a priority when it still matters. Leave one that's at In Progress or In Review, or that an open PR closes: that work is still going.
 
