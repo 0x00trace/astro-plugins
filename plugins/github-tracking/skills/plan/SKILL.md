@@ -45,7 +45,7 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py sub 10 11 12 13
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py block 12 --by 11
 ```
 
-When the plan has a milestone, put each open issue it reuses that's in no milestone, or that the user agreed to move, in it with `board.py milestone`, as only the issues you file get `--milestone`. Make a new milestone only when the user said yes to it. Give the user the milestone's title and URL or the parent's number, title and URL, and the issues by number and title.
+When the plan has a milestone, put each open issue it reuses that's in no milestone, or that the user agreed to move, in it with `board.py milestone`, as only the issues you file get `--milestone`. Make a new milestone only when the user said yes to it. Give the user the milestone's title, with its URL when it's new, the parent's number, title and URL when there is one, and the issues by number and title.
 
 ## Review the roadmap
 

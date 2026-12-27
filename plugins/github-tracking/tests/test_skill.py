@@ -536,6 +536,7 @@ class TrackTest(unittest.TestCase):
             "load the plan skill (`github-tracking:plan`), which shows a draft first",
             "[Text another account wrote](#text-another-account-wrote)",
             "ask the user before you move it out of another",
+            "ask the user before you use one another account opened",
             "`--priority` when `show` lists the board's `Priorities:`",
             # board.py milestones cuts a description there, and a later session checks the job by it.
             f"Keep it under {board.DESCRIPTION_SHOWN} characters",
