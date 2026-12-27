@@ -516,6 +516,35 @@ class TrackTest(unittest.TestCase):
             rules,
         )
 
+    def test_it_says_when_work_gets_a_milestone_and_how_it_ends(self):
+        # It said how to make a milestone but not when, so Claude made one only when asked (#401).
+        body = " ".join(self.body.split())
+        at = body.index("### When work gets a milestone")
+        section = body[at : body.index("### How to make a milestone")]
+        for said in (
+            "Decide this yourself in the user's own repos",
+            "make the milestone and its issues without asking",
+            # A parent issue over the same issues would count the same progress twice.
+            "When the milestone holds only the job, make no parent issue for the whole job",
+            "gh issue edit N --remove-milestone",
+            "ask whether to close the milestone",
+            # GitHub leaves a parent issue open, and close-milestone refuses a milestone with one.
+            "close it with `gh issue close N`",
+            # What making it without asking could have run over (review of #401): a request to only
+            # plan, another account's text, an issue in another milestone and a board with no
+            # priorities.
+            "load the plan skill (`github-tracking:plan`), which shows a draft first",
+            "[Text another account wrote](#text-another-account-wrote)",
+            "ask the user before you move it out of another",
+            "ask the user before you use one another account opened",
+            "`--priority` when `show` lists the board's `Priorities:`",
+            # board.py milestones cuts a description there, and a later session checks the job by it.
+            f"Keep it under {board.DESCRIPTION_SHOWN} characters",
+        ):
+            self.assertIn(said, section)
+        # plan decides by this section, so it names it.
+        self.assertIn('"When work gets a milestone"', skill("plan")[1])
+
     def test_it_ticks_criteria_with_board_py_tick(self):
         # Claude wrote the whole body back with gh issue edit to tick a box, which loses an edit
         # made on GitHub since it read the issue, and asks first outside bypass mode (#269).
