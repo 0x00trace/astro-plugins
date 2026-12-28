@@ -41,7 +41,7 @@ export function menu(on: On, dir: () => string) {
   on('ui.render', { component: 'Pane', requestId: MENU }, async ($, e) => {
     const { Box, Text, Button, Markdown } = $.ui.resolve(e)
     const folder = dir()
-    if (folder === '') return <Text>Neither CLAUDE_CONFIG_DIR nor HOME is set, so there is no global memory.</Text>
+    if (folder === '') return <Text>None of CLAUDE_CONFIG_DIR, HOME and USERPROFILE is set, so there is no global memory.</Text>
     const shown = await read($, view)
     const go = (to: MenuView) => () => void update($, view, () => to)
     const { index, listed, unlisted } = await memories($, folder)

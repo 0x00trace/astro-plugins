@@ -255,11 +255,40 @@ test('CLAUDE_CONFIG_DIR moves the global memory with the rest of the config', as
   expect(section.text).toContain('/cfg/memory')
 })
 
-test('with no CLAUDE_CONFIG_DIR and no HOME there is no global memory', async ($, on) => {
+// Windows sets USERPROFILE, and HOME only in some shells, so a session started from PowerShell had no
+// global memory, and nothing said so.
+test('with no HOME, as in PowerShell, USERPROFILE is the home folder', async ($, on) => {
+  const files = engine(on, { env: { USERPROFILE: 'C:\\Users\\u' } })
+  await start($)
+
+  expect((await write($, 'short-answers')).result).toBe('Saved global memory short-answers.')
+  expect(files.has('C:/Users/u/.claude/memory/short-answers.md')).toBe(true)
+  const section = await $.prompt.section({ name: 'memory', text: 'core memory' })
+  expect(section.text).toContain('C:/Users/u/.claude/memory')
+})
+
+test('HOME comes before USERPROFILE', async ($, on) => {
+  const files = engine(on, { env: { HOME: '/home/u', USERPROFILE: 'C:\\Users\\u' } })
+  await start($)
+
+  expect((await write($, 'short-answers')).result).toBe('Saved global memory short-answers.')
+  expect(files.has(`${DIR}/short-answers.md`)).toBe(true)
+})
+
+test('the guide asks for one topic per file', async ($, on) => {
+  engine(on)
+  await start($)
+
+  const section = await $.prompt.section({ name: 'memory', text: 'core memory' })
+  expect(section.text).toContain('Keep one topic per file, not one fact.')
+  expect(section.text).not.toContain('one fact per file')
+})
+
+test('with none of CLAUDE_CONFIG_DIR, HOME and USERPROFILE there is no global memory', async ($, on) => {
   const files = engine(on, { env: {} })
   await start($)
 
-  expect((await write($, 'short-answers')).deny).toContain('nor HOME is set')
+  expect((await write($, 'short-answers')).deny).toContain('HOME and USERPROFILE is set')
   expect(files.size).toBe(0)
 })
 
@@ -655,7 +684,7 @@ test('a memory file is at most 4,096 bytes, front matter included', async ($, on
   const over = await write($, 'a', { body: 'x'.repeat(room + 1) })
   expect(over.deny).toBe(
     'The memory file would be 4,097 bytes, over the 4,096-byte limit recall shows of a memory, so nothing was saved. ' +
-      'Keep it to one fact under 2,867 bytes: split distinct facts into their own memories, and summarize rather than append.',
+      'Keep it to one topic under 2,867 bytes: split distinct topics into their own memories, and summarize rather than append.',
   )
   expect(files.size).toBe(0)
   const atLimit = await write($, 'a', { body: 'x'.repeat(room) })
@@ -670,13 +699,13 @@ test('a memory file is at most 200 lines', async ($, on) => {
   expect(files.size).toBe(0)
 })
 
-test('a save that leaves its file near the limit says to keep it to one fact', async ($, on) => {
+test('a save that leaves its file near the limit says to keep it to one topic', async ($, on) => {
   engine(on)
   await start($)
   const saved = await write($, 'a', { body: 'x'.repeat(3400 - fileBytes('')) })
   expect(saved.result).toBe(
     'Saved global memory a. The memory file is 3,400 bytes, approaching the 4,096-byte limit recall shows of a memory. ' +
-      'Keep it under 2,867 bytes: one fact per file, split distinct facts into their own memories, and summarize rather than append.',
+      'Keep it under 2,867 bytes: one topic per file, split distinct topics into their own memories, and summarize rather than append.',
   )
 })
 

@@ -112,7 +112,7 @@ async function save($: EngineInterface, dir: string, e: Args): Promise<Answer> {
   const description = asText(e.description)
   const body = asText(e.body)
   const title = asText(e.title)
-  if (dir === '') return { deny: 'Neither CLAUDE_CONFIG_DIR nor HOME is set, so there is no place for a global memory.' }
+  if (dir === '') return { deny: 'None of CLAUDE_CONFIG_DIR, HOME and USERPROFILE is set, so there is no place for a global memory.' }
   if (!isName(name))
     return { deny: `"${name}" is not a name: use lowercase letters, digits and hyphens, such as "no-gui-tools" ("memory" is reserved).` }
   if (!TYPES.includes(type as MemoryType)) return { deny: `type must be one of ${TYPES.join(', ')}.` }
@@ -172,6 +172,10 @@ async function remove($: EngineInterface, dir: string, e: Args): Promise<Answer>
 }
 
 
+// A Windows path, such as C:\Users\u, with the slashes the plugin joins paths with, and none at its
+// end. A path on another system keeps its backslashes, as a folder's name may hold one.
+const slashes = (path: string) => (/^([A-Za-z]:|\\\\)/.test(path) ? path.replace(/\\/g, '/') : path).replace(/\/+$/, '')
+
 export const register: Register = on => {
   let dir = ''
 
@@ -179,8 +183,10 @@ export const register: Register = on => {
   // CLAUDE_CONFIG_DIR moves away from ~/.claude.
   on('session.start', async ($, e, next) => {
     const config = (await $.env.get('CLAUDE_CONFIG_DIR')) || ''
-    const home = (await $.env.get('HOME')) || ''
-    dir = config !== '' ? `${config.replace(/\/+$/, '')}/memory` : home !== '' ? `${home}/.claude/memory` : ''
+    // Windows sets USERPROFILE, and HOME only in some shells, such as Git Bash.
+    const home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) || ''
+    const root = config !== '' ? config : home !== '' ? `${slashes(home)}/.claude` : ''
+    dir = root !== '' ? `${slashes(root)}/memory` : ''
     await $.tool.register(WRITE_TOOL)
     await $.tool.register(READ_TOOL)
     await $.tool.register(DELETE_TOOL)
