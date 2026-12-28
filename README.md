@@ -109,7 +109,7 @@ CI runs on every pull request and every push to `main`. It runs the Python tests
 
 1. Start from a GitHub issue, on a branch named `<type>/<issue>-<topic>`, such as `fix/48-editor-integers`.
 2. Check the change with the commands above. [`AGENTS.md`](AGENTS.md) has the full rules, and [`REVIEW.md`](REVIEW.md) says what a review looks for.
-3. Keep existing versions unchanged in the feature PR. For a requested release, follow the [release PR instructions](AGENTS.md#releasing) and match the version in the Antigravity manifest when there is one. The marketplace catalog contains no versions.
+3. Keep existing versions unchanged in the feature PR. For a requested release, follow the [release PR instructions](AGENTS.md#releasing). The marketplace catalog contains no versions.
 
 ## License
 

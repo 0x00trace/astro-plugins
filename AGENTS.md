@@ -7,8 +7,8 @@
 ## Checking a change
 
 - Run Python tests per plugin with `python3 -m unittest discover -s plugins/<name>/tests`. Discovery across all plugins picks up intentionally failing fixtures. For one file use `python3 plugins/<name>/tests/<file>.py` because test directories aren't packages.
-- Run `claude plugin test plugins/<name>` for TypeScript tests in global-memory, plain-english and project-md.
-- Validate the marketplace with `claude plugin validate --strict .` and each plugin with `claude plugin validate --strict plugins/<name>`. For plugins with `.antigravity-plugin/plugin.json`, also run `agy plugin validate --strict plugins/<name>` locally. CI lacks Antigravity.
+- Run `claude plugin test plugins/<name>` for TypeScript tests in global-memory, plain-english, project-md and sent-files.
+- Validate the marketplace with `claude plugin validate --strict .` and each plugin with `claude plugin validate --strict plugins/<name>`.
 - Run `python3 .github/scripts/check_manifests.py`. Set `RUFF_VERSION` to the pin in `.github/workflows/ci.yml` and run `uvx "ruff@$RUFF_VERSION" format --check .` and `uvx "ruff@$RUFF_VERSION" check .`. Keep the fixture exclusions in `ruff.toml`.
 - Unit tests cover scripts and documented commands. For optional live checks, load the local plugin in a separate test session with a scratch directory and permission prompts enabled. Verify the result and check for unintended file changes before closing the test session. Run `claude plugin eval` only on explicit request. The plain-english suite costs about $10–20 per run. See each plugin's README for commands.
 
@@ -18,6 +18,6 @@ Update Claude Code and ruff pins in dedicated PRs. Add every new workflow job to
 
 ## Releasing
 
-GitHub installs pick up changes when the plugin version increases. In a requested version-only release PR, update `plugins/<name>/.claude-plugin/plugin.json` and match the version in `.antigravity-plugin/plugin.json` when present. Use `claude plugin tag` for the `<name>--v<version>` tag.
+GitHub installs pick up changes when the plugin version increases. In a requested version-only release PR, update `plugins/<name>/.claude-plugin/plugin.json`. Use `claude plugin tag` for the `<name>--v<version>` tag.
 
 Keep versions out of the marketplace catalog. Edit `.claude-plugin/marketplace.json` only for plugin additions, removals or ownership changes.
