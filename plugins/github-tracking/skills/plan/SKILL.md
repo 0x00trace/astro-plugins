@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Use in a repo with a GitHub remote when the user asks to plan work, break a goal or epic into issues, or review the roadmap or its milestones. With a goal, drafts its issues by the track skill's rules, each with acceptance criteria and a priority, grouped by a milestone for a big job or a parent issue for a smaller one, shows the draft and files nothing until the user says yes. With no goal, reviews the roadmap - the open milestones, what's in each and what's left, milestones that break the track skill's rules, and open issues in no milestone - suggests changes and makes none until the user says yes.
+description: Use in a repo with a GitHub remote when the user asks to plan work, break a goal or epic into issues, or review the roadmap or its milestones. Shows a draft and changes nothing until the user says yes.
 argument-hint: "[GOAL]"
 allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *), Skill(github-tracking:track)
 ---
@@ -9,7 +9,7 @@ allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(pyth
 
 This skill was invoked with: `$ARGUMENTS`
 
-1. Unless this session has loaded the track skill (`github-tracking:track`), load it first, on its own: its sections on writing issues and on milestones are the rules this plan follows, and the plugin's hook holds back `gh issue` commands that change an issue until it's loaded.
+1. Unless this session has loaded the track skill (`github-tracking:track`), load it first, on its own: its section on writing issues and its file `${CLAUDE_PLUGIN_ROOT}/skills/track/milestones.md` are the rules this plan follows, so read that file too, and the plugin's hook holds back `gh issue` commands that change an issue until it's loaded.
 2. Run `board.py show` and `board.py milestones`, and list the open issues with their milestones and parents. The first line of `show` says whether the repo is the user's. `show` lists the board's priorities and its open items, and `milestones` lists the repo's milestones, open and closed, with their descriptions in the user's own repos. Neither says which milestone or parent an issue has, so the `gh issue list` read does. If gh stops with `Unknown JSON field: "parent"`, it's too old to say an issue's parent: stop, and ask the user to update gh, as a plan made without parents could link an issue that already has one.
 
 ```
@@ -28,7 +28,7 @@ Read what the goal touches first, the code and the open issues, so each issue is
 
 Draft:
 
-- What groups the issues, by the track skill's section "When work gets a milestone": a milestone for a big job, a parent issue for a smaller one, or both only where that section says so. Decide which yourself and say why in a line of the draft.
+- What groups the issues, by "When work gets a milestone" in the track skill's `milestones.md`: a milestone for a big job, a parent issue for a smaller one, or both only where that section says so. Decide which yourself and say why in a line of the draft.
 - The milestone, when there is one: the open milestone the work fits, or a new one named the way `milestones` shows the repo's others are named, with a description that says the finish line, written as that section says. Don't propose one for a category.
 - The parent issue, when there is one, written by the track skill's rules: a scoped title, a type label, and Problem, Goal and Acceptance criteria. Its criteria say what's true once the whole goal is done, such as each sub-issue closed and the check that shows the goal works.
 - The issues, each one change that a single PR can finish, written by the same rules. Give each its type label and one of the board's priorities, when `show` lists them.
