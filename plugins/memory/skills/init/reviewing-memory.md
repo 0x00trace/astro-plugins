@@ -31,7 +31,7 @@ Give each memory one verdict, with its evidence.
 
 - **Index**: every line links to a file that exists, every file has a line, and the index fits in 200 lines and 25 KB. The check script reports these.
 - **Frontmatter**: the fields and types in the system prompt's format. The check script reports a missing field or an unknown type.
-- **Body**: one fact per file. A feedback or project memory gives its reason and how to apply it. Dates are absolute, such as 2026-03-05, not "last week".
+- **Body**: one fact per file in the auto memory, one topic per file in the global memory. A feedback or project memory gives its reason and how to apply it. Dates are absolute, such as 2026-03-05, not "last week".
 - **Privacy**: a memory may hold the user's name or other details. Don't carry them into a shared file.
 
 ## Don't

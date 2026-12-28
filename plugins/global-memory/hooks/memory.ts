@@ -1,4 +1,4 @@
-// The files of the global memory: one fact per file, and MEMORY.md, the index of them all.
+// The files of the global memory: one topic per file, and MEMORY.md, the index of them all.
 
 export const TYPES = ['user', 'feedback', 'reference'] as const
 export type MemoryType = (typeof TYPES)[number]
@@ -166,7 +166,7 @@ const fileFullness = (file: string) =>
 export function overLimit(file: string) {
   const now = fileFullness(file)
   return now.over
-    ? `The memory file would be ${now.size}, over the ${now.cap} limit recall shows of a memory, so nothing was saved. Keep it to one fact under ${now.target}: split distinct facts into their own memories, and summarize rather than append.`
+    ? `The memory file would be ${now.size}, over the ${now.cap} limit recall shows of a memory, so nothing was saved. Keep it to one topic under ${now.target}: split distinct topics into their own memories, and summarize rather than append.`
     : undefined
 }
 
@@ -175,7 +175,7 @@ export function fileNote(file: string) {
   const now = fileFullness(file)
   return now.frac < NEAR
     ? ''
-    : ` The memory file is ${now.size}, approaching the ${now.cap} limit recall shows of a memory. Keep it under ${now.target}: one fact per file, split distinct facts into their own memories, and summarize rather than append.`
+    : ` The memory file is ${now.size}, approaching the ${now.cap} limit recall shows of a memory. Keep it under ${now.target}: one topic per file, split distinct topics into their own memories, and summarize rather than append.`
 }
 
 // How much of its read limits the index takes, in words for the person.
@@ -261,7 +261,8 @@ Besides the project's memory, you keep a global memory: facts that hold in every
 
 When you would save a memory, ask of the fact: would it still be true in a different repo? Who the user is, how they like to work, their tools, how they want answers and what they want done without asking usually would: save those globally. If it names this project's code, layout or decisions, it belongs in the project's memory. When unsure, save it to the project.
 
-Write a global memory as the memory section above says to write a memory: what to save and what not to, one fact per file, its name and description, its type and body, and its \`[[name]]\` links. Only these differ:
+Write a global memory as the memory section above says to write a memory: what to save and what not to, its name and description, its type and body, and its \`[[name]]\` links. Only these differ:
+- Keep one topic per file, not one fact. Add a new fact to the memory that covers its topic, replace what it makes untrue, and split a memory that passes about 3,000 bytes.
 - Save and replace one with mcp__global-memory__global_memory_write, and delete one with mcp__global-memory__global_memory_delete, never with file tools: they also write its index line. Writing a name that exists replaces that memory, so read it first and fold the new point in.
 - There is no \`project\` type: a project's ongoing work belongs in that project's memory.
 - A \`[[name]]\` link names another global memory.
