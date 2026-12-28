@@ -1,6 +1,6 @@
 ---
 name: show
-description: Use in a repo with a GitHub remote, or a folder of such repos, before you say where a project stands, such as when the user asks what's in progress or what's on the board. When they ask what to work on next, load the next skill instead. Runs github-tracking's board.py show and says where the project stands - what's in progress, what's next, and what's out of step on the repo's GitHub Projects board, with the command that fixes each. When the repo has no board, it offers /github-tracking:init.
+description: Use in a repo with a GitHub remote, or a folder of such repos, before you say where a project stands, such as when the user asks what's in progress or on the board. For what to work on next, load the next skill instead. Runs board.py show and says how to fix what's out of step.
 argument-hint: "[what to report on]"
 allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *), Skill(github-tracking:track)
 ---

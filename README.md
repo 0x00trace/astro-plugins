@@ -13,7 +13,7 @@ My plugins for Claude Code. Install the ones you want, then type the example in 
 | [bug-hunt](plugins/bug-hunt/README.md) | Finds bugs and reproduces each one. Omit `diff` to hunt the whole project | `/bug-hunt:hunt diff` |
 | [drive-terminal](plugins/drive-terminal/README.md) | Runs a program in its own kitty window while you watch it type, read output and test interactive programs | `/drive-terminal:drive Show me a Python REPL in kitty.` |
 | [gamecraft](plugins/gamecraft/README.md) | Helps build, polish and test Godot, Unity, Unreal Engine and web games | `/gamecraft:gamecraft Check the first minute of our Unity game.` |
-| [github-tracking](plugins/github-tracking/README.md) | Keeps GitHub issues, PRs, milestones and a Projects board up to date. See its [permissions and hooks](plugins/github-tracking/README.md#permissions-and-hooks) before enabling it | `/github-tracking:doctor` |
+| [github-tracking](plugins/github-tracking/README.md) | Keeps GitHub issues, PRs, milestones and a Projects board up to date. See its [permissions and hooks](plugins/github-tracking/README.md#permissions-and-hooks) before enabling it | `/github-tracking:check-setup` |
 | [global-memory](plugins/global-memory/README.md) | Saves memories for every project under `~/.claude/memory` | `/global-memory` |
 | [memory](plugins/memory/README.md) | Reviews Claude Code instructions, rules and saved memories and writes approved changes | `/memory:init` |
 | [plain-english](plugins/plain-english/README.md) | Guides Claude and its subagents to use clear, professional language | Works on its own |

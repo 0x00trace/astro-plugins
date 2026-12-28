@@ -1,6 +1,6 @@
 ---
 name: migrate
-description: Find a repo's corkboard setup (a .project/ folder) and what older github-tracking boards left behind, show what migrating would change, and migrate once the user approves - corkboard's open items become issues on the repo's board, its releases milestones and its epics parent issues with sub-issues, item IDs in the repo's Markdown become links, .project/docs/ moves to docs/, and the board gets linked, its views, and closed items at Done. Use when the user asks to migrate a repo from corkboard, move .project/ items to GitHub, or clean up an old board setup, or a repo with a GitHub remote still has a .project/ folder.
+description: Use when the user asks to migrate a repo from corkboard, move .project/ items to GitHub, or clean up an old board setup, or a repo with a GitHub remote still has a .project/ folder. Shows what would change, and migrates once the user approves.
 allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/migrate.py scan), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/migrate.py scan *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/migrate.py' scan), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/migrate.py' scan *)
 ---
 

@@ -1,6 +1,6 @@
 ---
-name: doctor
-description: Use in a repo with a GitHub remote when the user asks to check or fix its tracking setup, or when tracking misbehaves, such as board.py failing, items not moving or the board missing. Runs github-tracking's board.py doctor, which checks gh and its project scope, the GitHub remote, whether the repo is the user's, its one linked board, the In Review status and Priority field, the views, the workflows, the type labels, the merge settings and a leftover .project folder, and offers the fix for each check that fails.
+name: check-setup
+description: Use in a repo with a GitHub remote when the user asks to check or fix its issue and board tracking, or when tracking misbehaves, such as board.py failing, items not moving or the board missing. Offers a fix for each check that fails. Not for checking Claude Code itself or its prompt files.
 argument-hint: "[what's wrong]"
 allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *), Skill(github-tracking:track)
 ---

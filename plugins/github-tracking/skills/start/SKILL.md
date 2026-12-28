@@ -1,6 +1,6 @@
 ---
 name: start
-description: Use when the user asks to start, pick up or work on an issue in a repo with a GitHub remote, such as "start #42", or with no number the top issue at Todo. Loads the track skill, moves the issue to In Progress on the repo's GitHub Projects board, and starts work on it by the user's own rules for branches and plans.
+description: Use when the user asks to start, pick up or work on an issue in a repo with a GitHub remote, such as "start #42", or with no number the top issue at Todo. Moves it to In Progress on the board and starts the work.
 argument-hint: "[ISSUE]"
 allowed-tools: Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/board.py *), Bash(python3 '${CLAUDE_PLUGIN_ROOT}/scripts/board.py' *), Skill(github-tracking:track)
 ---

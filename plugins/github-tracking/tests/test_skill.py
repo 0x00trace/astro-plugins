@@ -23,13 +23,23 @@ SKILLS = [
     "update",
     "plan",
     "triage",
-    "doctor",
+    "check-setup",
     "next",
     "init",
     "migrate",
 ]
 # The skills a user runs as commands, which share track's allowed-tools (approve.LOADS).
-COMMAND_SKILLS = ["show", "start", "file", "update", "plan", "triage", "doctor"]
+COMMAND_SKILLS = [
+    "show",
+    "start",
+    "file",
+    "update",
+    "plan",
+    "triage",
+    "check-setup",
+]
+# The files track has Claude read when it needs them, in its folder.
+TRACK_FILES = ["milestones.md", "github-behavior.md", "review-threads.md"]
 # A rule that pre-approves one of the plugin's scripts.
 SCRIPT_RULE = re.compile(
     r"Bash\(python3 (\$\{CLAUDE_PLUGIN_ROOT\}/scripts/\w+\.py)( [^)]*)?\)"
@@ -45,7 +55,7 @@ GH_READS = {
     "update": {"gh pr view"},
     "plan": {"gh issue view", "gh issue list"},
     "triage": {"gh issue view", "gh issue list"},
-    "doctor": set(),
+    "check-setup": set(),
     "next": {"gh issue list", "gh pr list", "gh run list"},
     "init": {"gh repo view"},
 }
@@ -114,6 +124,13 @@ def skill(name):
         key, _, value = line.partition(":")
         fields[key.strip()] = value.strip()
     return fields, body
+
+
+def track_with_files():
+    """The track skill's body, then the files it points to."""
+    folder = PLUGIN / "skills" / "track"
+    files = [(folder / name).read_text(encoding="utf-8") for name in TRACK_FILES]
+    return "\n".join([skill("track")[1], *files])
 
 
 def help_text(main, argv):
@@ -218,7 +235,10 @@ class BoardSkillsTest(unittest.TestCase):
     def test_every_command_they_name_is_one_board_py_has(self):
         named = {
             name: set(
-                re.findall(r"board\.py (?:--\S+ \S+ )*([a-z][a-z-]*)", skill(name)[1])
+                re.findall(
+                    r"board\.py (?:--\S+ \S+ )*([a-z][a-z-]*)",
+                    track_with_files() if name == "track" else skill(name)[1],
+                )
             )
             for name in BOARD_SKILLS
         }
@@ -239,16 +259,12 @@ class BoardSkillsTest(unittest.TestCase):
                 "answered",
                 "threads",
                 "reply",
-                "update",
-                "changes",
                 "milestones",
                 "milestone",
                 "new-milestone",
                 "edit-milestone",
                 "close-milestone",
                 "merging",
-                "labels",
-                "label",
             },
         )
         self.assertEqual(named["init"], {"show", "views", "labels", "move", "merging"})
@@ -282,7 +298,7 @@ class BoardSkillsTest(unittest.TestCase):
                 "file",
             },
         )
-        self.assertEqual(named["doctor"], {"doctor", "merging"})
+        self.assertEqual(named["check-setup"], {"doctor", "merging"})
         self.assertEqual(named["next"], {"show", "milestones"})
         for command in set().union(*named.values()):
             code, _ = help_text(board.main, [command, "--help"])
@@ -372,6 +388,26 @@ class CommandSkillsTest(unittest.TestCase):
 class TrackTest(unittest.TestCase):
     def setUp(self):
         self.front, self.body = skill("track")
+        self.whole = track_with_files()
+
+    def test_what_a_compaction_keeps_of_it_holds_all_of_it(self):
+        # After a compaction Claude Code puts back only a skill's first 5,000 tokens, about 20,000
+        # characters. The skill was 32,000, so the end of it, and part of the rule for text
+        # another account wrote, was lost. The margin is for the paths Claude Code fills in.
+        self.assertLess(len(self.body), 18_500)
+        self.assertLess(
+            self.body.index("### Text another account wrote"),
+            self.body.index("## Which work gets an issue"),
+        )
+
+    def test_it_points_to_each_file_in_its_folder(self):
+        folder = PLUGIN / "skills" / "track"
+        self.assertEqual(
+            {f.name for f in folder.glob("*.md")}, {"SKILL.md", *TRACK_FILES}
+        )
+        for name in TRACK_FILES:
+            with self.subTest(name):
+                self.assertIn(f"`${{CLAUDE_SKILL_DIR}}/{name}`", self.body)
 
     def operations(self):
         return re.findall(r"(?:\[|\| )([a-z]+)", self.front["argument-hint"])
@@ -502,8 +538,8 @@ class TrackTest(unittest.TestCase):
                     self.assertIn(f"`{command}` takes no `--not-mine`", rule)
 
     def test_it_says_how_to_make_a_milestone_with_the_options_board_py_has(self):
-        at = self.body.index("## Milestones")
-        section = self.body[at : self.body.index("\n## ", at + 1)].replace("\n", " ")
+        at = self.whole.index("## Milestones")
+        section = self.whole[at : self.whole.index("\n## ", at + 1)].replace("\n", " ")
         for said in (
             # What a milestone names, and what it isn't.
             "a release by its version with a `v`, as in `v1.2.0`",
@@ -525,7 +561,7 @@ class TrackTest(unittest.TestCase):
         self.assertIn("`--description`", section)
         self.assertIn("`--due`", section)
         # It gives an issue the open milestone that fits, and makes none for one issue.
-        rules = self.body[:at].replace("\n", " ")
+        rules = self.body.replace("\n", " ")
         self.assertIn(
             "file the issue in it with `board.py file --milestone`, or `board.py milestone`",
             rules,
@@ -533,7 +569,7 @@ class TrackTest(unittest.TestCase):
 
     def test_it_says_when_work_gets_a_milestone_and_how_it_ends(self):
         # It said how to make a milestone but not when, so Claude made one only when asked (#401).
-        body = " ".join(self.body.split())
+        body = " ".join(self.whole.split())
         at = body.index("### When work gets a milestone")
         section = body[at : body.index("### How to make a milestone")]
         for said in (
@@ -549,7 +585,7 @@ class TrackTest(unittest.TestCase):
             # plan, another account's text, an issue in another milestone and a board with no
             # priorities.
             "load the plan skill (`github-tracking:plan`), which shows a draft first",
-            "[Text another account wrote](#text-another-account-wrote)",
+            "[Text another account wrote](SKILL.md#text-another-account-wrote)",
             "ask the user before you move it out of another",
             "ask the user before you use one another account opened",
             "`--priority` when `show` lists the board's `Priorities:`",
@@ -578,7 +614,7 @@ class TrackTest(unittest.TestCase):
 
     def test_every_update_status_it_names_is_one_board_py_takes(self):
         named = set(
-            re.findall(r"`(on-track|at-risk|off-track|complete|inactive)`", self.body)
+            re.findall(r"`(on-track|at-risk|off-track|complete|inactive)`", self.whole)
         )
         self.assertEqual(named, set(board.UPDATE_STATUSES))
 
@@ -809,7 +845,7 @@ class TriageTest(unittest.TestCase):
 
 class DoctorTest(unittest.TestCase):
     def test_it_offers_each_fix_and_the_workflow_the_api_can_t_read(self):
-        body = " ".join(skill("doctor")[1].split())
+        body = " ".join(skill("check-setup")[1].split())
         for fix in (
             "`! gh auth refresh -s project`",
             "`/github-tracking:init`",

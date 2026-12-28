@@ -35,7 +35,7 @@ START = "Base directory for this skill: "
 # The skills whose allowed-tools are the track skill's. Once the session has loaded any of them, the
 # hook approves those commands and the gh reads in later turns. Holding back changes to issues
 # waits for track itself, as its rules are the ones they're for.
-LOADS = ("track", "show", "start", "file", "update", "plan", "triage", "doctor")
+LOADS = ("track", "show", "start", "file", "update", "plan", "triage", "check-setup")
 # A rule the hook can follow: Bash(PREFIX *), as the track skill writes each of its rules.
 RULE = re.compile(r"Bash\(([^()]+?) \*\)")
 # Characters a word may hold outside quotes, none of which a shell treats as syntax.
